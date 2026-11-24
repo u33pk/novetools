@@ -1,0 +1,169 @@
+import { randomUUID } from "node:crypto";
+import type { IsolatedRoleAgentRunner } from "../agents/index.js";
+import type { ContextCompiler } from "../context/index.js";
+import type {
+  DreamingRunRecord,
+  DreamingRunStage,
+  NoveConfig,
+} from "../domain/index.js";
+import type { DerivedEmbeddingIndexer } from "../embedding/index.js";
+import type { MemoryService } from "../memory/index.js";
+import {
+  estimateTokens,
+  type NovelSqliteStore,
+  type OutboxProjector,
+  sha256Hex,
+} from "../storage/index.js";
+import type { EngineEventBus } from "./event-bus.js";
+
+export class DreamingStateMachine {
+  constructor(
+    private readonly store: NovelSqliteStore,
+    private readonly memory: MemoryService,
+    private readonly contextCompiler: ContextCompiler,
+    private readonly roleRunner: IsolatedRoleAgentRunner,
+    private readonly outboxProjector: OutboxProjector,
+    private readonly embeddingIndexer: DerivedEmbeddingIndexer,
+    private readonly eventBus: EngineEventBus,
+    private readonly config: NoveConfig,
+  ) {}
+
+  private transitionStage(run: DreamingRunRecord, stage: DreamingRunStage): void {
+    run.stage = stage;
+    this.store.saveDreamingRun(run);
+    this.eventBus.emit({
+      type: "run.stage_changed",
+      runKind: "dreaming",
+      runId: run.runId,
+      stage,
+      timestamp: Date.now(),
+    });
+  }
+
+  async runDreaming(
+    options?: {
+      triggerReason?: DreamingRunRecord["triggerReason"];
+      chapterRange?: [number, number];
+    },
+    signal?: AbortSignal,
+  ): Promise<DreamingRunRecord> {
+    if (this.store.getActiveBlueprintRun()) {
+      throw new Error("当前处于 BLUEPRINT_LOCKED 状态，禁止执行 Dreaming 整理。");
+    }
+
+    const latestCh = this.store.getLatestCommittedChapterNumber();
+    const interval = this.config.budgets.dreamingIntervalChapters;
+    const range: [number, number] = options?.chapterRange ?? [
+      Math.max(1, latestCh - interval + 1),
+      latestCh,
+    ];
+
+    const now = Date.now();
+    const run: DreamingRunRecord = {
+      runId: `dream_${range[0]}_${range[1]}_${now}_${randomUUID().slice(0, 6)}`,
+      triggerReason: options?.triggerReason ?? "manual",
+      chapterRange: range,
+      stage: "CREATED",
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.store.saveDreamingRun(run);
+
+    try {
+      this.transitionStage(run, "TRIAGING_FORESHADOWING");
+      const invariantsSection =
+        this.contextCompiler.renderPinnedInvariantsSection();
+      const digests = this.store.listChapterDigests(range);
+      const events = this.store.listTimelineEvents(range);
+      const openForeshadowing = this.store
+        .listForeshadowing()
+        .filter((f) => f.status === "open" || f.status === "hinted");
+      const dormantAlerts = this.memory.detectDormantForeshadowing(range[1]);
+      const wikiPages = this.store.listWikiPages();
+      const activeEntities = this.store.listEntities({ lifecycle: "active" });
+
+      this.transitionStage(run, "AUDITING_CHARACTER_AND_MAP");
+      this.transitionStage(run, "RECONCILING_FACTS_AND_SCALE");
+      this.transitionStage(run, "COMPRESSING_WIKI_AND_SUMMARIES");
+
+      const proposal = await this.roleRunner.runDreamer({
+        chapterRange: range,
+        invariantsSection,
+        digests,
+        events,
+        openForeshadowing,
+        dormantAlerts,
+        wikiPages,
+        activeEntities,
+        signal,
+        onStream: (delta) => {
+          this.eventBus.emit({
+            type: "agent.stream_delta",
+            runId: run.runId,
+            role: delta.role,
+            deltaType: delta.deltaType,
+            textDelta: delta.textDelta,
+            toolName: delta.toolName,
+            timestamp: Date.now(),
+          });
+        },
+      });
+
+      // Enforce hard per-page Wiki token caps (Layer 3 anti-bloat rule)
+      const entitiesById = new Map(
+        this.store.listEntities().map((e) => [e.id, e]),
+      );
+      for (const page of proposal.compactedWikiPages) {
+        const entity = entitiesById.get(page.entityId);
+        const maxTokens =
+          entity?.tier === "protagonist" || entity?.tier === "major"
+            ? this.config.budgets.majorWikiMaxTokens
+            : this.config.budgets.minorWikiMaxTokens;
+        let md = page.contentMarkdown.trim();
+        while (estimateTokens(md) > maxTokens && md.length > 200) {
+          md = md.slice(0, Math.floor(md.length * 0.85)).trim();
+        }
+        page.contentMarkdown = md;
+        page.tokenEstimate = estimateTokens(md);
+        page.contentHash = sha256Hex(md);
+      }
+
+      run.proposal = proposal;
+      this.transitionStage(run, "COMMITTING");
+
+      const committed = this.store.commitDreamingRun(run.runId, proposal);
+      const outboxSyncedCount = this.config.workspace.autoMaterializeOutbox
+        ? this.outboxProjector.flushOutbox()
+        : 0;
+
+      this.eventBus.emit({
+        type: "canon.committed",
+        commitKind: "dreaming",
+        runId: committed.runId,
+        asOfChapter: latestCh,
+        outboxSyncedCount,
+        timestamp: Date.now(),
+      });
+
+      void this.embeddingIndexer.syncPending({
+        onProgress: (p) => {
+          this.eventBus.emit({
+            type: "embedding.progress",
+            ...p,
+            timestamp: Date.now(),
+          });
+        },
+      });
+
+      return committed;
+    } catch (err) {
+      if (signal?.aborted) {
+        this.transitionStage(run, "PAUSED");
+        return run;
+      }
+      run.lastError = err instanceof Error ? err.message : String(err);
+      this.store.saveDreamingRun(run);
+      throw err;
+    }
+  }
+}

@@ -1,0 +1,156 @@
+{
+  "$schema": "./config.schema.json",
+  "version": 1,
+  "project": {
+    "title": "未命名长篇小说",
+    "targetTotalChapters": 1000,
+    "targetChapterWords": {
+      "min": 2500,
+      "max": 3500
+    }
+  },
+  "workspace": {
+    "dataDir": ".nove",
+    "sqlitePath": ".nove/novel.sqlite",
+    "exportDir": ".nove/exports",
+    "autoMaterializeOutbox": true
+  },
+  "providers": {
+    "anthropic": {
+      "apiKey": "YOUR_ANTHROPIC_API_KEY_HERE",
+      "apiKeyEnv": "ANTHROPIC_API_KEY",
+      "baseUrl": "",
+      "headers": {}
+    },
+    "openai": {
+      "apiKey": "YOUR_OPENAI_API_KEY_HERE",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "baseUrl": "",
+      "headers": {}
+    },
+    "opencode-go": {
+      "apiKey": "YOUR_OPENCODE_API_KEY_HERE",
+      "apiKeyEnv": "OPENCODE_API_KEY",
+      "baseUrl": "",
+      "headers": {
+        "x-opencode-session": "{{sessionId}}"
+      }
+    },
+    "deepseek": {
+      "apiKey": "YOUR_DEEPSEEK_API_KEY_HERE",
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "headers": {}
+    },
+    "openrouter": {
+      "apiKey": "YOUR_OPENROUTER_API_KEY_HERE",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "headers": {}
+    },
+    "custom_openai": {
+      "apiKey": "YOUR_CUSTOM_API_KEY_HERE",
+      "apiKeyEnv": "CUSTOM_OPENAI_API_KEY",
+      "baseUrl": "https://api.openai.com/v1",
+      "api": "openai-completions",
+      "headers": {}
+    }
+  },
+  "roles": {
+    "ideation": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-4-6",
+      "thinkingLevel": "low",
+      "temperature": 0.75,
+      "cacheRetention": "short"
+    },
+    "crystallizer": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-4-6",
+      "thinkingLevel": "medium",
+      "temperature": 0.2,
+      "cacheRetention": "none"
+    },
+    "canonReAuditor": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-4-6",
+      "thinkingLevel": "high",
+      "temperature": 0.1,
+      "cacheRetention": "none"
+    },
+    "director": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-4-6",
+      "thinkingLevel": "medium",
+      "temperature": 0.3,
+      "cacheRetention": "none"
+    },
+    "writer": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-4-6",
+      "thinkingLevel": "low",
+      "temperature": 0.8,
+      "samplingParams": {
+        "repetition_penalty": 1.05
+      },
+      "cacheRetention": "short"
+    },
+    "styleEditor": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-4-6",
+      "thinkingLevel": "low",
+      "temperature": 0.3,
+      "samplingParams": {
+        "repetition_penalty": 1.05
+      },
+      "cacheRetention": "none"
+    },
+    "auditor": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-4-6",
+      "thinkingLevel": "high",
+      "temperature": 0.1,
+      "cacheRetention": "none"
+    },
+    "extractor": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-4-6",
+      "thinkingLevel": "medium",
+      "temperature": 0.1,
+      "cacheRetention": "none"
+    },
+    "dreamer": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-4-6",
+      "thinkingLevel": "high",
+      "temperature": 0.2,
+      "cacheRetention": "none"
+    }
+  },
+  "embedding": {
+    "enabled": true,
+    "provider": "openai-compatible",
+    "baseUrl": "http://127.0.0.1:11434/v1",
+    "apiKey": "YOUR_EMBEDDING_API_KEY_OR_EMPTY_FOR_LOCAL",
+    "apiKeyEnv": "EMBEDDING_API_KEY",
+    "modelId": "bge-m3",
+    "dimensions": 1024,
+    "enableTierBProseChunks": false,
+    "batchSize": 16
+  },
+  "budgets": {
+    "constitutionMaxTokens": 1200,
+    "activeIndexMaxTokens": 2500,
+    "majorWikiMaxTokens": 800,
+    "minorWikiMaxTokens": 300,
+    "recentFullChaptersCount": 2,
+    "chapterDigestMaxTokens": 250,
+    "arcSummaryMaxTokens": 600,
+    "volumeSummaryMaxTokens": 800,
+    "toolResultMaxChars": 4000,
+    "maxRevisionsPerChapter": 3,
+    "maxReplansPerChapter": 2,
+    "dreamingIntervalChapters": 20,
+    "dormantForeshadowingGapChapters": 80
+  }
+}

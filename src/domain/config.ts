@@ -1,0 +1,112 @@
+export type DomainThinkingLevel =
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
+
+export type DomainCacheRetention = "none" | "short" | "long";
+
+export type AgentRoleName =
+  | "ideation"
+  | "crystallizer"
+  | "canonReAuditor"
+  | "director"
+  | "writer"
+  | "styleEditor"
+  | "auditor"
+  | "extractor"
+  | "dreamer";
+
+export interface ProviderCredentialConfig {
+  apiKey: string;
+  apiKeyEnv?: string;
+  baseUrl?: string;
+  api?:
+    | "openai-completions"
+    | "openai-responses"
+    | "anthropic-messages"
+    | "google-generative-ai";
+  /**
+   * Custom HTTP headers sent on every request to this provider.
+   * Supports dynamic placeholders: `{{sessionId}}`, `{{role}}`, `{{uuid}}`, `{{env:VAR_NAME}}`.
+   * Set a header value to `null` to suppress a provider default header.
+   */
+  headers?: Record<string, string | null>;
+}
+
+export interface RoleModelProfile {
+  provider: string;
+  modelId: string;
+  thinkingLevel: DomainThinkingLevel;
+  temperature?: number;
+  samplingParams?: Record<string, string | number | boolean>;
+  maxTokens?: number;
+  cacheRetention?: DomainCacheRetention;
+  /** Optional pinned session ID (forwarded to `x-opencode-session` etc.); auto-generated per run if omitted. */
+  sessionId?: string;
+  /** Role-specific custom HTTP headers merged over `providers[provider].headers`. */
+  headers?: Record<string, string | null>;
+}
+
+export type EmbeddingProviderKind =
+  | "openai-compatible"
+  | "ollama"
+  | "local-hash-fallback";
+
+export interface EmbeddingConfig {
+  enabled: boolean;
+  provider: EmbeddingProviderKind;
+  baseUrl: string;
+  apiKey: string;
+  apiKeyEnv?: string;
+  modelId: string;
+  dimensions: number;
+  enableTierBProseChunks: boolean;
+  batchSize: number;
+  headers?: Record<string, string>;
+}
+
+export interface ContextAndPipelineBudgets {
+  constitutionMaxTokens: number;
+  activeIndexMaxTokens: number;
+  majorWikiMaxTokens: number;
+  minorWikiMaxTokens: number;
+  recentFullChaptersCount: number;
+  chapterDigestMaxTokens: number;
+  arcSummaryMaxTokens: number;
+  volumeSummaryMaxTokens: number;
+  toolResultMaxChars: number;
+  maxRevisionsPerChapter: number;
+  maxReplansPerChapter: number;
+  dreamingIntervalChapters: number;
+  dormantForeshadowingGapChapters: number;
+}
+
+export interface WorkspacePathConfig {
+  dataDir: string;
+  sqlitePath: string;
+  exportDir: string;
+  autoMaterializeOutbox: boolean;
+}
+
+export interface ProjectMetaConfig {
+  title: string;
+  targetTotalChapters: number;
+  targetChapterWords: {
+    min: number;
+    max: number;
+  };
+}
+
+export interface NoveConfig {
+  version: 1;
+  project: ProjectMetaConfig;
+  workspace: WorkspacePathConfig;
+  providers: Record<string, ProviderCredentialConfig>;
+  roles: Record<AgentRoleName, RoleModelProfile>;
+  embedding: EmbeddingConfig;
+  budgets: ContextAndPipelineBudgets;
+}

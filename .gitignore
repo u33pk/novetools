@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+.env.*
+*.log
+.DS_Store
+.nove/config.json
+.nove/*.sqlite*
+.nove/exports/
+.nove/test-multigenre/
+

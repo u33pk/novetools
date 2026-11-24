@@ -1,0 +1,126 @@
+# 02. 五层记忆数据模型、ACID 事务与分层 Embedding 规范
+
+## 1. 设计目标
+
+1. **体量恒定**：第 980 章编译进写手上下文的 Token 数与第 20 章基本处于同一量级（仅随当前场景复杂度波动）。
+2. **题材通用**：核心表结构完全题材无关，通过项目级 `FacetRegistry` 适配玄幻、科幻、悬疑、历史、都市等任意题材。
+3. **零脏数据**：SQLite（WAL 模式）作为唯一事务权威源；所有读写分离、Staging 隔离、原子落盘。
+
+---
+
+## 2. 五层记忆结构
+
+### Layer 0：不可变原文层（`chapters`）
+对应原始转录（Ground Truth），章节一旦 `committed` 即冻结，不作为直接上下文全量注入，仅保留近 `1~2` 章在写手窗口中用于文风和微观连续性对齐。
+- 字段：`chapter_number`（PK）、`volume_number`、`arc_id`、`title`、`content`、`word_count`、`story_time_json`、`exit_anchor_json`、`content_hash`、`created_at`
+
+### Layer 1：硬设定铁律与题材包（`constitution` + `facet_registry`）
+永不进入摘要/压缩，固定注入系统指令分节（总预算建议 `500 ~ 1200 tokens`）：
+- `world_laws`：不可违背的物理/力量/社会底层规则。
+- `scale_anchors`：**全书尺度与破坏力/资源上限标尺**（用客观参照物钉死最高层级能力边界与社会/经济规模上限，防描写性战力通胀）。
+- `protagonist_core`：主角底线、不可逆性格内核与视角规范。
+- `style_guide`：文风要求与反 AI 套话清单。
+- `facet_registry`（题材规则包）：每部作品立项（或中期修订）时声明的动态属性定义，例如：
+  - `facetKey`（如 `realm`、`alibi`、`cyberware_load`、`official_rank`）
+  - `targetEntityTypes`（`character | faction | location | item`）
+  - `valueType`（`ordered_enum | number_range | string | json_object`）
+  - `cardinality`（`single | multi`，单值属性可用于确定性冲突检查）
+  - `transitionRule`（如禁止已 `deceased` 实体变更位置、有序枚举允许的步进限制等）
+  - `scaleGovernance`（可选，防数值/战力膨胀护栏）：
+    - `globalCeiling`：全书绝对硬顶（第 1000 章亦不可突破）
+    - `maxDeltaPerArc` / `minChaptersPerStep`：单幕最大跨度与最少冷却章数
+    - `volumeCaps`：绑定 `volume_plans` 的卷级上限锁（第 V 卷结束前最高允许档位）
+    - `costSymmetry`：高阶收益对应的代价或前置事件要求
+
+### Layer 1.5：写手偏好与“远粗近细”宏观蓝图（`author_profile` & `roadmap`）
+承载立项引导（`genesis`）与中期变更（`amendment`）结晶出的创作方向：
+- `author_profile`：核心醋点（`core_hooks`）、反套路雷区（`taboos`）、视角人称、目标单章字数、节奏型、情感线偏好、参考基调。
+- `book_roadmap`（远粗）：全书母题、终局意向、大阶段路线骨架。
+- `volume_plans` / `arc_plans`（近细）：当前卷与近期幕的目标、核心冲突、计划引入/回收的伏笔指针（带 `effective_from_chapter` 与 `revision_version`）。
+
+### Layer 2：时序规范状态库（`canon_state`）
+防长篇设定穿帮的核心结构，所有事实均带章节有效期与证据溯源：
+
+#### 2.1 `entities`（实体主表）
+- `id`: 稳定业务 ID（如 `char_lin_dong`，避免重名与绰号分裂）
+- `type`: `"character" | "faction" | "location" | "artifact" | "concept"`
+- `canonical_name`: 主称谓
+- `aliases_json`: 别名/尊称/代号数组
+- `tier`: `"protagonist" | "major" | "supporting" | "minor"`
+- `lifecycle`: `"active" | "dormant" | "resolved" | "deceased"`（控制是否进入 `ActiveIndex`）
+- `home_region_id`: 关联所属地图区域（随主角地图迁徙批量降级/激活）
+- `first_seen_chapter` / `last_seen_chapter`
+- `brief_card`: 严格 `<= 60 tokens` 的一句话定位卡
+
+#### 2.2 `temporal_facts`（时序事实表）
+- `id`: UUID / ULID
+- `subject_id`: 关联 `entities.id`
+- `predicate`: 通用叙事谓词或已注册的 `custom_facet:<key>`
+  - 通用谓词：`exists_status`、`located_at`、`belongs_to`、`controls_or_holds`、`relation`、`knows`（信息差核心）、`personality_phase`
+- `object_entity_id` / `value_json`: 客体实体 ID 或结构化值
+- `valid_from_chapter`: 起始生效章（`0` 代表开书前立项基线；中途变更自 `N + 1` 起生效）
+- `valid_to_chapter`: 结束生效章（`NULL` 表示**截至最新已提交章仍然为真**）
+- `source_chapter` + `evidence_quote`: 事实溯源（Provenance）
+- **更新语义**：状态发生改变时，在同一事务内将旧记录 `valid_to_chapter` 设为当前章并插入新记录（关闭旧窗口 + 开启新窗口），严禁无历史记录的就地覆盖。
+
+#### 2.3 `foreshadowing_ledger`（超长伏笔账本）
+- `id`、`title`、`type`: `"mystery" | "chekhov_gun" | "promise" | "prophecy" | "grudge_or_debt"`
+- `planted_chapter`、`planted_summary`（`<= 80 tokens`）
+- `involved_entity_ids_json`
+- `expected_payoff_min_chapter` / `expected_payoff_max_chapter` / `expected_arc_hint`
+- `status`: `"open" | "hinted" | "paid_off" | "abandoned"`
+- `priority`: `"main_plot" | "arc" | "flavor"`
+- `updates_json`: 历次暗示/推进/回收记录数组（含 `chapter`、`note`、`evidence_quote`）
+
+#### 2.4 `timeline_events`（因果事件线）
+- `id`、`chapter`、`story_time_json`
+- `summary`（1~2 句客观陈述，定稿后不可变）
+- `participant_ids_json`、`location_id`
+- `causal_parent_ids_json`: 指向前置因果事件（支持跨百章因果回溯）
+- `weight`: `1`（日常过渡）| `2`（幕内关键转折）| `3`（全书里程碑）
+
+### Layer 3：叙事百科（`story_wiki`）
+专门承载结构化字段无法表达的软叙事（性格心理底色、说话神态、人物关系张力、舞台风貌）：
+- 存储于 SQLite `wiki_pages` 表并投影至 `wiki/*.md` 便于人类审阅。
+- 字段：`entity_id`（PK）、`page_type`、`content_markdown`、`token_estimate`、`updated_at_chapter`、`content_hash`
+- **硬性防膨胀上限**：主要角色 `<= 800 tokens`、次要角色/地点 `<= 300 tokens`，由跨卷 `Dreaming` 定期重写压实。
+- **性格演化版本化**：人物性格变动必须记录阶段演进（如 `Phase 1 -> 转折事件(Ch.X) -> Phase 2`），禁止静默漂移。
+
+### Layer 4：多级不可变梗概 + 常驻活跃索引（`summaries` & `active_index`）
+- **多级梗概**（绝不做“摘要的摘要”）：
+  - `chapter_digests`（每章 `150~250 tokens`）：场景节拍、解决的问题、新埋/推进伏笔、章末钩子。
+  - `arc_summaries`（每幕 `400~600 tokens`）：由该幕 `chapter_digests` + `weight >= 2` 事件生成。
+  - `volume_summaries`（每卷 `500~800 tokens`）：由各 `arc_summaries` + 里程碑事件生成。
+- **常驻活跃索引 `ActiveIndex`**（严格封顶 `~1500 ~ 2500 tokens`）：
+  - 当前全书坐标（卷 / 幕 / 章 / 故事时间 / 主角位置与当前关键状态）
+  - 当前幕目标 + 最近 `3~5` 章 `chapter_digests`
+  - 活跃角色/势力目录（仅 `lifecycle = 'active'` 且处于当前地图/相关线，上限 `15~25` 条，仅放 `brief_card`）
+  - 活跃伏笔指针（高优先级或接近/逾期回收窗口的 `8~12` 条 `open/hinted` 伏笔）
+
+---
+
+## 3. 防脏数据事务模型（SQLite WAL + Staging + Outbox）
+
+1. **Staging 隔离表 (`blueprint_runs` / `chapter_runs` / `dreaming_runs`)**：
+   - 立项对话、灵感结晶、前文冲突重审报告，以及单章运行期间产生的 `ChapterBrief`、正文草稿、`AuditReport`、抽取的 `ChapterMemoryProposal` 全部保存在 `staging` 字段/表中，**对正式层完全不可见**。
+   - 一旦 `blueprint_runs` 提交变更，同一 ACID 事务内自动将尚未提交的旧 `chapter_runs` 标记为 `SUPERSEDED_BY_AMENDMENT`。
+2. **单个 ACID 事务落库与受控回滚归档 (`canon_snapshots`)**：
+   - 仅当 `VERIFYING_DELTA`（或蓝图 `PREFLIGHT_REVIEW`）通过后，在同一个 SQLite 事务内原子写入对应正式表 + `export_outbox` + 更新 run 状态为 `committed`。
+   - 若作者/编辑在中途冲突裁决中执意回滚重写已提交的第 `K..N` 章，先将 `K..N` 章及相关记录完整归档进 `canon_snapshots`，再在单事务内利用 `valid_from_chapter` / `valid_to_chapter` 精确恢复第 `K-1` 章时序状态，保证**零脏数据且可追溯**。
+3. **Outbox 原子文件投影与人工改动识别**：
+   - 事务提交后，投影器读取 `export_outbox`，通过 `写 .tmp -> fsync -> rename` 原子生成可读的 `chapters/*.md` 与 `wiki/*.md`。
+   - 每次投影记录 `content_hash`；若用户在暂停期间手改过 `.md`，恢复启动时先检测 hash 差异并走受控同步或提示人工确认，防止静默覆盖用户修改。
+
+---
+
+## 4. 分层可重建 Embedding 设计
+
+1. **双层索引分离（严禁混池）**：
+   - **Tier A（轻量语义层，必开）**：仅索引 `chapter_digests`、`timeline_events.summary`、`foreshadowing_ledger`、`wiki_pages` 核心段落。1000 章规模约 `4,000 ~ 6,000` 条短文本，信噪比极高。
+   - **Tier B（场景原文切片层，按需/可开关）**：仅在需要跨越几百章精确召回“某段意象/氛围/原话描写”时启用，按**自然场景节拍（约 400–600 字）**切块，独立存储在 `prose_chunks_vec`。
+2. **模型无关抽象 (`EmbeddingProvider`)**：
+   - 统一抽象 `{ modelSignature, dimensions, embed(texts) }`，支持本地轻量模型（如 Ollama / ONNX `bge-m3`）与云端全量 API 切换。
+   - 向量以 BLOB（或 SQLite 扩展）随表存储，万级向量内存余弦检索毫秒级完成，不引入外部向量数据库守护进程。
+3. **异步可重建（Derived Index）**：
+   - 每条源文本绑定 `content_hash` 与 `embedding_status ('pending' | 'ready')` 及 `model_signature`。
+   - **主提交事务绝不等待 Embedding API**；中断或切换模型后，下次启动自动补算所有 `pending` 或签名不匹配的记录，随时可全量安全重建。

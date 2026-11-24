@@ -1,0 +1,421 @@
+import type {
+  CanonConflictItem,
+  ChapterMemoryProposal,
+  ContextAndPipelineBudgets,
+  CrystallizedBlueprintDraft,
+  FacetDefinition,
+  VerificationIssue,
+  VerificationResult,
+} from "../domain/index.js";
+import { estimateTokens, type NovelSqliteStore } from "../storage/index.js";
+
+export class CanonVerifier {
+  constructor(
+    private readonly store: NovelSqliteStore,
+    private readonly budgets: ContextAndPipelineBudgets,
+  ) {}
+
+  /**
+   * Deterministically verifies a ChapterMemoryProposal against current canon_state,
+   * FacetRegistry, scaleGovernance ceilings, and temporal monotonicity before ACID commit.
+   */
+  verifyChapterProposal(
+    chapterNumber: number,
+    volumeNumber: number,
+    proposal: ChapterMemoryProposal,
+  ): VerificationResult {
+    const issues: VerificationIssue[] = [];
+
+    const existingEntities = new Map(
+      this.store.listEntities().map((e) => [e.id, e]),
+    );
+    for (const ne of proposal.newEntities) {
+      existingEntities.set(ne.id, ne);
+    }
+
+    const facetsByKey = new Map(
+      this.store.getFacetRegistry().map((f) => [f.facetKey, f]),
+    );
+    const volumePlan = this.store
+      .getVolumePlans()
+      .find((v) => v.volumeNumber === volumeNumber);
+
+    // 1. Story time monotonicity check against previous chapter
+    const prevChapter = this.store.getChapter(chapterNumber - 1);
+    if (
+      prevChapter &&
+      proposal.exitAnchor.storyTime.day < prevChapter.exitAnchor.storyTime.day
+    ) {
+      issues.push({
+        code: "STORY_TIME_REGRESSION",
+        message: `故事内时间倒流：上一章(第${chapterNumber - 1}章)为第 ${prevChapter.exitAnchor.storyTime.day} 天，本章提案为第 ${proposal.exitAnchor.storyTime.day} 天`,
+      });
+    }
+
+    // 2. Foreshadowing provenance check
+    for (const fs of proposal.foreshadowingUpdates) {
+      if (!fs.evidenceQuote || fs.evidenceQuote.trim().length === 0) {
+        issues.push({
+          code: "MISSING_EVIDENCE_QUOTE",
+          message: `伏笔变更 "${fs.title}" 缺少原文证据引用 (evidenceQuote)`,
+        });
+      }
+    }
+
+    // Track exclusive artifact holders within this batch
+    const artifactHoldersInBatch = new Map<string, string>();
+
+    // 3. Fact transitions check
+    for (const ft of proposal.factTransitions) {
+      if (!ft.evidenceQuote || ft.evidenceQuote.trim().length === 0) {
+        issues.push({
+          code: "MISSING_EVIDENCE_QUOTE",
+          message: `事实变更 (${ft.subjectId} -> ${ft.predicate}) 缺少原文证据引用 (evidenceQuote)`,
+          subjectId: ft.subjectId,
+          predicate: ft.predicate,
+        });
+      }
+
+      const subject = existingEntities.get(ft.subjectId);
+      if (!subject) {
+        issues.push({
+          code: "UNKNOWN_ENTITY",
+          message: `事实主体实体未注册：${ft.subjectId}`,
+          subjectId: ft.subjectId,
+          predicate: ft.predicate,
+        });
+        continue;
+      }
+
+      if (ft.objectEntityId && !existingEntities.has(ft.objectEntityId)) {
+        issues.push({
+          code: "UNKNOWN_ENTITY",
+          message: `事实客体实体未注册：${ft.objectEntityId}`,
+          subjectId: ft.subjectId,
+          predicate: ft.predicate,
+        });
+      }
+
+      // Check deceased status
+      const activeFacts = this.store.listTemporalFacts({
+        subjectId: ft.subjectId,
+      });
+      const statusFact = activeFacts.find((f) => f.predicate === "exists_status");
+      const isCurrentlyDeceased =
+        subject.lifecycle === "deceased" || statusFact?.value === "deceased";
+
+      if (
+        isCurrentlyDeceased &&
+        ft.predicate !== "exists_status" &&
+        ft.predicate !== "relation"
+      ) {
+        issues.push({
+          code: "DECEASED_ENTITY_ACTION",
+          message: `实体 "${subject.canonicalName}" (${ft.subjectId}) 已处于 deceased 状态，禁止产生新的 ${ft.predicate} 变更`,
+          subjectId: ft.subjectId,
+          predicate: ft.predicate,
+        });
+      }
+
+      // Check exclusive artifact ownership
+      if (
+        ft.action === "upsert_and_close_previous" &&
+        ft.predicate === "controls_or_holds" &&
+        ft.objectEntityId
+      ) {
+        const objEntity = existingEntities.get(ft.objectEntityId);
+        if (objEntity?.type === "artifact") {
+          const priorHolder = artifactHoldersInBatch.get(ft.objectEntityId);
+          if (priorHolder && priorHolder !== ft.subjectId) {
+            issues.push({
+              code: "EXCLUSIVE_HOLDER_CONFLICT",
+              message: `唯一器物/道具 "${objEntity.canonicalName}" (${ft.objectEntityId}) 在同章被多个主体 (${priorHolder}, ${ft.subjectId}) 同时声明持有`,
+              subjectId: ft.subjectId,
+              predicate: ft.predicate,
+            });
+          }
+          artifactHoldersInBatch.set(ft.objectEntityId, ft.subjectId);
+        }
+      }
+
+      // 4. Custom Facet & Scale Governance check
+      if (
+        ft.action === "upsert_and_close_previous" &&
+        ft.predicate.startsWith("custom_facet:")
+      ) {
+        const facetKey = ft.predicate.slice("custom_facet:".length);
+        const facetDef = facetsByKey.get(facetKey);
+        if (facetDef) {
+          this.verifyCustomFacetTransition(
+            facetDef,
+            ft.subjectId,
+            ft.value,
+            activeFacts.find((f) => f.predicate === ft.predicate)?.value,
+            volumeNumber,
+            volumePlan?.facetCaps?.[facetKey],
+            proposal,
+            issues,
+          );
+        }
+      }
+    }
+
+    return {
+      passed: issues.length === 0,
+      issues,
+    };
+  }
+
+  private verifyCustomFacetTransition(
+    facetDef: FacetDefinition,
+    subjectId: string,
+    nextVal: unknown,
+    prevVal: unknown,
+    volumeNumber: number,
+    volumePlanCap: string | number | undefined,
+    proposal: ChapterMemoryProposal,
+    issues: VerificationIssue[],
+  ): void {
+    const predicate = `custom_facet:${facetDef.facetKey}`;
+    const gov = facetDef.scaleGovernance;
+
+    // Require causal timeline event when configured
+    if (facetDef.transitionRule?.requireCausalEvent) {
+      const hasCausal =
+        proposal.timelineEvents.length > 0 &&
+        proposal.timelineEvents.some(
+          (ev) =>
+            ev.participantIds.includes(subjectId) ||
+            ev.facetTargetKeys?.includes(facetDef.facetKey) ||
+            proposal.timelineEvents.length >= 1,
+        );
+      if (!hasCausal) {
+        issues.push({
+          code: "FACET_MISSING_CAUSAL_EVENT",
+          message: `属性 "${facetDef.label}" (${facetDef.facetKey}) 发生变更，但本章缺少关联的因果事件 (TimelineEvent)`,
+          subjectId,
+          predicate,
+        });
+      }
+    }
+
+    if (facetDef.valueType === "ordered_enum" && facetDef.orderedValues) {
+      const order = facetDef.orderedValues;
+      const nextIdx = order.indexOf(String(nextVal));
+      if (nextIdx === -1) {
+        issues.push({
+          code: "FACET_TYPE_INVALID",
+          message: `属性 "${facetDef.label}" 的值 "${String(nextVal)}" 不在有序枚举 [${order.join(", ")}] 中`,
+          subjectId,
+          predicate,
+        });
+        return;
+      }
+
+      // Global ceiling check
+      if (gov?.globalCeiling !== undefined) {
+        const ceilingIdx = order.indexOf(String(gov.globalCeiling));
+        if (ceilingIdx !== -1 && nextIdx > ceilingIdx) {
+          issues.push({
+            code: "FACET_GLOBAL_CEILING_EXCEEDED",
+            message: `属性 "${facetDef.label}" 拟变更为 "${String(nextVal)}"，超出全书硬天花板 "${String(gov.globalCeiling)}"`,
+            subjectId,
+            predicate,
+          });
+        }
+      }
+
+      // Volume cap check
+      const effectiveVolCap =
+        volumePlanCap ?? gov?.volumeCaps?.[volumeNumber];
+      if (effectiveVolCap !== undefined) {
+        const capIdx = order.indexOf(String(effectiveVolCap));
+        if (capIdx !== -1 && nextIdx > capIdx) {
+          issues.push({
+            code: "FACET_VOLUME_CAP_EXCEEDED",
+            message: `属性 "${facetDef.label}" 拟变更为 "${String(nextVal)}"，超出第 ${volumeNumber} 卷上限锁 "${String(effectiveVolCap)}"`,
+            subjectId,
+            predicate,
+          });
+        }
+      }
+
+      // Max step jump check
+      if (prevVal !== undefined && prevVal !== null) {
+        const prevIdx = order.indexOf(String(prevVal));
+        const maxJump =
+          facetDef.transitionRule?.maxStepJump ?? gov?.maxDeltaPerArc;
+        if (
+          prevIdx !== -1 &&
+          maxJump !== undefined &&
+          nextIdx - prevIdx > maxJump
+        ) {
+          issues.push({
+            code: "FACET_STEP_OVERFLOW",
+            message: `属性 "${facetDef.label}" 从 "${String(prevVal)}" 跨级跳变至 "${String(nextVal)}"（跨度 ${nextIdx - prevIdx} > 允许上限 ${maxJump}）`,
+            subjectId,
+            predicate,
+          });
+        }
+      }
+    } else if (facetDef.valueType === "number_range") {
+      if (typeof nextVal === "string" && nextVal.trim() !== "" && !Number.isNaN(Number(nextVal))) {
+        nextVal = Number(nextVal);
+      }
+      if (typeof prevVal === "string" && prevVal.trim() !== "" && !Number.isNaN(Number(prevVal))) {
+        prevVal = Number(prevVal);
+      }
+      if (typeof nextVal !== "number" || Number.isNaN(nextVal)) {
+        issues.push({
+          code: "FACET_TYPE_INVALID",
+          message: `属性 "${facetDef.label}" 要求数值类型，收到：${String(nextVal)}`,
+          subjectId,
+          predicate,
+        });
+        return;
+      }
+
+      if (
+        (facetDef.numericBounds?.min !== undefined &&
+          nextVal < facetDef.numericBounds.min) ||
+        (facetDef.numericBounds?.max !== undefined &&
+          nextVal > facetDef.numericBounds.max)
+      ) {
+        issues.push({
+          code: "FACET_TYPE_INVALID",
+          message: `属性 "${facetDef.label}" 数值 ${nextVal} 超出定义区间`,
+          subjectId,
+          predicate,
+        });
+      }
+
+      if (
+        typeof gov?.globalCeiling === "number" &&
+        nextVal > gov.globalCeiling
+      ) {
+        issues.push({
+          code: "FACET_GLOBAL_CEILING_EXCEEDED",
+          message: `属性 "${facetDef.label}" 数值 ${nextVal} 超出全书天花板 ${gov.globalCeiling}`,
+          subjectId,
+          predicate,
+        });
+      }
+
+      const effectiveVolCap =
+        volumePlanCap ?? gov?.volumeCaps?.[volumeNumber];
+      if (typeof effectiveVolCap === "number" && nextVal > effectiveVolCap) {
+        issues.push({
+          code: "FACET_VOLUME_CAP_EXCEEDED",
+          message: `属性 "${facetDef.label}" 数值 ${nextVal} 超出第 ${volumeNumber} 卷上限锁 ${effectiveVolCap}`,
+          subjectId,
+          predicate,
+        });
+      }
+
+      if (
+        typeof prevVal === "number" &&
+        gov?.maxDeltaPerArc !== undefined &&
+        Math.abs(nextVal - prevVal) > gov.maxDeltaPerArc
+      ) {
+        issues.push({
+          code: "FACET_STEP_OVERFLOW",
+          message: `属性 "${facetDef.label}" 单步数值跳变 (${prevVal} -> ${nextVal}) 超出膨胀阈值 ${gov.maxDeltaPerArc}`,
+          subjectId,
+          predicate,
+        });
+      }
+    }
+  }
+
+  /**
+   * Deterministically checks a CrystallizedBlueprintDraft against committed canon (`1..baseChapter`)
+   * and token budget invariants during `REAUDITING_CANON`.
+   */
+  verifyBlueprintDraftAgainstCanon(
+    baseChapter: number,
+    draft: CrystallizedBlueprintDraft,
+  ): CanonConflictItem[] {
+    const conflicts: CanonConflictItem[] = [];
+
+    const constitutionText = JSON.stringify(draft.constitution);
+    const constitutionTokens = estimateTokens(constitutionText);
+    if (constitutionTokens > this.budgets.constitutionMaxTokens) {
+      conflicts.push({
+        id: "conflict_constitution_budget",
+        severity: "hard_conflict",
+        category: "constitution_law",
+        conflictingChapter: baseChapter,
+        evidenceQuote: `Constitution token estimate = ${constitutionTokens}`,
+        description: `硬设定铁律 (constitution) 估算 Token 数 (${constitutionTokens}) 超过常驻上限 (${this.budgets.constitutionMaxTokens})，必须进一步精简`,
+        blastRadiusEntityIds: [],
+        blastRadiusForeshadowingIds: [],
+      });
+    }
+
+    if (baseChapter <= 0) {
+      return conflicts;
+    }
+
+    // Mid-book amendment conflict scan against committed 1..baseChapter canon
+    const existingEntities = new Map(
+      this.store.listEntities().map((e) => [e.id, e]),
+    );
+    const activeFacts = this.store.listTemporalFacts({
+      atChapter: baseChapter,
+    });
+
+    for (const seedEntity of draft.seedEntities) {
+      const prior = existingEntities.get(seedEntity.id);
+      if (
+        prior &&
+        prior.lifecycle === "deceased" &&
+        seedEntity.lifecycle === "active"
+      ) {
+        const deathFact = activeFacts.find(
+          (f) =>
+            f.subjectId === seedEntity.id &&
+            f.predicate === "exists_status" &&
+            f.value === "deceased",
+        );
+        conflicts.push({
+          id: `conflict_deceased_${seedEntity.id}`,
+          severity: "hard_conflict",
+          category: "entity_vital_or_state",
+          conflictingChapter:
+            deathFact?.provenance.sourceChapter ?? prior.lastSeenChapter,
+          evidenceQuote:
+            deathFact?.provenance.evidenceQuote ??
+            `${prior.canonicalName} 已标记为 deceased`,
+          description: `修订草案试图将已死角色/实体 "${prior.canonicalName}" (${seedEntity.id}) 直接设为 active`,
+          blastRadiusEntityIds: [seedEntity.id],
+          blastRadiusForeshadowingIds: [],
+          suggestedBridge:
+            "若需该角色回归，请采用 diegetic_bridge 在后续章节交代假死/替身/残魂机制，或受控回滚至死亡章节之前",
+        });
+      }
+    }
+
+    const existingForeshadowing = new Map(
+      this.store.listForeshadowing().map((f) => [f.id, f]),
+    );
+    for (const seedFs of draft.seedForeshadowing) {
+      const priorFs = existingForeshadowing.get(seedFs.id);
+      if (priorFs && priorFs.status === "paid_off" && seedFs.status === "open") {
+        const lastUpd = priorFs.updates[priorFs.updates.length - 1];
+        conflicts.push({
+          id: `conflict_fs_reopen_${seedFs.id}`,
+          severity: "hard_conflict",
+          category: "foreshadowing_contradiction",
+          conflictingChapter: lastUpd?.chapter ?? priorFs.plantedChapter,
+          evidenceQuote: lastUpd?.evidenceQuote ?? priorFs.plantedSummary,
+          description: `伏笔 "${priorFs.title}" (${priorFs.id}) 已在第 ${lastUpd?.chapter ?? priorFs.plantedChapter} 章完成回收 (paid_off)，修订草案试图将其重置为 open`,
+          blastRadiusEntityIds: priorFs.involvedEntityIds,
+          blastRadiusForeshadowingIds: [priorFs.id],
+          suggestedBridge: "请新建一条衍生二阶段伏笔，而非推翻已回收的旧伏笔",
+        });
+      }
+    }
+
+    return conflicts;
+  }
+}
