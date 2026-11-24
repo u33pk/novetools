@@ -4,12 +4,15 @@
   "private": true,
   "description": "Automated ultra-long-form novel writing agent built on Pi Agent SDK",
   "type": "module",
+  "main": "dist/gui/electron-main.js",
   "engines": {
     "node": ">=22.19.0"
   },
   "scripts": {
     "build": "tsc",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "gui": "tsc && electron .",
+    "gui:web": "tsc && node dist/gui/local-server.js"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "^1.6.0",
@@ -18,6 +21,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "electron": "^45.4.1",
     "typescript": "^7.0.2"
   }
 }

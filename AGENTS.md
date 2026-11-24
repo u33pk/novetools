@@ -14,8 +14,10 @@
    - **严禁引入** `@earendil-works/pi-coding-agent`、`@earendil-works/pi-mcp` 或任何 MCP 协议栈。
 2. **运行时环境与 GUI 分阶段策略**：
    - Node.js `>= 22.19.0`，TypeScript ESM（`"type": "module"`，`moduleResolution: "NodeNext"`，`strict: true`）。
-   - 终端形态选定为 **Electron 一体化跨平台桌面端**（Node 主进程 / UtilityProcess 直连核心引擎与 `node:sqlite`）。
-   - **前期严禁推进 GUI 代码**：在核心基座完成前，**禁止引入 Electron / React 等前端依赖，禁止编写任何界面或视觉代码**；前期仅在 `src/domain/` 与 `src/app/` 中定义并实现方便 Electron IPC 直接桥接的纯 JSON 可序列化控制接口与事件流契约（`NovelEngineHost`）。
+   - 终端形态选定为 **Electron 一体化跨平台桌面端**（Node 主进程直连核心引擎 `NovelEngineHost` 与 `node:sqlite`，通过 `contextBridge` 暴露纯 JSON 可序列化 IPC 契约）。
+   - **GUI 层级与视觉铁律（详见 `docs/07-gui-architecture.md`）**：
+     - **层级铁律**：采用 `L0（全局脉搏顶栏）+ L1（一级导航轨）+ L2（四大工作区：创作车间 / 脑洞与变轨 / 记忆与设定集 / 跨卷休眠室）+ L3（人类裁决闸门与系统 Error 拦截）` 单窗口架构；无书时进空状态页，有书时直接进入上次打开的书并通过 `L0` 顶栏左侧下拉菜单切换/新建书籍；【创作车间】坚持 **70% 稿纸主画布 + 30% 右侧流水线窄栏（点击可向左抽屉展开详情）**。
+     - **视觉铁律（安静驾驶舱 / Matte Dark Cockpit）**：全界面采用哑光暗色灰阶（`#131416` ~ `#1B1C20`）与超低饱和度（<25%）灰调语义微标，严禁引入刺眼的纯黑纯白、高饱和霓虹渐变或喧宾夺主的主题色块；**唯一的高饱和颜色例外是系统级硬故障（API 失效、额度不足、网络连接失败、数据库异常），此时必须使用醒目的高饱和警示红（`#E5484D`）**。
    - 修改架构或模块边界时，必须同步更新 `docs/` 与本 `AGENTS.md`。
 
 ---

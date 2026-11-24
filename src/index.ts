@@ -3,6 +3,7 @@ export * from "./app/index.js";
 export * from "./context/index.js";
 export * from "./domain/index.js";
 export * from "./embedding/index.js";
+export * from "./gui/index.js";
 export * from "./memory/index.js";
 export * from "./pipeline/index.js";
 export * from "./quality/index.js";

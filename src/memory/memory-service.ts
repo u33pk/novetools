@@ -18,6 +18,7 @@ import type {
   TimelineEventRecord,
   VolumePlan,
   VolumeSummaryRecord,
+  WikiPageRecord,
 } from "../domain/index.js";
 import type {
   DerivedEmbeddingIndexer,
@@ -122,6 +123,10 @@ export class MemoryService implements MemoryQueryFacade {
     return this.store.getChapter(chapterNumber);
   }
 
+  listChapters(): ChapterRecord[] {
+    return this.store.listChapters();
+  }
+
   listChapterDigests(chapterRange?: [number, number]): ChapterDigestRecord[] {
     return this.store.listChapterDigests(chapterRange);
   }
@@ -132,6 +137,18 @@ export class MemoryService implements MemoryQueryFacade {
 
   listVolumeSummaries(): VolumeSummaryRecord[] {
     return this.store.listVolumeSummaries();
+  }
+
+  listWikiPages(): WikiPageRecord[] {
+    return this.store.listWikiPages();
+  }
+
+  getScaleAlerts(): string[] {
+    return this.store.getScaleAlerts();
+  }
+
+  getPendingDiegeticBridges(): string[] {
+    return this.store.getPendingDiegeticBridges();
   }
 
   /**

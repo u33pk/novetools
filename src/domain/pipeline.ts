@@ -420,8 +420,10 @@ export interface ChapterRunRecord {
   brief?: ChapterBrief;
   compiledContext?: CompiledContextBundle;
   draft?: ChapterDraftPayload;
+  initialAiToneScore?: number;
   styleQualityReport?: ProseQualityReport;
   styleEditRound?: number;
+  styleReplacements?: StyleEditReplacement[];
   auditReport?: AuditReport;
   memoryProposal?: ChapterMemoryProposal;
   verificationResult?: VerificationResult;

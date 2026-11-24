@@ -26,6 +26,7 @@ import type {
   ChapterRunRecord,
   ChapterRunStage,
   ConflictResolutionChoice,
+  DormantForeshadowingAlert,
   DreamingRunRecord,
   DreamingRunStage,
 } from "./pipeline.js";
@@ -33,6 +34,24 @@ import type {
 // ============================================================================
 // Electron-IPC-Ready Host Events (100% Pure JSON Serializable)
 // ============================================================================
+
+export type SystemErrorCode =
+  | "API_AUTH_FAILED"
+  | "QUOTA_EXCEEDED"
+  | "NETWORK_ERROR"
+  | "MODEL_ERROR"
+  | "STORAGE_ERROR"
+  | "UNKNOWN_ERROR";
+
+export interface SystemErrorRecord {
+  errorId: string;
+  errorCode: SystemErrorCode;
+  message: string;
+  detail?: string;
+  role?: string;
+  runId?: string;
+  timestamp: number;
+}
 
 export type EngineEvent =
   | {
@@ -80,6 +99,11 @@ export type EngineEvent =
       pendingCount: number;
       processedCount: number;
       modelSignature: string;
+      timestamp: number;
+    }
+  | {
+      type: "engine.error";
+      error: SystemErrorRecord;
       timestamp: number;
     };
 
@@ -132,6 +156,7 @@ export interface BlueprintControllerFacade {
   abortRun(runId: string): Promise<BlueprintRunRecord>;
   getRun(runId: string): BlueprintRunRecord | undefined;
   getActiveRun(): BlueprintRunRecord | undefined;
+  listRuns(): BlueprintRunRecord[];
   getLatestConflictReport(runId: string): CanonConflictReport | undefined;
 }
 
@@ -142,6 +167,7 @@ export interface PipelineControllerFacade {
     activeBlueprintRunId?: string;
     activeChapterRunId?: string;
     activeDreamingRunId?: string;
+    latestSystemError?: SystemErrorRecord;
   };
   runNextChapter(options?: {
     volumeNumber?: number;
@@ -162,7 +188,11 @@ export interface PipelineControllerFacade {
     chapterRange?: [number, number];
   }): Promise<DreamingRunRecord>;
   getChapterRun(runId: string): ChapterRunRecord | undefined;
+  listChapterRuns(chapterNumber?: number): ChapterRunRecord[];
   getDreamingRun(runId: string): DreamingRunRecord | undefined;
+  listDreamingRuns(): DreamingRunRecord[];
+  getLatestSystemError(): SystemErrorRecord | undefined;
+  clearSystemError(): void;
 }
 
 export interface MemoryQueryFacade {
@@ -187,11 +217,19 @@ export interface MemoryQueryFacade {
     status?: ForeshadowingRecord["status"];
     priority?: ForeshadowingRecord["priority"];
   }): ForeshadowingRecord[];
+  detectDormantForeshadowing(
+    asOfChapter?: number,
+    gapThreshold?: number,
+  ): DormantForeshadowingAlert[];
   listTimelineEvents(chapterRange?: [number, number]): TimelineEventRecord[];
   getChapter(chapterNumber: number): ChapterRecord | undefined;
+  listChapters(): ChapterRecord[];
   listChapterDigests(chapterRange?: [number, number]): ChapterDigestRecord[];
   listArcSummaries(): ArcSummaryRecord[];
   listVolumeSummaries(): VolumeSummaryRecord[];
+  listWikiPages(): WikiPageRecord[];
+  getScaleAlerts(): string[];
+  getPendingDiegeticBridges(): string[];
 }
 
 export interface WorkspaceSyncFacade {
@@ -199,6 +237,12 @@ export interface WorkspaceSyncFacade {
   reconcileManualEdits(options?: { importChanges?: boolean }): Promise<WorkspaceSyncReport>;
   syncDerivedEmbeddings(): Promise<WorkspaceSyncReport["embeddingStats"]>;
   getWorkspaceReport(): Promise<WorkspaceSyncReport>;
+  saveManualChapterEdit(
+    chapterNumber: number,
+    title: string,
+    content: string,
+  ): Promise<ChapterRecord | undefined>;
+  compileWriterMemoPreview(chapterNumber: number, runId?: string): string;
 }
 
 export interface NovelEngineHost {

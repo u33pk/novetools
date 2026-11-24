@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Provider } from "@earendil-works/pi-ai";
 import {
   IsolatedRoleAgentRunner,
@@ -17,6 +18,8 @@ import type {
   NoveConfig,
   NovelEngineHost,
   PipelineControllerFacade,
+  SystemErrorCode,
+  SystemErrorRecord,
   WorkspaceSyncFacade,
   WorkspaceSyncReport,
 } from "../domain/index.js";
@@ -48,6 +51,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
 
   private activeAbortController?: AbortController;
   private activeTaskPromise?: Promise<unknown>;
+  private latestSystemError?: SystemErrorRecord;
   private isShutDown = false;
 
   readonly blueprint: BlueprintControllerFacade;
@@ -139,6 +143,70 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
     return this.eventBus.subscribe(listener);
   }
 
+  private classifySystemError(err: unknown): SystemErrorRecord {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const lower = rawMsg.toLowerCase();
+    let errorCode: SystemErrorCode = "UNKNOWN_ERROR";
+
+    if (
+      lower.includes("401") ||
+      lower.includes("403") ||
+      lower.includes("unauthorized") ||
+      lower.includes("invalid api key") ||
+      lower.includes("api_key") ||
+      lower.includes("authentication")
+    ) {
+      errorCode = "API_AUTH_FAILED";
+    } else if (
+      lower.includes("429") ||
+      lower.includes("402") ||
+      lower.includes("quota") ||
+      lower.includes("insufficient") ||
+      lower.includes("rate limit") ||
+      lower.includes("balance") ||
+      lower.includes("额度")
+    ) {
+      errorCode = "QUOTA_EXCEEDED";
+    } else if (
+      lower.includes("fetch failed") ||
+      lower.includes("econnrefused") ||
+      lower.includes("enotfound") ||
+      lower.includes("etimedout") ||
+      lower.includes("network") ||
+      lower.includes("socket")
+    ) {
+      errorCode = "NETWORK_ERROR";
+    } else if (lower.includes("sqlite") || lower.includes("database")) {
+      errorCode = "STORAGE_ERROR";
+    } else if (
+      lower.includes("500") ||
+      lower.includes("502") ||
+      lower.includes("503") ||
+      lower.includes("model")
+    ) {
+      errorCode = "MODEL_ERROR";
+    }
+
+    return {
+      errorId: randomUUID(),
+      errorCode,
+      message: rawMsg,
+      detail: err instanceof Error ? err.stack : undefined,
+      timestamp: Date.now(),
+    };
+  }
+
+  private isAbortError(err: unknown): boolean {
+    if (!err) return false;
+    const msg = err instanceof Error ? err.message : String(err);
+    return (
+      msg.includes("Abort") ||
+      msg.includes("aborted") ||
+      msg.includes("中断") ||
+      msg.includes("暂停")
+    );
+  }
+
   private async runWithManagedAbort<T>(
     fn: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
@@ -152,7 +220,19 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
     this.emitStatusChanged();
 
     try {
-      return await task;
+      const result = await task;
+      return result;
+    } catch (err) {
+      if (!controller.signal.aborted && !this.isAbortError(err)) {
+        const sysErr = this.classifySystemError(err);
+        this.latestSystemError = sysErr;
+        this.eventBus.emit({
+          type: "engine.error",
+          error: sysErr,
+          timestamp: sysErr.timestamp,
+        });
+      }
+      throw err;
     } finally {
       if (this.activeAbortController === controller) {
         this.activeAbortController = undefined;
@@ -170,6 +250,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
     activeBlueprintRunId?: string;
     activeChapterRunId?: string;
     activeDreamingRunId?: string;
+    latestSystemError?: SystemErrorRecord;
   } {
     const latestCommittedChapter =
       this.store.getLatestCommittedChapterNumber();
@@ -203,6 +284,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
       activeBlueprintRunId: activeBp?.runId,
       activeChapterRunId: activeCh?.runId,
       activeDreamingRunId: activeDr?.runId,
+      latestSystemError: this.latestSystemError,
     };
   }
 
@@ -263,6 +345,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
       },
       getRun: (runId) => this.store.getBlueprintRun(runId),
       getActiveRun: () => this.store.getActiveBlueprintRun(),
+      listRuns: () => this.store.listBlueprintRuns(),
       getLatestConflictReport: (runId): CanonConflictReport | undefined =>
         this.store.getBlueprintRun(runId)?.conflictReport,
     };
@@ -318,7 +401,15 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
           this.dreamingMachine.runDreaming(options, signal),
         ),
       getChapterRun: (runId) => this.store.getChapterRun(runId),
+      listChapterRuns: (chapterNumber) =>
+        this.store.listChapterRuns(chapterNumber),
       getDreamingRun: (runId) => this.store.getDreamingRun(runId),
+      listDreamingRuns: () => this.store.listDreamingRuns(),
+      getLatestSystemError: () => this.latestSystemError,
+      clearSystemError: () => {
+        this.latestSystemError = undefined;
+        this.emitStatusChanged();
+      },
     };
   }
 
@@ -360,6 +451,27 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
           modifiedFilesDetected,
           embeddingStats,
         };
+      },
+      saveManualChapterEdit: async (chapterNumber, title, content) => {
+        const updated = this.store.saveManualChapterEdit(
+          chapterNumber,
+          title,
+          content,
+        );
+        if (updated && this.config.workspace.autoMaterializeOutbox) {
+          this.outboxProjector.flushOutbox();
+        }
+        return updated;
+      },
+      compileWriterMemoPreview: (chapterNumber, runId) => {
+        const run = runId
+          ? this.store.getChapterRun(runId)
+          : this.store.listChapterRuns(chapterNumber)[0];
+        if (!run?.brief) {
+          return "当前章节暂无已生成的导演场记单（ChapterBrief），执行导演规划后即可预览作家场景备忘录。";
+        }
+        const compiled = this.contextCompiler.compileWriterContext(run.brief);
+        return compiled.userPromptPayload;
       },
     };
   }

@@ -247,6 +247,44 @@ export class NovelSqliteStore {
       .reverse();
   }
 
+  listChapters(): ChapterRecord[] {
+    const rows = this.db
+      .prepare("SELECT chapter_number FROM chapters ORDER BY chapter_number ASC")
+      .all() as Array<{ chapter_number: number }>;
+    return rows
+      .map((r) => this.getChapter(Number(r.chapter_number)))
+      .filter((c): c is ChapterRecord => c !== undefined);
+  }
+
+  saveManualChapterEdit(
+    chapterNumber: number,
+    title: string,
+    content: string,
+  ): ChapterRecord | undefined {
+    return this.withTransaction(() => {
+      const existing = this.getChapter(chapterNumber);
+      if (!existing) return undefined;
+      const cleanTitle = title.trim() || existing.title;
+      const cleanBody = content.trim();
+      const newHash = sha256Hex(cleanBody);
+      this.db
+        .prepare(
+          "UPDATE chapters SET title = ?, content = ?, word_count = ?, content_hash = ? WHERE chapter_number = ?",
+        )
+        .run(cleanTitle, cleanBody, cleanBody.length, newHash, chapterNumber);
+
+      const padded = String(chapterNumber).padStart(4, "0");
+      this.enqueueOutboxInTx(
+        "chapter",
+        String(chapterNumber),
+        `chapters/chapter-${padded}.md`,
+        `# 第${chapterNumber}章 ${cleanTitle}\n\n${cleanBody}\n`,
+      );
+
+      return this.getChapter(chapterNumber);
+    });
+  }
+
   listChapterDigests(chapterRange?: [number, number]): ChapterDigestRecord[] {
     const rows = chapterRange
       ? (this.db
@@ -521,6 +559,13 @@ export class NovelSqliteStore {
     return row ? (JSON.parse(row.record_json) as BlueprintRunRecord) : undefined;
   }
 
+  listBlueprintRuns(): BlueprintRunRecord[] {
+    const rows = this.db
+      .prepare("SELECT record_json FROM blueprint_runs ORDER BY updated_at DESC")
+      .all() as Array<{ record_json: string }>;
+    return rows.map((r) => JSON.parse(r.record_json) as BlueprintRunRecord);
+  }
+
   hasCommittedGenesis(): boolean {
     const row = this.db
       .prepare(
@@ -573,6 +618,20 @@ export class NovelSqliteStore {
     return row ? (JSON.parse(row.record_json) as ChapterRunRecord) : undefined;
   }
 
+  listChapterRuns(chapterNumber?: number): ChapterRunRecord[] {
+    const rows =
+      chapterNumber !== undefined
+        ? (this.db
+            .prepare(
+              "SELECT record_json FROM chapter_runs WHERE chapter_number = ? ORDER BY updated_at DESC",
+            )
+            .all(chapterNumber) as Array<{ record_json: string }>)
+        : (this.db
+            .prepare("SELECT record_json FROM chapter_runs ORDER BY updated_at DESC")
+            .all() as Array<{ record_json: string }>);
+    return rows.map((r) => JSON.parse(r.record_json) as ChapterRunRecord);
+  }
+
   saveDreamingRun(record: DreamingRunRecord): void {
     record.updatedAt = Date.now();
     this.db
@@ -612,6 +671,13 @@ export class NovelSqliteStore {
       )
       .get() as { record_json: string } | undefined;
     return row ? (JSON.parse(row.record_json) as DreamingRunRecord) : undefined;
+  }
+
+  listDreamingRuns(): DreamingRunRecord[] {
+    const rows = this.db
+      .prepare("SELECT record_json FROM dreaming_runs ORDER BY updated_at DESC")
+      .all() as Array<{ record_json: string }>;
+    return rows.map((r) => JSON.parse(r.record_json) as DreamingRunRecord);
   }
 
   listCanonSnapshots(): CanonSnapshotRecord[] {

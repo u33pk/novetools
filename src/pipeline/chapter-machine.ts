@@ -258,6 +258,9 @@ export class ChapterStateMachine {
                 this.memory.getConstitution()?.styleGuide.join(" ") ?? "",
             });
             run.styleQualityReport = qualityReport;
+            if (run.initialAiToneScore === undefined) {
+              run.initialAiToneScore = qualityReport.aiToneScore;
+            }
 
             const maxStyleRounds = 2;
             const currentRound = run.styleEditRound ?? 0;
@@ -290,6 +293,7 @@ export class ChapterStateMachine {
             });
 
             let revisedContent = run.draft.content;
+            const appliedList = [...(run.styleReplacements ?? [])];
             for (const rep of proposal.replacements) {
               if (
                 rep.original &&
@@ -300,8 +304,10 @@ export class ChapterStateMachine {
                   rep.original,
                   rep.revised,
                 );
+                appliedList.push(rep);
               }
             }
+            run.styleReplacements = appliedList;
 
             run.draft = {
               ...run.draft,
