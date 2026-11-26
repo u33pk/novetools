@@ -80,15 +80,23 @@
 
 ---
 
-## 六、立项引导、设定变更与前文冲突重审铁律
+## 六、立项引导、状态变化大纲、设定变更与前文冲突重审铁律
 
-1. **模糊灵感禁止直接入库**：
-   - 开书前的核心构想（“为了这盘醋包的饺子”）、写手偏好（`AuthorProfile`）以及中途作者脑洞/编辑修改要求，**必须经过 `blueprint_runs` 状态机**（`IDEATING -> CRYSTALLIZING -> REAUDITING_CANON -> PREFLIGHT_REVIEW -> COMMITTED`），经确定性校验与人工签字后才能写入正式库。
-2. **宏观大纲坚持“远粗近细”**：
-   - `book_roadmap` 仅定母题与远期阶段方向，`volume_plans` / `arc_plans` 只细化当前及下一幕，严禁在开书前写死数百章后的细纲。
-3. **中途重入强制互锁与冲突重审**：
+1. **模糊灵感禁止直接入库，废除 LLM 主观放行**：
+   - 开书前的核心构想、写手偏好（`AuthorProfile`）以及中途作者脑洞/编辑修改要求，**必须经过 `blueprint_runs` 状态机**，并强制通过纯代码确定性 **`GenesisSlotGate`**（至少 4 名具名立体角色、>=6 个多维物理舞台、读者契约、禁区正向配对、`Arc 1..2` 变化量预算）、**`SAMPLING_PROSE` 样章试笔** 与 **`DRY_RUNNING_OUTLINE` 近端章卡预演**。
+   - **严禁依赖 LLM 自评 `readyToCrystallize` 作为立项放行门禁**。
+2. **全提案制与 LLM 自由发挥边界**：
+   - 默认立项模式为 **`proposal_first`**（全提案制 + 一键确认），自动化测试默认走 **`autopilot_test`**（自动确认提案与白皮书，但三道硬门禁绝不跳过）。
+   - 允许在 `creativeLiberty = "expansive"` 下由 LLM 主动补全和自由发挥情节/人物/暗线细节，但所有设定必须标注 `ProvenanceTag`（`author_given` | `agent_proposed` | `agent_embellished` | `template_default`），**严禁修改或覆盖 `author_given` 硬约束**。
+3. **`StateDelta` 一等公民与大纲防空转**：
+   - 状态变化（`StateDeltaSpec`）为大纲引擎一等公民。每一幕 `ArcPlan` 必须声明起止状态、核心 `requiredDeltas`、情绪波浪曲线与舞台轮换约束；幕长由变化量自动反推且硬封顶（`<= 12` 章）。
+   - **每章必须至少推进 1 条不可逆状态变化或实质信息差**；`Verifier` 必须执行 `plannedDeltas` vs `observedDeltas` 对账，防止正文空转水字数。
+   - 题材节拍模板（默认首包 `romance_v1`）与动态 `Facet` 保持内核题材无关，具体道具/环境意象严禁写进 `StyleDNA` / `styleGuide`，必须纳入 `MotifBudget` 做冷却管理；大纲校验与冷却计算统一收口在纯函数模块 `src/outline/`（仅依赖 `src/domain/`）。
+4. **宏观大纲坚持“远粗近细”**：
+   - `book_roadmap` 仅定母题与远期阶段方向（百分比脊柱），`volume_plans` / `arc_plans` 只细化当前及下一幕，严禁在开书前写死数百章后的细纲。
+5. **中途重入强制互锁与冲突重审**：
    - 存在未终结的 `blueprint_run` 时，章节创作必须挂起（`BLUEPRINT_LOCKED`）。
-   - 任何中途设定/大纲变更必须强制执行 `REAUDITING_CANON`，对照已提交的 `1..N` 章原文、L1 铁律与 L2 时序事实产出冲突报告；存在硬冲突时必须显式抉择（改新提案 / 写后续剧情圆谎 / 带快照归档的受控回滚），**严禁静默覆盖历史事实或留下前后矛盾的设定**。
+   - 任何中途设定/大纲变更必须强制执行 `REAUDITING_CANON`，对照已提交的 `1..N` 章原文、L1 铁律、L2 时序事实及 `observedDeltas` 轨迹产出冲突报告；存在硬冲突时必须显式抉择（改新提案 / 写后续剧情圆谎 / 带快照归档的受控回滚），**严禁静默覆盖历史事实或留下前后矛盾的设定**。
    - 蓝图变更一旦提交，同一事务内必须将所有未提交的陈旧 `chapter_runs` 置为 `SUPERSEDED_BY_AMENDMENT`，禁止拿变更前的旧大纲或旧草稿继续续跑。
 
 ---

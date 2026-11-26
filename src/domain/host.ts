@@ -26,9 +26,11 @@ import type {
   ChapterRunRecord,
   ChapterRunStage,
   ConflictResolutionChoice,
+  CreativeLibertyLevel,
   DormantForeshadowingAlert,
   DreamingRunRecord,
   DreamingRunStage,
+  GenesisInteractionMode,
 } from "./pipeline.js";
 
 // ============================================================================
@@ -141,7 +143,19 @@ export interface BlueprintControllerFacade {
     mode: BlueprintRunMode;
     triggerSource: BlueprintTriggerSource;
     initialInput?: string;
+    interactionMode?: GenesisInteractionMode;
+    creativeLiberty?: CreativeLibertyLevel;
+    templateId?: string;
   }): Promise<BlueprintRunRecord>;
+  selectPitch(
+    runId: string,
+    pitchId: string,
+    feedback?: string,
+  ): Promise<BlueprintRunRecord>;
+  reviseSampleProse(
+    runId: string,
+    feedback: string,
+  ): Promise<BlueprintRunRecord>;
   submitDialogueTurn(
     runId: string,
     input: string,
@@ -212,6 +226,7 @@ export interface MemoryQueryFacade {
     subjectId?: string;
     predicate?: string;
     atChapter?: number;
+    includeHistorical?: boolean;
   }): TemporalFactRecord[];
   listForeshadowing(filter?: {
     status?: ForeshadowingRecord["status"];

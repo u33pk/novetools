@@ -6,6 +6,10 @@ import type {
 import { arr, int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { ChapterDraftPayload } from "../domain/index.js";
 import type { MemoryService } from "../memory/index.js";
+import {
+  readClassicSampleRange,
+  searchClassicSamples,
+} from "../quality/index.js";
 
 export function truncateToolText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
@@ -79,6 +83,34 @@ const readChapterExcerptSchema = obj({
   ),
 });
 
+const exploreClassicSamplesSchema = obj({
+  mode: str({
+    description:
+      "探索模式：'read_range'（按小说路径与行号范围读取样本切片）或 'search'（按本章情感/节奏需求检索可用样本路径与范围）",
+  }),
+  novelPath: opt(
+    str({
+      description:
+        "样本小说相对路径（如 '.nove/samples/romance/yi_shu_urban.md'），mode='read_range' 时必填",
+    }),
+  ),
+  lineStart: opt(
+    int({
+      description: "要读取的起始行号（可按推荐范围读取，也可前后滑动探索其它段落）",
+    }),
+  ),
+  lineEnd: opt(
+    int({
+      description: "要读取的结束行号（建议每次读取 15~45 行）",
+    }),
+  ),
+  emotionKeyword: opt(
+    str({
+      description: "mode='search' 时按情感需求或场景节奏检索的关键词（如 '心动'、'斗嘴'、'重逢'、'危机'）",
+    }),
+  ),
+});
+
 const submitDraftSchema = obj({
   title: str({ description: "本章正式标题（不含“第X章”前缀）" }),
   content: str({ description: "本章完整正文内容" }),
@@ -98,16 +130,35 @@ export function createWriterReadOnlyTools(options: {
   memory: MemoryService;
   asOfChapter: number;
   maxChars: number;
+  samplesDir?: string;
   onDraftSubmitted?: (draft: ChapterDraftPayload) => void;
+  onSampleExplored?: (ref: string) => void;
 }): AgentTool<any>[] {
-  const { memory, asOfChapter, maxChars, onDraftSubmitted } = options;
+  const {
+    memory,
+    asOfChapter,
+    maxChars,
+    samplesDir,
+    onDraftSubmitted,
+    onSampleExplored,
+  } = options;
   let queryCallsCount = 0;
   const MAX_QUERY_CALLS = 2;
+  let sampleExploreCallsCount = 0;
+  const MAX_SAMPLE_EXPLORE_CALLS = 2;
 
   const checkQueryLimit = (): string | undefined => {
     queryCallsCount++;
     if (queryCallsCount > MAX_QUERY_CALLS) {
-      return "已达到本章只读检索上限（最多2次）。当前上下文已包含完整的出场角色与大纲资料，请立即动笔撰写本章正文，完成后调用 submit_draft 提交。";
+      return "已达到本章记忆库检索上限（最多2次）。当前上下文已包含完整的出场角色与大纲资料，请立即动笔撰写本章正文，完成后调用 submit_draft 提交。";
+    }
+    return undefined;
+  };
+
+  const checkSampleExploreLimit = (): string | undefined => {
+    sampleExploreCallsCount++;
+    if (sampleExploreCallsCount > MAX_SAMPLE_EXPLORE_CALLS) {
+      return "已达到本章经典样本探索上限（最多2次）。请吸收刚刚体会到的句法节奏与留白呼吸感，立即动笔撰写本章正文。";
     }
     return undefined;
   };
@@ -298,10 +349,86 @@ export function createWriterReadOnlyTools(options: {
     },
   };
 
+  const exploreClassicSamplesTool: AgentTool<
+    typeof exploreClassicSamplesSchema
+  > = {
+    name: "explore_classic_samples",
+    label: "探索经典小说样本库 (.nove/samples)",
+    description:
+      "根据本章的情感需求与推荐样本路径/行号范围，在 .nove/samples 经典真人小说库中检索或读取指定行号区间的文本切片（仅用于体会真人句法呼吸与留白，严禁抄袭原句）",
+    parameters: exploreClassicSamplesSchema,
+    executionMode: "parallel",
+    execute: async (_toolCallId, params) => {
+      const limitNotice = checkSampleExploreLimit();
+      if (limitNotice) {
+        return {
+          content: [{ type: "text", text: limitNotice }],
+          details: { limited: true },
+        };
+      }
+
+      if (params.mode === "search" || !params.novelPath) {
+        const hits = searchClassicSamples({
+          query: params.emotionKeyword,
+          samplesDir,
+        });
+        const text = truncateToolText(
+          [
+            `【经典样本库检索结果（共 ${hits.length} 条匹配区间，可任选路径与 lineStart..lineEnd 调用 mode='read_range' 深入阅读）】`,
+            ...hits.map(
+              (h, idx) =>
+                `${idx + 1}. 路径: ${h.novelPath} | 作品: 《${h.sourceWork}》(${h.author}, ${h.year}) | 章节段: ${h.sectionTitle}\n   推荐行号范围: lines ${h.recommendedLineRange[0]}..${h.recommendedLineRange[1]} (全书样本共 ${h.totalLines} 行)\n   匹配情感标签: [${h.emotionTags.join("、")}] (强度 ${h.intensityRange[0]}~${h.intensityRange[1]}/5)\n   节奏要领: ${h.rhythmNotes}`,
+            ),
+          ].join("\n\n"),
+          maxChars,
+        );
+        return {
+          content: [{ type: "text", text }],
+          details: { mode: "search", count: hits.length },
+        };
+      }
+
+      const sliceRes = readClassicSampleRange({
+        novelPath: params.novelPath,
+        lineStart: params.lineStart,
+        lineEnd: params.lineEnd,
+        samplesDir,
+      });
+
+      if (sliceRes.found) {
+        const ref = `${sliceRes.novelPath}#L${sliceRes.lineRange[0]}-L${sliceRes.lineRange[1]}`;
+        onSampleExplored?.(ref);
+      }
+
+      const text = truncateToolText(
+        sliceRes.found
+          ? [
+              `【经典样本切片】路径: ${sliceRes.novelPath} (第 ${sliceRes.lineRange[0]}~${sliceRes.lineRange[1]} 行 / 共 ${sliceRes.totalLines} 行)`,
+              "（提示：仅体会真人作家如何用日常动作、空间温度和潜台词传递情绪，严禁复刻样本中的具体人名或道具名词！）",
+              "",
+              sliceRes.excerpt,
+            ].join("\n")
+          : sliceRes.excerpt,
+        maxChars,
+      );
+
+      return {
+        content: [{ type: "text", text }],
+        details: {
+          mode: "read_range",
+          found: sliceRes.found,
+          novelPath: sliceRes.novelPath,
+          lineRange: sliceRes.lineRange,
+        },
+      };
+    },
+  };
+
   const tools: AgentTool<any>[] = [
     lookupEntityTool,
     searchMemoryTool,
     readChapterExcerptTool,
+    exploreClassicSamplesTool,
   ];
 
   if (onDraftSubmitted) {

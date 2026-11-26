@@ -327,9 +327,17 @@ body {
   border-right: 1px solid var(--border-hairline);
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
+  gap: 8px;
   padding: 8px 0;
   z-index: 20;
+}
+
+.l1-rail-divider {
+  width: 36px;
+  height: 1px;
+  background: var(--border-hairline);
+  margin: 4px auto;
 }
 
 .l1-nav-group {

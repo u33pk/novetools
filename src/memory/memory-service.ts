@@ -104,6 +104,7 @@ export class MemoryService implements MemoryQueryFacade {
     subjectId?: string;
     predicate?: string;
     atChapter?: number;
+    includeHistorical?: boolean;
   }): TemporalFactRecord[] {
     return this.store.listTemporalFacts(filter);
   }

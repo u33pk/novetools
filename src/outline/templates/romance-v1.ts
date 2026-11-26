@@ -1,0 +1,406 @@
+import type { FacetDefinition, GenreBeatTemplate } from "../../domain/index.js";
+
+export const ROMANCE_V1_FACET_SEEDS: FacetDefinition[] = [
+  {
+    facetKey: "intimacy",
+    label: "关系亲密度",
+    description: "双主角之间情感绑定与关系跃迁阶段（只能顺应关键事件推进，严禁无因跨多级跳变）",
+    targetEntityTypes: ["character"],
+    valueType: "ordered_enum",
+    orderedValues: [
+      "hostile_strangers",
+      "wary_allies",
+      "unspoken_awareness",
+      "guarded_tenderness",
+      "ambiguous_pull",
+      "acknowledged_affection",
+      "committed_bond",
+    ],
+    cardinality: "single",
+    transitionRule: {
+      maxStepJump: 1,
+      requireCausalEvent: true,
+    },
+    scaleGovernance: {
+      globalCeiling: "committed_bond",
+      maxDeltaPerArc: 2,
+      volumeCaps: {
+        1: "committed_bond",
+      },
+      costSymmetry: "亲密跃迁必须伴随真实情感代价、共患难或公开偏心选择",
+    },
+  },
+  {
+    facetKey: "trust",
+    label: "信任度",
+    description: "主角对另一半的真实信任与托付底气（0~100）",
+    targetEntityTypes: ["character"],
+    valueType: "number_range",
+    numericBounds: { min: 0, max: 100 },
+    cardinality: "single",
+    transitionRule: {
+      requireCausalEvent: true,
+    },
+    scaleGovernance: {
+      globalCeiling: 100,
+      maxDeltaPerArc: 30,
+      volumeCaps: {
+        1: 90,
+      },
+      costSymmetry: "信任度大涨需要真金白银的托底，大跌需要真实伤害或信息隐瞒爆发",
+    },
+  },
+  {
+    facetKey: "romantic_tension",
+    label: "情感拉扯张力",
+    description: "当前章节中暧昧、试探、醋意或克制悸动的张力强度（1~5）",
+    targetEntityTypes: ["character"],
+    valueType: "number_range",
+    numericBounds: { min: 1, max: 5 },
+    cardinality: "single",
+    scaleGovernance: {
+      globalCeiling: 5,
+      maxDeltaPerArc: 3,
+    },
+  },
+  {
+    facetKey: "emotional_guard",
+    label: "心理防线厚度",
+    description: "角色为保护自己而筑起的防备壳厚度（1=完全敞开, 5=严防死守）",
+    targetEntityTypes: ["character"],
+    valueType: "number_range",
+    numericBounds: { min: 1, max: 5 },
+    cardinality: "single",
+    scaleGovernance: {
+      globalCeiling: 5,
+      maxDeltaPerArc: 2,
+    },
+  },
+];
+
+export const ROMANCE_V1_TEMPLATE: GenreBeatTemplate = {
+  templateId: "romance_v1",
+  genreLabel: "通用言情情感弧线（现代/都市/古言/跨题材通用）",
+  requiredFacetSeeds: ROMANCE_V1_FACET_SEEDS,
+  structuralRules: {
+    maxChaptersWithoutPrimaryDelta: 2,
+    maxConsecutiveSameConflictType: 1,
+    minLeadInteractionRatio: 0.6,
+    emotionCurveMinPeakPerArc: 1,
+    maxConsecutiveFlatEmotionChapters: 2,
+  },
+  beats: [
+    {
+      beatId: "status_quo_imbalance",
+      orderIndex: 1,
+      name: "开篇失衡与魅力锚点",
+      relativeWindow: [0.0, 0.06],
+      narrativePurpose: "展示主角当前现实困境或不对等处境，同时立住角色的鲜活脾气与魅力点",
+      requiredDeltaPatterns: [
+        {
+          dimension: "standing",
+          direction: "shift",
+          irreversibility: "irreversible",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "处境紧迫与人物锋芒",
+        intensityRange: [2, 3],
+        readerPayoff: "读者立刻记住主角为什么值得喜欢，而不是看一张冷冰冰的履历",
+      },
+      stageHint: "主角日常或突发危机现场（非纯会议室坐谈）",
+      antiPatterns: ["大段背诵行业履历或公司股权结构", "只讲条款不写人的反应"],
+    },
+    {
+      beatId: "inciting_collision",
+      orderIndex: 2,
+      name: "破冰交锋与立场碰撞",
+      relativeWindow: [0.06, 0.14],
+      narrativePurpose: "双主角正式碰撞，留下强烈第一印象与利益/观念反差",
+      requiredDeltaPatterns: [
+        {
+          dimension: "facet",
+          facetKey: "intimacy",
+          direction: "increase",
+          irreversibility: "irreversible",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "惊艳试探与针锋相对",
+        intensityRange: [3, 4],
+        readerPayoff: "火花感——两个人站在对立面却隐约看穿彼此",
+      },
+      stageHint: "动态公共或半私密过渡空间（走廊、地下车库、夜宵摊、雨夜街角）",
+      antiPatterns: ["连续多章重复同一个推门与签名动作"],
+    },
+    {
+      beatId: "forced_proximity",
+      orderIndex: 3,
+      name: "被迫绑定与近距离共处",
+      relativeWindow: [0.14, 0.22],
+      narrativePurpose: "外部危机、共同任务或生活意外迫使两人不得不频繁共处",
+      requiredDeltaPatterns: [
+        {
+          dimension: "location",
+          direction: "shift",
+          irreversibility: "info_shift",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "别扭忍耐与局促感",
+        intensityRange: [2, 3],
+        readerPayoff: "逃不开的相处空间制造呼吸距离压迫",
+      },
+      stageHint: "封闭或生活化空间（同乘长途车、合租/临时同住、出差旅途、老宅）",
+      antiPatterns: ["永远端着架子保持十步安全距离"],
+    },
+    {
+      beatId: "banter_and_probe",
+      orderIndex: 4,
+      name: "嘴硬心软与底线互探",
+      relativeWindow: [0.22, 0.3],
+      narrativePurpose: "通过生活细节和合作中的小摩擦，摸清对方的软肋与真实性格",
+      requiredDeltaPatterns: [
+        {
+          dimension: "knowledge",
+          direction: "reveal",
+          irreversibility: "info_shift",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "斗嘴拉扯与暗流试探",
+        intensityRange: [3, 3],
+        readerPayoff: "双商在线的言辞交锋与不经意暴露的真实性格",
+      },
+      stageHint: "协作现场之外的日常场景（便利店、深夜街头、餐厅、老旧街区）",
+      antiPatterns: ["全篇使用公文式排比句对话"],
+    },
+    {
+      beatId: "first_spark",
+      orderIndex: 5,
+      name: "第一次明确心动（生理与细节破防）",
+      relativeWindow: [0.3, 0.38],
+      narrativePurpose: "在不经意的危险、保护或独处瞬间，生理心跳先于理智投降",
+      requiredDeltaPatterns: [
+        {
+          dimension: "facet",
+          facetKey: "intimacy",
+          direction: "increase",
+          irreversibility: "irreversible",
+        },
+        {
+          dimension: "facet",
+          facetKey: "emotional_guard",
+          direction: "decrease",
+          irreversibility: "irreversible",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "猝不及防的心动与失神",
+        intensityRange: [4, 5],
+        readerPayoff: "读者清晰感受到‘他/她动心了’——体温、停顿、脱口而出的关切",
+      },
+      stageHint: "有温度对比或身体距离骤近的场景（雨夜同撑一把伞、停电、照顾高烧、避险护住）",
+      antiPatterns: ["只靠‘心底微动’一笔带过", "立刻用冷静公事敷衍掉全部情绪余韵"],
+    },
+    {
+      beatId: "vulnerability_glimpse",
+      orderIndex: 6,
+      name: "卸甲时刻与伤疤显影",
+      relativeWindow: [0.38, 0.46],
+      narrativePurpose: "一方看见另一方强硬外壳下不为人知的旧伤或现实代价",
+      requiredDeltaPatterns: [
+        {
+          dimension: "facet",
+          facetKey: "trust",
+          direction: "increase",
+          irreversibility: "irreversible",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "心疼与克制的温柔",
+        intensityRange: [3, 4],
+        readerPayoff: "从‘互相提防的对手’转化为‘只有我懂你的不易’",
+      },
+      stageHint: "私人空间或携带过往记忆的地点（公寓厨房、医院走廊、老房子）",
+      antiPatterns: ["拿对方家人病危费用当谈判筹码做冷血威胁（违背心动基调）"],
+    },
+    {
+      beatId: "midpoint_crossing",
+      orderIndex: 7,
+      name: "中点越界：公开偏心与暧昧破窗",
+      relativeWindow: [0.46, 0.55],
+      narrativePurpose: "出现外人可见的明显偏袒或越界举动，双双确认彼此不再只是普通搭档",
+      requiredDeltaPatterns: [
+        {
+          dimension: "facet",
+          facetKey: "intimacy",
+          direction: "increase",
+          irreversibility: "irreversible",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "暧昧拉满与偏爱爽感",
+        intensityRange: [4, 5],
+        readerPayoff: "一方当众站队维护，让竞争者或旁观者一眼看穿偏心",
+      },
+      stageHint: "半公开场合或行业聚会（晚宴、发布会后台、竞标外场、家族聚会）",
+      antiPatterns: ["中点还停留在‘我们只是工作关系’的原地打转"],
+    },
+    {
+      beatId: "stolen_sweetness",
+      orderIndex: 8,
+      name: "偷来的糖：短暂避风港与甜感兑现",
+      relativeWindow: [0.55, 0.63],
+      narrativePurpose: "暴风雨前难得的并肩默契与生活烟火甜感，拉高后续虐点落差",
+      requiredDeltaPatterns: [
+        {
+          dimension: "facet",
+          facetKey: "trust",
+          direction: "increase",
+          irreversibility: "elastic",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "松弛甜蜜与安全感",
+        intensityRange: [2, 3],
+        readerPayoff: "高甜互动喘息段，让读者真心希望他们能一直这样下去",
+      },
+      stageHint: "日常烟火舞台（周末超市、清晨厨房、江边散步、小馆子）",
+      antiPatterns: ["连续十章没有一点甜感或生活喘息"],
+    },
+    {
+      beatId: "external_wedge",
+      orderIndex: 9,
+      name: "外部楔子：立场撕裂与醋意升温",
+      relativeWindow: [0.63, 0.72],
+      narrativePurpose: "现实利益冲突、竞争者挑拨或家族/旧秘密逼近，考验刚刚建立的默契",
+      requiredDeltaPatterns: [
+        {
+          dimension: "standing",
+          direction: "shift",
+          irreversibility: "info_shift",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "占有欲、危机感与微妙酸涩",
+        intensityRange: [3, 4],
+        readerPayoff: "看双方如何在外部压力下护短或产生误判",
+      },
+      stageHint: "利益风暴中心之外的对接地点（机场、酒店大堂、医院外、会所）",
+      antiPatterns: ["让第三方降智硬挑衅"],
+    },
+    {
+      beatId: "betrayal_or_secret",
+      orderIndex: 10,
+      name: "真相刺痛与信任裂痕",
+      relativeWindow: [0.72, 0.8],
+      narrativePurpose: "一直隐瞒的关键秘密揭晓，或一方因苦衷做出看似背叛对方的选择",
+      requiredDeltaPatterns: [
+        {
+          dimension: "facet",
+          facetKey: "trust",
+          direction: "decrease",
+          irreversibility: "irreversible",
+        },
+        {
+          dimension: "knowledge",
+          direction: "reveal",
+          irreversibility: "irreversible",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "被刺痛的失望与强烈质问",
+        intensityRange: [5, 5],
+        readerPayoff: "积攒已久的信息差炸弹正式引爆，带来强戏剧冲突",
+      },
+      stageHint: "雨夜告别点或揭晓真相的关键现场",
+      antiPatterns: ["一句话就能解释清却硬憋着不开口的廉价误会"],
+    },
+    {
+      beatId: "dark_night_separation",
+      orderIndex: 11,
+      name: "黑夜低谷与物理/情感疏离",
+      relativeWindow: [0.8, 0.86],
+      narrativePurpose: "两人退回各自孤立处境，正视失去彼此后的空洞感",
+      requiredDeltaPatterns: [
+        {
+          dimension: "location",
+          direction: "shift",
+          irreversibility: "irreversible",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "孤寂、酸楚与懊悔",
+        intensityRange: [2, 4],
+        readerPayoff: "失去感反衬出对方早已在生命里占了多重分量",
+      },
+      stageHint: "分离后的两地场景（异地公寓、机场候机厅、空房间）",
+      antiPatterns: ["吵完架下一段就当无事发生继续办公"],
+    },
+    {
+      beatId: "epiphany_and_sacrifice",
+      orderIndex: 12,
+      name: "认知破壁与主动奔赴",
+      relativeWindow: [0.86, 0.92],
+      narrativePurpose: "主角打破开篇以来的内在情感误区（misbelief），主动付出代价弥补或奔赴对方",
+      requiredDeltaPatterns: [
+        {
+          dimension: "belief",
+          direction: "shift",
+          irreversibility: "irreversible",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "孤注一掷的真诚与破防",
+        intensityRange: [4, 5],
+        readerPayoff: "角色自我成长弧线闭合，观众看到真诚远胜算计",
+      },
+      stageHint: "跨越距离的奔赴现场",
+      antiPatterns: ["不交代任何心理转变突然原地和好"],
+    },
+    {
+      beatId: "climax_mutual_choice",
+      orderIndex: 13,
+      name: "高潮抉择：双向奔赴与逆转破局",
+      relativeWindow: [0.92, 0.97],
+      narrativePurpose: "在最大危机/公众压力面前，双方共同抗压并明确确认情感归属",
+      requiredDeltaPatterns: [
+        {
+          dimension: "facet",
+          facetKey: "intimacy",
+          direction: "increase",
+          irreversibility: "irreversible",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "高燃爽感与深情兑现",
+        intensityRange: [5, 5],
+        readerPayoff: "感情线与事件线双高潮交汇，给出最痛快的名场面",
+      },
+      stageHint: "决胜舞台或真情告白的关键地点",
+      antiPatterns: ["高潮靠旁白两句话一笔带过"],
+    },
+    {
+      beatId: "new_equilibrium",
+      orderIndex: 14,
+      name: "余韵落定与下一卷钩子",
+      relativeWindow: [0.97, 1.0],
+      narrativePurpose: "情感确立新常态，同时悄然推开下一卷更大世界/外部冲突的门缝",
+      requiredDeltaPatterns: [
+        {
+          dimension: "standing",
+          direction: "shift",
+          irreversibility: "info_shift",
+        },
+      ],
+      emotionTarget: {
+        primaryEmotion: "尘埃落定的温柔与隐约悬念",
+        intensityRange: [2, 3],
+        readerPayoff: "吃饱糖的同时对下一卷的新风云保持好奇",
+      },
+      stageHint: "清晨光影下的私密生活空间",
+      antiPatterns: ["生硬复制第 1 章结尾的同款动作"],
+    },
+  ],
+};

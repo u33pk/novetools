@@ -1,3 +1,5 @@
+import type { CreativeLibertyLevel, GenesisInteractionMode } from "./pipeline.js";
+
 export type DomainThinkingLevel =
   | "off"
   | "minimal"
@@ -101,6 +103,15 @@ export interface ProjectMetaConfig {
   };
 }
 
+export interface GenesisConfig {
+  defaultInteractionMode: GenesisInteractionMode;
+  creativeLiberty: CreativeLibertyLevel;
+  defaultTemplateId: string;
+  maxChaptersPerArc: number;
+  maxConsecutiveSameStage: number;
+  sampleProseWordRange: [number, number];
+}
+
 export interface NoveConfig {
   version: 1;
   project: ProjectMetaConfig;
@@ -109,4 +120,5 @@ export interface NoveConfig {
   roles: Record<AgentRoleName, RoleModelProfile>;
   embedding: EmbeddingConfig;
   budgets: ContextAndPipelineBudgets;
+  genesis?: GenesisConfig;
 }

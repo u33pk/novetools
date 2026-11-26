@@ -8,11 +8,12 @@
 
 ```text
 src/
-├── domain/        # 纯类型契约：五层记忆结构、AuthorProfile/Roadmap、FacetRegistry、ChapterBrief、双层状态机枚举（零外部依赖）
+├── domain/        # 纯类型契约：五层记忆结构、StateDelta、AuthorProfile/Roadmap、FacetRegistry、ChapterBrief、状态机枚举（零外部依赖）
+├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包（含 romance_v1）、GenesisSlotGate、ArcSizer、DryRunChecker、动作/舞台/意象冷却
 ├── storage/       # SQLite WAL 持久化、迁移、Staging 表（含 blueprint_runs/canon_snapshots）、ACID 单写者提交、Outbox 文件投影
 ├── embedding/     # EmbeddingProvider 抽象（本地/云端）、Tier A/B 向量检索与异步增量重建器
-├── memory/        # 时序事实查询/窗口开关、伏笔账本查询、硬冲突校验器（Verifier）、受控回滚计算、ActiveIndex 生成
-├── context/       # ContextCompiler：跨章/跨阶段按 Token 预算编译干净上下文、反套路冷却统计
+├── memory/        # 时序事实查询/窗口开关、伏笔账本查询、硬冲突校验器（Verifier，含 Planned vs Observed Delta 对账）、受控回滚计算、ActiveIndex 生成
+├── context/       # ContextCompiler：跨章/跨阶段按 Token 预算编译干净上下文、动作/意象冷却与作家备忘录渲染
 ├── tools/         # 受控只读工具集（lookup_entity / search_memory / read_chapter_excerpt）及截断护栏
 ├── agents/        # 基于 @earendil-works/pi-agent-core 与 pi-ai 封装的隔离角色（Ideation/Crystallizer/CanonReAuditor/Director/Writer/Auditor/Extractor/Dreamer）
 ├── pipeline/      # 书级互锁调度、Blueprint（立项/中途修订）状态机、单章有限状态机、Dreaming 调度器、AbortSignal 断点续跑
@@ -21,13 +22,14 @@ src/
 
 ### 严格单向依赖规则
 - `domain/`：不依赖任何其他业务模块或数据库/SDK（未来可直接被 Electron 渲染进程 `import type` 零成本共享）。
+- `outline/`：仅依赖 `domain/`，**零数据库、零文件系统、零 LLM/SDK 依赖**；承载题材节拍模板、槽位硬门禁、幕长推算、大纲预演校验与冷却账本计算，供 `pipeline/`、`context/`、`memory/` 复用。
 - `storage/`：仅依赖 `domain/` 与 Node 原生模块（`node:sqlite`、`node:fs`、`node:crypto`）。
 - `embedding/`：依赖 `domain/`、`storage/`，**不依赖 `agents/` 或 `pi-agent-core`**。
-- `memory/`：依赖 `domain/`、`storage/`、`embedding/`；封装所有时序查询、伏笔检索与硬冲突检验。
-- `context/`：依赖 `domain/`、`memory/`（只读装配，不负责写库）。
+- `memory/`：依赖 `domain/`、`outline/`、`storage/`、`embedding/`；封装所有时序查询、伏笔检索与硬冲突检验（含 Planned vs Observed `StateDelta` 对账）。
+- `context/`：依赖 `domain/`、`outline/`、`memory/`（只读装配与冷却账本读取，不负责写库）。
 - `tools/`：依赖 `domain/`、`memory/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-schema`；**严禁向 `tools/` 注入写正式库能力**。
 - `agents/`：依赖 `domain/`、`tools/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-ai`；各角色只负责按输入运行独立 `Agent` 并返回结构化输出，**不直接操作 SQLite**。
-- `pipeline/`：编排 `context/`、`agents/`、`memory/`、`storage/`，掌控状态机流转、`staging` 检查点、`AbortSignal` 与单点 ACID Commit。
+- `pipeline/`：编排 `outline/`、`context/`、`agents/`、`memory/`、`storage/`，掌控状态机流转、`staging` 检查点、`AbortSignal` 与单点 ACID Commit。
 - `app/`：作为核心引擎对外唯一门面（`NovelEngineHost`），向上同时服务前期 CLI/测试与后期 Electron 主进程 / UtilityProcess IPC 桥接，不包含创作业务规则。
 
 ---

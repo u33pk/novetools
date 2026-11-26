@@ -204,7 +204,7 @@ export class NovelModelRuntime {
       input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 128000,
-      maxTokens: profile.maxTokens ?? 8192,
+      maxTokens: profile.maxTokens ?? 16384,
     };
   }
 

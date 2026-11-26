@@ -11,6 +11,7 @@ import type {
   CanonSnapshotRecord,
   ChapterDigestRecord,
   ChapterMemoryProposal,
+  ChapterOutlineCard,
   ChapterRecord,
   ChapterRunRecord,
   ConstitutionRecord,
@@ -18,7 +19,9 @@ import type {
   DomainJsonValue,
   DreamingProposal,
   DreamingRunRecord,
+  EntityLifecycle,
   EntityRecord,
+  EntityType,
   FacetDefinition,
   FactPredicate,
   FactTransitionProposal,
@@ -39,6 +42,159 @@ const SINGLE_VALUE_UNIVERSAL_PREDICATES = new Set<UniversalPredicate>([
   "located_at",
   "personality_phase",
 ]);
+
+const VALID_ENTITY_TYPES = new Set<EntityType>([
+  "character",
+  "faction",
+  "location",
+  "artifact",
+  "concept",
+]);
+
+export function inferCanonicalEntityType(
+  id: string,
+  canonicalName: string,
+  rawType?: string,
+): EntityType {
+  const lowerId = (id ?? "").trim().toLowerCase();
+  const name = (canonicalName ?? "").trim();
+  const rt = (rawType ?? "").trim().toLowerCase();
+
+  if (lowerId.startsWith("loc_") || lowerId.startsWith("stage_")) {
+    return "location";
+  }
+  if (lowerId.startsWith("org_") || lowerId.startsWith("fac_")) {
+    return "faction";
+  }
+  if (
+    lowerId.startsWith("doc_") ||
+    lowerId.startsWith("item_") ||
+    lowerId.startsWith("art_")
+  ) {
+    return "artifact";
+  }
+  if (lowerId.startsWith("char_")) {
+    return "character";
+  }
+
+  if (
+    /会议室|冷库|保管库|金库|大厦|走廊|中心|机场|公寓|老宅|病房|医院|餐厅|车库|高架|街道|房间|办公室/.test(
+      name,
+    )
+  ) {
+    return "location";
+  }
+  if (
+    /协议|备忘录|清单|质询函|动议|豁免书|副匙|说明书|硬盘|日志|凭条|副页|冻结指令|保证书|提单|秘钥|编码|U盘|U盾|反担保书|确认单|底稿|残卷|交割令|单据|存根|印章|私印/.test(
+      name,
+    )
+  ) {
+    return "artifact";
+  }
+  if (/资本|集团|环科|公司|银行|法院|委员会|律所|基金|执委会/.test(name)) {
+    return "faction";
+  }
+
+  if (rt === "organization" || rt === "faction" || rt === "group") {
+    return "faction";
+  }
+  if (
+    rt === "document" ||
+    rt === "item" ||
+    rt === "artifact" ||
+    rt === "prop"
+  ) {
+    return "artifact";
+  }
+  if (rt === "location" || rt === "place" || rt === "stage") {
+    return "location";
+  }
+  if (rt === "concept") {
+    return "concept";
+  }
+  if (VALID_ENTITY_TYPES.has(rt as EntityType)) {
+    return rt as EntityType;
+  }
+  return "character";
+}
+
+export function isDisposablePaperArtifactName(
+  id: string,
+  name: string,
+): boolean {
+  const lowerId = (id ?? "").toLowerCase();
+  if (lowerId.startsWith("ent_") || lowerId.startsWith("doc_")) {
+    if (
+      /凭条|回执|确认单|签到|初稿|传真|流水单据|申报|通知|副本/.test(name) &&
+      !/A-7|B9|私印|第七鉴证章|血印/.test(name)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function normalizeCanonicalPredicate(
+  rawPredicate: string,
+  facetsByKey: Map<string, FacetDefinition>,
+): FactPredicate {
+  const trimmed = (rawPredicate ?? "").trim();
+  if (!trimmed) return "exists_status";
+
+  if (trimmed.startsWith("custom_facet:")) {
+    return trimmed as FactPredicate;
+  }
+  if (facetsByKey.has(trimmed)) {
+    return `custom_facet:${trimmed}`;
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (facetsByKey.has(lower)) {
+    return `custom_facet:${lower}`;
+  }
+
+  if (
+    lower === "holds_item" ||
+    lower === "possesses" ||
+    lower === "held_by" ||
+    lower === "possessed_by" ||
+    lower === "custody_status" ||
+    lower === "transferred_to" ||
+    lower === "signed_by" ||
+    lower === "controls_or_holds"
+  ) {
+    return "controls_or_holds";
+  }
+  if (
+    lower === "status" ||
+    lower === "status_is" ||
+    lower === "execution_status" ||
+    lower === "exists_status"
+  ) {
+    return "exists_status";
+  }
+  if (lower === "located_at" || lower === "location") {
+    return "located_at";
+  }
+  if (
+    lower === "belongs_to" ||
+    lower === "member_of" ||
+    lower === "assigned_task"
+  ) {
+    return "belongs_to";
+  }
+  if (lower === "relation" || lower === "relationship") {
+    return "relation";
+  }
+  if (lower === "knows" || lower === "secret_known") {
+    return "knows";
+  }
+  if (lower === "personality_phase" || lower === "personality") {
+    return "personality_phase";
+  }
+
+  return "exists_status";
+}
 
 export interface OutboxEntryRow {
   id: number;
@@ -89,6 +245,146 @@ export class NovelSqliteStore {
     }
     this.db = new DatabaseSync(sqlitePath);
     initializeSqliteSchema(this.db);
+    this.reconcileLegacyFacetPredicates();
+    this.reconcileInterruptedRunsOnBoot();
+  }
+
+  /**
+   * Downgrades any orphaned in-flight chapter_runs or dreaming_runs left in intermediate
+   * execution stages from a crashed or previously failed process to PAUSED while preserving
+   * their exact `lastActiveStage`.
+   */
+  private reconcileInterruptedRunsOnBoot(): void {
+    try {
+      const chRows = this.db
+        .prepare(
+          `SELECT record_json FROM chapter_runs
+           WHERE stage NOT IN ('COMMITTED', 'ABORTED', 'SUPERSEDED_BY_AMENDMENT', 'NEEDS_HUMAN', 'PAUSED')`,
+        )
+        .all() as Array<{ record_json: string }>;
+      for (const row of chRows) {
+        const rec = JSON.parse(row.record_json) as ChapterRunRecord;
+        if (!rec.lastActiveStage && rec.stage !== "CREATED") {
+          rec.lastActiveStage = rec.stage;
+        }
+        rec.stage = "PAUSED";
+        this.saveChapterRun(rec);
+      }
+
+      const drRows = this.db
+        .prepare(
+          `SELECT record_json FROM dreaming_runs
+           WHERE stage NOT IN ('COMMITTED', 'ABORTED', 'PAUSED')`,
+        )
+        .all() as Array<{ record_json: string }>;
+      for (const row of drRows) {
+        const rec = JSON.parse(row.record_json) as DreamingRunRecord;
+        if (!rec.lastActiveStage && rec.stage !== "CREATED") {
+          rec.lastActiveStage = rec.stage;
+        }
+        rec.stage = "PAUSED";
+        this.saveDreamingRun(rec);
+      }
+    } catch {
+      // Safe no-op on fresh DB
+    }
+  }
+
+  /**
+   * Self-heals any temporal_facts rows where an LLM omitted the `custom_facet:` prefix
+   * for a registered facetKey, and closes older overlapping single-value windows.
+   */
+  private reconcileLegacyFacetPredicates(): void {
+    try {
+      const facets = this.getFacetRegistry();
+      const facetsByKey = new Map(facets.map((f) => [f.facetKey, f]));
+
+      this.withTransaction(() => {
+        // 1. Heal misclassified entity types (e.g. loc_*/doc_*/item_*/org_* saved as character)
+        const entRows = this.db
+          .prepare("SELECT id, canonical_name, type FROM entities")
+          .all() as Array<{ id: string; canonical_name: string; type: string }>;
+        for (const ent of entRows) {
+          const canonicalType = inferCanonicalEntityType(
+            ent.id,
+            ent.canonical_name,
+            ent.type,
+          );
+          if (canonicalType !== ent.type) {
+            this.db
+              .prepare("UPDATE entities SET type = ? WHERE id = ?")
+              .run(canonicalType, ent.id);
+          }
+        }
+
+        // 2. Heal wild predicates & self-referential object_entity_id on custom_facet:*
+        const predRows = this.db
+          .prepare("SELECT DISTINCT predicate FROM temporal_facts")
+          .all() as Array<{ predicate: string }>;
+        for (const pr of predRows) {
+          const norm = normalizeCanonicalPredicate(pr.predicate, facetsByKey);
+          if (norm !== pr.predicate) {
+            this.db
+              .prepare("UPDATE temporal_facts SET predicate = ? WHERE predicate = ?")
+              .run(norm, pr.predicate);
+          }
+        }
+        this.db
+          .prepare(
+            "UPDATE temporal_facts SET object_entity_id = NULL WHERE predicate LIKE 'custom_facet:%' AND object_entity_id = subject_id",
+          )
+          .run();
+
+        for (const [key, def] of facetsByKey.entries()) {
+          const canonicalPred = `custom_facet:${key}`;
+          this.db
+            .prepare(
+              "UPDATE temporal_facts SET predicate = ? WHERE predicate = ?",
+            )
+            .run(canonicalPred, key);
+
+          if (def.cardinality === "single") {
+            const openRows = this.db
+              .prepare(
+                `SELECT id, subject_id, valid_from_chapter
+                 FROM temporal_facts
+                 WHERE predicate = ? AND valid_to_chapter IS NULL
+                 ORDER BY subject_id ASC, valid_from_chapter ASC`,
+              )
+              .all(canonicalPred) as Array<{
+              id: string;
+              subject_id: string;
+              valid_from_chapter: number;
+            }>;
+
+            const bySubject = new Map<
+              string,
+              Array<{ id: string; valid_from_chapter: number }>
+            >();
+            for (const r of openRows) {
+              const list = bySubject.get(r.subject_id) ?? [];
+              list.push(r);
+              bySubject.set(r.subject_id, list);
+            }
+
+            for (const list of bySubject.values()) {
+              if (list.length <= 1) continue;
+              for (let i = 0; i < list.length - 1; i++) {
+                const curr = list[i]!;
+                const next = list[i + 1]!;
+                this.db
+                  .prepare(
+                    "UPDATE temporal_facts SET valid_to_chapter = ? WHERE id = ?",
+                  )
+                  .run(next.valid_from_chapter, curr.id);
+              }
+            }
+          }
+        }
+      });
+    } catch {
+      // Safe no-op on fresh uninitialized DB
+    }
   }
 
   close(): void {
@@ -172,6 +468,16 @@ export class NovelSqliteStore {
 
   getScaleAlerts(): string[] {
     return this.getSingleton<string[]>("scale_alerts") ?? [];
+  }
+
+  getOutlineChapterCards(): ChapterOutlineCard[] {
+    return this.getSingleton<ChapterOutlineCard[]>("outline_chapter_cards") ?? [];
+  }
+
+  getOutlineChapterCard(chapterNumber: number): ChapterOutlineCard | undefined {
+    return this.getOutlineChapterCards().find(
+      (c) => c.chapterNumber === chapterNumber,
+    );
   }
 
   getFacetRegistry(): FacetDefinition[] {
@@ -378,6 +684,7 @@ export class NovelSqliteStore {
     subjectId?: string;
     predicate?: string;
     atChapter?: number;
+    includeHistorical?: boolean;
   }): TemporalFactRecord[] {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
@@ -394,7 +701,7 @@ export class NovelSqliteStore {
         "valid_from_chapter <= ? AND (valid_to_chapter IS NULL OR valid_to_chapter > ?)",
       );
       params.push(filter.atChapter, filter.atChapter);
-    } else {
+    } else if (!filter?.includeHistorical) {
       clauses.push("valid_to_chapter IS NULL");
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
@@ -831,32 +1138,72 @@ export class NovelSqliteStore {
     return SINGLE_VALUE_UNIVERSAL_PREDICATES.has(predicate as UniversalPredicate);
   }
 
+  private normalizeFactPredicate(
+    predicate: FactPredicate,
+    facetsByKey: Map<string, FacetDefinition>,
+  ): FactPredicate {
+    return normalizeCanonicalPredicate(predicate, facetsByKey);
+  }
+
   private applyFactTransitionInTx(
     transition: FactTransitionProposal,
     chapterNumber: number,
     facetsByKey: Map<string, FacetDefinition>,
   ): void {
-    const isSingle = this.isSingleCardinalityPredicate(transition.predicate, facetsByKey);
-    if (isSingle || !transition.objectEntityId) {
+    const subjectId = String(
+      transition.subjectId ?? (transition as { entityId?: string }).entityId ?? "",
+    ).trim();
+    if (!subjectId || !transition.predicate) {
+      return;
+    }
+    const safeChapter = Number.isFinite(chapterNumber) ? chapterNumber : 0;
+    const objectEntityId = transition.objectEntityId
+      ? String(transition.objectEntityId).trim() || undefined
+      : undefined;
+
+    const canonicalPredicate = this.normalizeFactPredicate(
+      transition.predicate,
+      facetsByKey,
+    );
+    const effectiveObjId =
+      canonicalPredicate.startsWith("custom_facet:") &&
+      objectEntityId === subjectId
+        ? undefined
+        : objectEntityId;
+
+    const rawKey = canonicalPredicate.startsWith("custom_facet:")
+      ? canonicalPredicate.slice("custom_facet:".length)
+      : canonicalPredicate;
+    const isSingle = this.isSingleCardinalityPredicate(
+      canonicalPredicate,
+      facetsByKey,
+    );
+    if (isSingle || !effectiveObjId) {
       this.db
         .prepare(
           `UPDATE temporal_facts
            SET valid_to_chapter = ?
-           WHERE subject_id = ? AND predicate = ? AND valid_to_chapter IS NULL`,
+           WHERE subject_id = ? AND predicate IN (?, ?) AND valid_to_chapter IS NULL`,
         )
-        .run(chapterNumber, transition.subjectId, transition.predicate);
+        .run(
+          safeChapter,
+          subjectId,
+          canonicalPredicate,
+          rawKey,
+        );
     } else {
       this.db
         .prepare(
           `UPDATE temporal_facts
            SET valid_to_chapter = ?
-           WHERE subject_id = ? AND predicate = ? AND object_entity_id = ? AND valid_to_chapter IS NULL`,
+           WHERE subject_id = ? AND predicate IN (?, ?) AND object_entity_id = ? AND valid_to_chapter IS NULL`,
         )
         .run(
-          chapterNumber,
-          transition.subjectId,
-          transition.predicate,
-          transition.objectEntityId,
+          safeChapter,
+          subjectId,
+          canonicalPredicate,
+          rawKey,
+          effectiveObjId,
         );
     }
 
@@ -869,13 +1216,13 @@ export class NovelSqliteStore {
         )
         .run(
           randomUUID(),
-          transition.subjectId,
-          transition.predicate,
-          transition.objectEntityId ?? null,
-          JSON.stringify(transition.value),
-          chapterNumber,
-          chapterNumber,
-          transition.evidenceQuote,
+          subjectId,
+          canonicalPredicate,
+          effectiveObjId ?? null,
+          JSON.stringify(transition.value ?? ""),
+          safeChapter,
+          safeChapter,
+          transition.evidenceQuote ?? "状态更新",
         );
     }
   }
@@ -917,12 +1264,18 @@ export class NovelSqliteStore {
     );
     if (!target) return;
 
-    const nextStatus: ForeshadowingRecord["status"] =
-      upd.action === "hint"
-        ? "hinted"
-        : upd.action === "pay_off"
-          ? "paid_off"
-          : "abandoned";
+    const rawAction = String(upd.action ?? "").trim().toLowerCase();
+    let nextStatus: ForeshadowingRecord["status"] =
+      rawAction === "pay_off" || rawAction === "paid_off" || rawAction === "resolve"
+        ? "paid_off"
+        : rawAction === "abandon" || rawAction === "abandoned" || rawAction === "drop"
+          ? "abandoned"
+          : "hinted";
+
+    // Protect main_plot foreshadowing from accidental abandonment
+    if (target.priority === "main_plot" && nextStatus === "abandoned") {
+      nextStatus = target.status === "paid_off" ? "paid_off" : "hinted";
+    }
 
     target.status = nextStatus;
     target.updates.push({
@@ -935,6 +1288,28 @@ export class NovelSqliteStore {
   }
 
   private upsertForeshadowingInTx(record: ForeshadowingRecord): void {
+    const id = String(
+      record.id ?? (record as { foreshadowingId?: string }).foreshadowingId ?? "",
+    ).trim();
+    const title = String(record.title ?? id).trim();
+    if (!id || !title) return;
+    const type = record.type || "mystery";
+    const plantedChapter =
+      typeof record.plantedChapter === "number" && !Number.isNaN(record.plantedChapter)
+        ? record.plantedChapter
+        : 0;
+    const plantedSummary = String(record.plantedSummary ?? title).trim();
+    const involvedIds = Array.isArray(record.involvedEntityIds)
+      ? record.involvedEntityIds
+      : [];
+    const rawStatus = String(record.status ?? "open").trim().toLowerCase();
+    const status: ForeshadowingRecord["status"] =
+      rawStatus === "hinted" || rawStatus === "paid_off" || rawStatus === "abandoned"
+        ? (rawStatus as ForeshadowingRecord["status"])
+        : "open";
+    const priority = record.priority || "arc";
+    const updates = Array.isArray(record.updates) ? record.updates : [];
+
     this.db
       .prepare(
         `INSERT INTO foreshadowing_ledger
@@ -949,36 +1324,48 @@ export class NovelSqliteStore {
            updates_json = excluded.updates_json`,
       )
       .run(
-        record.id,
-        record.title,
-        record.type,
-        record.plantedChapter,
-        record.plantedSummary,
-        JSON.stringify(record.involvedEntityIds),
+        id,
+        title,
+        type,
+        plantedChapter,
+        plantedSummary,
+        JSON.stringify(involvedIds),
         record.expectedPayoffMinChapter ?? null,
         record.expectedPayoffMaxChapter ?? null,
         record.expectedArcHint ?? null,
-        record.status,
-        record.priority,
-        JSON.stringify(record.updates),
+        status,
+        priority,
+        JSON.stringify(updates),
       );
 
     this.indexDerivedDocumentInTx({
-      docId: `foreshadowing:${record.id}`,
+      docId: `foreshadowing:${id}`,
       tier: "tier_a",
       sourceType: "foreshadowing",
-      sourceId: record.id,
-      chapterNumber: record.plantedChapter,
-      title: `伏笔：${record.title} (${record.status})`,
-      textContent: `${record.title}\n${record.plantedSummary}\n${record.updates
+      sourceId: id,
+      chapterNumber: plantedChapter,
+      title: `伏笔：${title} (${status})`,
+      textContent: `${title}\n${plantedSummary}\n${updates
         .map((u) => `[Ch.${u.chapter}] ${u.note}`)
         .join("\n")}`,
     });
   }
 
   private upsertWikiPageInTx(page: WikiPageRecord): void {
-    const contentHash = sha256Hex(page.contentMarkdown);
-    const tokenEst = page.tokenEstimate || estimateTokens(page.contentMarkdown);
+    const md = (page.contentMarkdown ?? "").trim();
+    if (!page.entityId || !md) return;
+    const contentHash = sha256Hex(md);
+    const tokenEst = page.tokenEstimate || estimateTokens(md);
+    const pageType =
+      page.pageType || inferCanonicalEntityType(page.entityId, page.entityId);
+    const phases = Array.isArray(page.personalityPhases)
+      ? page.personalityPhases
+      : [];
+    const updatedAtChapter =
+      typeof page.updatedAtChapter === "number" &&
+      !Number.isNaN(page.updatedAtChapter)
+        ? page.updatedAtChapter
+        : 0;
     this.db
       .prepare(
         `INSERT INTO wiki_pages
@@ -993,11 +1380,11 @@ export class NovelSqliteStore {
       )
       .run(
         page.entityId,
-        page.pageType,
-        page.contentMarkdown,
-        JSON.stringify(page.personalityPhases),
+        pageType,
+        md,
+        JSON.stringify(phases),
         tokenEst,
-        page.updatedAtChapter,
+        updatedAtChapter,
         contentHash,
       );
 
@@ -1135,6 +1522,9 @@ export class NovelSqliteStore {
       this.setSingleton("author_profile", draft.authorProfile, effCh);
       this.setSingleton("constitution", draft.constitution, effCh);
       this.setSingleton("book_roadmap", draft.bookRoadmap, effCh);
+      if (run.dryRunCards && run.dryRunCards.length > 0) {
+        this.setSingleton("outline_chapter_cards", run.dryRunCards, effCh);
+      }
 
       if (options?.pendingDiegeticBridge) {
         const bridges = this.getPendingDiegeticBridges();
@@ -1187,8 +1577,32 @@ export class NovelSqliteStore {
           );
       }
 
+      const seededIds = new Set<string>();
       for (const entity of draft.seedEntities) {
+        entity.type = inferCanonicalEntityType(
+          entity.id,
+          entity.canonicalName,
+          entity.type,
+        );
         this.upsertEntityInTx(entity);
+        seededIds.add(entity.id);
+      }
+
+      // Ensure all stageCatalog locations are registered as active location entities
+      for (const stage of draft.authorProfile.stageCatalog ?? []) {
+        if (!stage?.entityId || seededIds.has(stage.entityId)) continue;
+        this.upsertEntityInTx({
+          id: stage.entityId,
+          type: "location",
+          canonicalName: stage.name || stage.entityId,
+          aliases: [],
+          tier: "supporting",
+          lifecycle: "active",
+          firstSeenChapter: effCh,
+          lastSeenChapter: effCh,
+          briefCard: `${stage.name}（${stage.category}）：${(stage.sensoryDetails ?? []).join("、")}`,
+        });
+        seededIds.add(stage.entityId);
       }
 
       const facetsByKey = new Map(
@@ -1293,24 +1707,53 @@ export class NovelSqliteStore {
         this.upsertEntityInTx(entity);
       }
 
-      for (const lc of proposal.lifecycleUpdates) {
+      for (const lc of proposal.lifecycleUpdates ?? []) {
+        const rawLc = lc as unknown as Record<string, unknown>;
+        const entityId = String(rawLc.entityId ?? "").trim();
+        const rawVal = String(
+          rawLc.lifecycle ?? rawLc.toLifecycle ?? rawLc.newLifecycle ?? rawLc.status ?? "",
+        )
+          .trim()
+          .toLowerCase();
+        const action = String(rawLc.action ?? "").trim().toLowerCase();
+        const lifecycle =
+          rawVal === "active" ||
+          rawVal === "dormant" ||
+          rawVal === "deceased" ||
+          rawVal === "resolved"
+            ? rawVal
+            : action === "activate" || action === "reactivate" || action === "active"
+              ? "active"
+              : action === "dormant" || action === "deactivate"
+                ? "dormant"
+                : action === "resolve" || action === "resolved"
+                  ? "resolved"
+                  : action === "deceased" || action === "die"
+                    ? "deceased"
+                    : undefined;
+        if (!entityId || !lifecycle) continue;
         this.db
           .prepare(
             "UPDATE entities SET lifecycle = ?, last_seen_chapter = MAX(last_seen_chapter, ?) WHERE id = ?",
           )
-          .run(lc.lifecycle, chNum, lc.entityId);
+          .run(lifecycle, chNum, entityId);
       }
 
       const facetsByKey = new Map(
         this.getFacetRegistry().map((f) => [f.facetKey, f]),
       );
-      for (const ft of proposal.factTransitions) {
+      for (const ft of proposal.factTransitions ?? []) {
         this.applyFactTransitionInTx(ft, chNum, facetsByKey);
-        this.db
-          .prepare(
-            "UPDATE entities SET last_seen_chapter = MAX(last_seen_chapter, ?) WHERE id = ?",
-          )
-          .run(chNum, ft.subjectId);
+        const subj = String(
+          ft.subjectId ?? (ft as { entityId?: string }).entityId ?? "",
+        ).trim();
+        if (subj) {
+          this.db
+            .prepare(
+              "UPDATE entities SET last_seen_chapter = MAX(last_seen_chapter, ?) WHERE id = ?",
+            )
+            .run(chNum, subj);
+        }
       }
 
       for (const fsUpd of proposal.foreshadowingUpdates) {
@@ -1438,6 +1881,21 @@ export class NovelSqliteStore {
 
       run.stage = "COMMITTED";
       this.saveChapterRun(run);
+
+      // Abort any older stale uncommitted runs for the same or earlier chapter numbers
+      const staleChRows = this.db
+        .prepare(
+          `SELECT record_json FROM chapter_runs
+           WHERE run_id != ? AND chapter_number <= ?
+             AND stage NOT IN ('COMMITTED', 'ABORTED', 'SUPERSEDED_BY_AMENDMENT')`,
+        )
+        .all(run.runId, chNum) as Array<{ record_json: string }>;
+      for (const sRow of staleChRows) {
+        const staleRec = JSON.parse(sRow.record_json) as ChapterRunRecord;
+        staleRec.stage = "ABORTED";
+        this.saveChapterRun(staleRec);
+      }
+
       return run;
     });
   }
@@ -1471,21 +1929,67 @@ export class NovelSqliteStore {
         this.applyForeshadowingUpdateInTx(hintUpd, endCh);
       }
 
-      for (const lc of proposal.lifecycleChanges) {
+      for (const rawLc of proposal.lifecycleChanges ?? []) {
+        const lcAny = rawLc as unknown as Record<string, unknown>;
+        const entityId = String(lcAny.entityId ?? "").trim();
+        const toLifecycle = String(
+          lcAny.toLifecycle ?? lcAny.newStatus ?? lcAny.lifecycle ?? "",
+        ).trim() as EntityLifecycle;
+        if (
+          !entityId ||
+          !["active", "dormant", "resolved", "deceased"].includes(toLifecycle)
+        ) {
+          continue;
+        }
         this.db
           .prepare("UPDATE entities SET lifecycle = ? WHERE id = ?")
-          .run(lc.toLifecycle, lc.entityId);
+          .run(toLifecycle, entityId);
       }
 
       const facetsByKey = new Map(
         this.getFacetRegistry().map((f) => [f.facetKey, f]),
       );
-      for (const ft of proposal.reconciledFactTransitions) {
-        this.applyFactTransitionInTx(ft, endCh, facetsByKey);
+      for (const rawFt of proposal.reconciledFactTransitions ?? []) {
+        const ftAny = rawFt as unknown as Record<string, unknown>;
+        const subjectId = String(ftAny.subjectId ?? "").trim();
+        const rawPredicate = String(
+          ftAny.predicate ?? ftAny.factKey ?? "",
+        ).trim();
+        if (!subjectId || !rawPredicate) continue;
+        const normalizedFt: FactTransitionProposal = {
+          action:
+            ftAny.action === "close_only"
+              ? "close_only"
+              : "upsert_and_close_previous",
+          subjectId,
+          predicate: normalizeCanonicalPredicate(rawPredicate, facetsByKey),
+          objectEntityId:
+            typeof ftAny.objectEntityId === "string"
+              ? ftAny.objectEntityId
+              : undefined,
+          value: (ftAny.value ?? ftAny.toValue ?? "") as DomainJsonValue,
+          evidenceQuote: String(
+            ftAny.evidenceQuote ?? ftAny.evidence ?? `Dreaming Ch.${endCh}`,
+          ),
+        };
+        this.applyFactTransitionInTx(normalizedFt, endCh, facetsByKey);
       }
 
-      for (const page of proposal.compactedWikiPages) {
-        this.upsertWikiPageInTx(page);
+      for (const page of proposal.compactedWikiPages ?? []) {
+        if (!page?.entityId || !page?.contentMarkdown) continue;
+        this.upsertWikiPageInTx({
+          ...page,
+          pageType:
+            page.pageType ||
+            inferCanonicalEntityType(page.entityId, page.entityId),
+          personalityPhases: Array.isArray(page.personalityPhases)
+            ? page.personalityPhases
+            : [],
+          updatedAtChapter:
+            typeof page.updatedAtChapter === "number"
+              ? page.updatedAtChapter
+              : endCh,
+        });
       }
 
       if (proposal.arcSummary) {
@@ -1529,6 +2033,21 @@ export class NovelSqliteStore {
       run.proposal = proposal;
       run.stage = "COMMITTED";
       this.saveDreamingRun(run);
+
+      // Abort any older stale uncommitted dreaming runs covering the same or earlier end chapter
+      const staleDrRows = this.db
+        .prepare(
+          `SELECT record_json FROM dreaming_runs
+           WHERE run_id != ? AND chapter_end <= ?
+             AND stage NOT IN ('COMMITTED', 'ABORTED')`,
+        )
+        .all(run.runId, endCh) as Array<{ record_json: string }>;
+      for (const sRow of staleDrRows) {
+        const staleRec = JSON.parse(sRow.record_json) as DreamingRunRecord;
+        staleRec.stage = "ABORTED";
+        this.saveDreamingRun(staleRec);
+      }
+
       return run;
     });
   }

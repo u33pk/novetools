@@ -157,6 +157,14 @@ export const DEFAULT_NOVE_CONFIG: NoveConfig = {
     dreamingIntervalChapters: 20,
     dormantForeshadowingGapChapters: 80,
   },
+  genesis: {
+    defaultInteractionMode: "proposal_first",
+    creativeLiberty: "expansive",
+    defaultTemplateId: "romance_v1",
+    maxChaptersPerArc: 12,
+    maxConsecutiveSameStage: 2,
+    sampleProseWordRange: [800, 1200],
+  },
 };
 
 export function loadOrInitNoveConfig(options?: {
@@ -215,6 +223,10 @@ export function loadOrInitNoveConfig(options?: {
     budgets: {
       ...DEFAULT_NOVE_CONFIG.budgets,
       ...raw.budgets,
+    },
+    genesis: {
+      ...DEFAULT_NOVE_CONFIG.genesis!,
+      ...raw.genesis,
     },
   };
 

@@ -1,39 +1,44 @@
 # 05. 可重入的引导结晶、设定变更与前文冲突重审状态机
 
+> **v2 升级说明**：基于 30 章实测复盘，开书立项与大纲引擎的完整数据契约（`StateDelta` 一等公民、六层立项产物、`romance_v1` 题材节拍包、全提案制与确定性门禁 `GenesisSlotGate` / `SAMPLING_PROSE` / `DRY_RUNNING_OUTLINE`）详见 **`docs/08-outline-and-genesis-v2.md`**。本文档维护跨全书生命周期的 `blueprint_runs` 状态机框架、互锁与冲突重审规范。
+
 ## 1. 设计目标与定位
 
 超长篇小说创作的真实工作流不是“开书填一次表，然后闭眼写 1000 章”，而是贯穿全书生命周期的**可重入闭环**：
-1. **开书前立项（`mode = "genesis"`）**：把作者脑中零散的灵感、偏爱的桥段和模糊偏好，引导并结晶为系统可执行的确定性数据（`valid_from_chapter = 0` 基线）。
-2. **中途随时重入（`mode = "amendment"`）**：作者写到第 `N` 章时突发新脑洞、收到编辑整改意见、或单章 `NEEDS_HUMAN` 触发底层设定重塑，系统可随时切入本子状态机，**强制重审与第 `1..N` 章已提交事实（Canon）的兼容性**，经显式决策并原子提交后再恢复创作。
+1. **开书前立项（`mode = "genesis"`）**：支持 **`proposal_first`（全提案制 + 一键确认，默认）**、**`autopilot_test`（全自动测试基准）** 与 **`guided`（多轮精雕）** 三种交互模式，把作者脑中零散的灵感或一句话种子，扩展并经确定性门禁校验后结晶为系统可执行基线（`valid_from_chapter = 0`）。
+2. **中途随时重入（`mode = "amendment"`）**：作者写到第 `N` 章时突发新脑洞、收到编辑整改意见、或单章 `NEEDS_HUMAN` 触发底层设定重塑，系统可随时切入本子状态机，**强制重审与第 `1..N` 章已提交事实（Canon）及已观测状态轨迹（`observedDeltas`）的兼容性**，经显式决策并原子提交后再恢复创作。
 
 ---
 
-## 2. 如何发掘“为了这盘醋包的饺子”
+## 2. 如何发掘“为了这盘醋包的饺子”（全提案制与自由发挥规范）
 
-直接让写手填写复杂世界观表单会导致敷衍或流于套路。`IdeationAgent` 采用**以醋推饺（Core-First Probing）**的引导策略：
+直接让写手填写复杂世界观表单会导致敷衍或流于套路。v2 采用**全提案制优先（Proposal-First）+ 确定性槽位补全**，同时保留 `guided` 多轮追问模式：
 
-1. **每次只问 1~2 个高信号问题，尽量给 A/B/C 对比选项**：降低空白页心理阻力，通过“二选一 / 挑刺修正”快速逼近写手真实品味。
-2. **四个必挖维度**：
-   - **找“醋”（Core Payoff & Hook）**：最想写出的 1~3 个高光名场面、核心情绪反差、读者追更到第 300 章仍欲罢不能的核心驱动力。
-   - **找“雷”（Negative Constraints & Taboos）**：写手最反感的同题材桥段、主角降智/圣母/套路行为——反向锁定 `constitution` 的刚性禁区。
-   - **倒推“包饺子的皮和馅”（Load-Bearing Rules）**：由 `IdeationAgent` 反向推理出保住该“醋点”必须存在的底层代价或力量/社会限制（例如“为保住智斗信息差爽感，必须锁死主角硬战力上限与能力代价”）。
-   - **画像抽取（`AuthorProfile`）**：叙事视角与人称、单章目标字数、节奏偏好（快节奏强钩子 / 慢热群像）、情感线倾向、预计卷数与单卷篇幅。
+1. **默认工作流（`proposal_first` / `autopilot_test`）**：
+   - 作者只需提供任意粗细的种子（哪怕只有一句话或题材关键词），`IdeationAgent` 立即产出 **3 组差异化提案（Pitch A/B/C，附推荐项）**，选定后由 `CrystallizerAgent` 自动展开 L0~L4 全套设定与默认题材节拍（首包 `romance_v1`）。
+   - **允许 LLM 自由发挥并显式溯源**：所有条目必须标注 `ProvenanceTag`（`author_given` | `agent_proposed` | `agent_embellished` | `template_default`）。`author_given` 为不可侵犯硬约束；`agent_embellished` 允许模型在 `creativeLiberty = "expansive"` 下主动丰富人物反差、过往渊源、配角关系网与多场景细节，并在 Pre-flight 白皮书中分栏展示供一键采纳或局部替换。
+   - **测试流程基准**：自动化测试默认走 `autopilot_test`（自动选推荐提案并自动过审确认，但**严禁跳过** `GenesisSlotGate`、`SAMPLING_PROSE` 与 `DRY_RUNNING_OUTLINE` 三道硬门禁）。
+2. **四个必挖与必检维度**：
+   - **找“醋”与读者契约（`ReaderPromise`）**：核心情绪回报、1~3 个高光名场面、读者追更的核心驱动力。
+   - **找“雷”并正向配对（`Taboo + PositiveDirective`）**：每条负向禁区必须配对一条正面替代写法，防止大模型因禁令过多而僵死不敢推动剧情。
+   - **倒推“包饺子的皮和馅”（`Load-Bearing Rules` + `StateDelta` 预算）**：反向锁定保住核心爽感/心动感必须存在的人物欲望/恐惧/误区、题材核心 Facet 轴及各幕 `requiredDeltas`。
+   - **文风与意象分离（`StyleDNA` vs `MotifBudget`）**：`StyleDNA` 只定义叙述距离、句法与对白比；具体环境/道具意象严禁写死在指南中，统一进入 `MotifBudget` 冷却管理。
 
 ---
 
 ## 3. 模糊概念 → 确定性数据的结晶管线
 
-模糊对话、语音备忘、编辑批注**严禁直接写入正式库**，必须由 `CrystallizerAgent` 编译为结构化草案，遵循 **“远粗近细”** 原则：
+模糊对话、一句话种子、编辑批注**严禁直接写入正式库**，必须通过 **`GenesisSlotGate`（废除 LLM 自评 `readyToCrystallize`）**、`SAMPLING_PROSE` 样章校准与 `DRY_RUNNING_OUTLINE` 预演检查后，遵循 **“远粗近细 + 状态变化驱动”** 原则编译：
 
 1. **口语偏好 → `author_profile` + `constitution`（`500~1200 tokens`）**
-   - 压缩剥离修辞，只留可被 `Auditor` 逐条核对的硬法则、尺度标尺（`scale_anchors`）、主角底线与文风禁令。
-2. **核心机制 → 动态 `facet_registry`（含尺度治理）**
-   - 将写手描述的奇葩或独特题材机制自动抽象为类型化 Facet（例如“用谎言换力量且透支信任度”→ 自动注册 `lie_debt`、`public_credibility` 及其变更约束），并同时结晶 `scaleGovernance`（全书天花板、单幕最大跨度与卷级上限锁），使 1000 章后的校验器依然可确定性拦住数值/战力通胀。
-3. **灵感构想 → “远粗近细”宏观路线图**
-   - **`book_roadmap`（远粗）**：全书母题、终局意向与大阶段方向，**严禁在开书前写死几百章后的细纲**。
-   - **`volume_plans` / `arc_plans`（近细）**：当前即将开写的卷（Vol）与幕（Arc 1..2）的阶段核心冲突与开篇/转折钩子。
-4. **基线实体与种子伏笔**
-   - `genesis` 模式下，开书已存在的角色、起始地图节点、初期持有物、信息差秘密写入 `valid_from_chapter = 0`；
+   - 压缩剥离修辞与具体意象，只留可被 `Auditor` 逐条核对的硬法则、尺度标尺（`scale_anchors`）、主角底线与纯语法层 `StyleDNA`。
+2. **核心机制 → 动态 `facet_registry`（含尺度治理与题材节拍）**
+   - 自动注册题材节拍模板所需的 `requiredFacetSeeds`（如 `romance_v1` 的 `intimacy` / `trust` / `romantic_tension` / `emotional_guard`）以及自定义题材机制 Facet，并同时结晶 `scaleGovernance`。
+3. **灵感构想 → “远粗近细”宏观路线图（`StateDelta` 驱动）**
+   - **`book_roadmap` & `NarrativeSpine`（远粗）**：全书母题、终局意向与基于 `GenreBeatTemplate` 百分比区间的阶段骨架，**严禁在开书前写死几百章后的细纲**。
+   - **`volume_plans` / `arc_plans`（近细）**：当前即将开写的卷（Vol 1）与幕（Arc 1..2）必须声明入/出幕状态快照、`requiredDeltas`、`emotionCurve` 与 `stageRotation`（>=6 舞台目录）；幕长由变化量反推且上限 `<= 12` 章。
+4. **基线实体、多维舞台与种子伏笔**
+   - `genesis` 模式下，至少 4 名具名角色、>=6 个物理舞台、`MotifBudget` 与种子伏笔写入 `valid_from_chapter = 0`；
    - `amendment` 模式下，新增设定与实体以 `effective_from_chapter = N + 1` 生效。
 
 ---
@@ -43,16 +48,29 @@
 本阶段不是外置辅助脚本，而是**纳入系统核心状态机进行硬性管控**：
 
 ```text
-[INIT] (mode: "genesis" | "amendment", baseChapter: 0 | N, triggerSource: "author" | "editor" | "escalated_human")
+[INIT] (mode: "genesis" | "amendment", interactionMode: "proposal_first" | "autopilot_test" | "guided", baseChapter: 0 | N)
    │
-   ▼
-[IDEATING] (多轮对话挖掘“醋点” / 拆解编辑要求 -> AuthorIntentDelta)
-   │
-   ▼
-[CRYSTALLIZING] (编译为 constitution / facet_registry / author_profile / roadmap / seed_delta 草案)
-   │
-   ▼
-[REAUDITING_CANON] ★ 强制必经门禁（amendment 核对 1..N 全量 Canon；genesis 核对内部自洽）
+   ├── guided ──────────────────► [IDEATING] (多轮深度追问 -> AuthorIntentDelta)
+   │                                  │
+   └── proposal_first / autopilot ──► [PROPOSING_PITCHES] (产出 3 组差异化提案 + 推荐项 -> 选定/混合)
+                                          │
+                                          ▼
+                                      [EXPANDING_LAYERS] (生成 L0~L4 + StyleDNA + MotifBudget + agent_embellished 发挥)
+                                          │
+                                          ▼
+                                      [SLOT_GATING] ★ 确定性 GenesisSlotGate 硬检验（不足自动补全回流）
+                                          │
+                                          ▼
+                                      [SAMPLING_PROSE] ★ 试写 800~1200 字高光样章 + 风格/去AI味校准
+                                          │
+                                          ▼
+                                      [DRY_RUNNING_OUTLINE] ★ 展开近端 2 幕章卡 + OutlineDryRunChecker 硬检（不通过打回重排）
+                                          │
+                                          ▼
+                                      [CRYSTALLIZING] (编译正式结构化草案)
+                                          │
+                                          ▼
+[REAUDITING_CANON] ★ 强制必经门禁（amendment 核对 1..N Canon 与 observedDeltas 轨迹；genesis 核对内部自洽）
    │
    ├── COMPATIBLE / SOFT_NOTES ──────────────────────────► [PREFLIGHT_REVIEW]
    │                                                              ▲
@@ -60,12 +78,12 @@
             │                                                     │
             ▼                                                     │
       [RESOLVING_CONFLICT] (人工三选一裁决)                        │
-            ├── 1. revise_proposal (修改新想法/编辑折中方案) ──────► 回流 [IDEATING] 或 [CRYSTALLIZING]
+            ├── 1. revise_proposal (修改新想法/编辑折中方案) ──────► 回流 [IDEATING]/[EXPANDING_LAYERS]
             ├── 2. diegetic_bridge (不改 1..N，在 N+1+ 编排合理圆谎桥段) ──┘
             └── 3. controlled_rewind_or_retcon (受控回滚至 K-1 章 / 显式重写队列)
                      │
                      ▼
-             [PREFLIGHT_REVIEW] (生成可读变更白皮书 + 影响半径报告，强制人工拍板签字)
+             [PREFLIGHT_REVIEW] (分栏白皮书：author_given vs agent_embellished + 影响半径；autopilot_test 自动签字)
                      │
                      ▼
              [COMMITTING_BLUEPRINT] (单个 ACID 事务落库 + 失效旧 chapter_runs + Outbox 投影)

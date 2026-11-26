@@ -1,0 +1,219 @@
+import type {
+  CrystallizedBlueprintDraft,
+  GenesisSlotCheckItem,
+  GenesisSlotGateReport,
+} from "../domain/index.js";
+import { getGenreBeatTemplate } from "./templates/index.js";
+
+const CONCRETE_PROP_PATTERNS = [
+  "冰咖啡",
+  "美式咖啡",
+  "万宝龙",
+  "钢笔",
+  "风衣",
+  "纽扣",
+  "玻璃幕墙",
+  "落地窗",
+  "暴雨",
+  "雨幕",
+  "冷白光",
+  "消毒水",
+];
+
+/**
+ * Pure deterministic gate that replaces LLM self-evaluated `readyToCrystallize`.
+ * Guarantees every crystallized blueprint has reader contract, positive taboo pairs,
+ * >=4 deep characters, relationship trajectory, >=6 multi-sensory stages,
+ * genre beat mapping, Delta-budgeted Arc 1..2 (<=12 ch/arc), and StyleDNA/Motif separation.
+ */
+export function evaluateGenesisSlotGate(
+  draft: CrystallizedBlueprintDraft,
+  options?: {
+    templateId?: string;
+    maxChaptersPerArc?: number;
+  },
+): GenesisSlotGateReport {
+  const checks: GenesisSlotCheckItem[] = [];
+  const profile = draft.authorProfile;
+  const maxChaptersPerArc = options?.maxChaptersPerArc ?? 12;
+
+  // 1. Reader contract (L0)
+  const contract = profile.readerContract;
+  const hasLogline = Boolean(contract?.logline?.trim());
+  const hasPayoff = Boolean(contract?.coreEmotionalPayoff?.trim());
+  const hasPositiveHooks = (profile.coreHooks?.length ?? 0) >= 1;
+  checks.push({
+    slotId: "reader_contract",
+    label: "读者契约与核心卖点 (L0)",
+    passed: hasLogline && hasPayoff && hasPositiveHooks,
+    detail:
+      hasLogline && hasPayoff && hasPositiveHooks
+        ? `已确立卖点与情绪承诺：${contract!.coreEmotionalPayoff}`
+        : "缺少完整 ReaderContract（需包含 logline、coreEmotionalPayoff 与至少 1 条核心卖点）",
+  });
+
+  // 2. Positive taboo pairing
+  const tabooCount = Math.max(
+    draft.constitution.taboos?.length ?? 0,
+    profile.taboos?.length ?? 0,
+  );
+  const pairCount = contract?.tabooDirectivePairs?.length ?? 0;
+  const tabooPaired =
+    tabooCount === 0 ||
+    (pairCount > 0 &&
+      contract!.tabooDirectivePairs.every(
+        (p) => Boolean(p.taboo.trim()) && Boolean(p.positiveDirective.trim()),
+      ));
+  checks.push({
+    slotId: "positive_taboo_pairs",
+    label: "禁区正向替代配对",
+    passed: tabooPaired,
+    detail: tabooPaired
+      ? `已配置 ${pairCount} 条禁区正向替代指令，避免写法僵死`
+      : `存在 ${tabooCount} 条禁区但缺少正向替代指令 (tabooDirectivePairs)`,
+  });
+
+  // 3. Cast depth (L1: >=4 named characters with want/fear/misbelief/voiceSample)
+  const charEntities = draft.seedEntities.filter((e) => e.type === "character");
+  const deepCards = profile.characterCards ?? [];
+  const validDeepCards = deepCards.filter(
+    (c) =>
+      Boolean(c.name.trim()) &&
+      Boolean(c.want.trim()) &&
+      Boolean(c.fear.trim()) &&
+      Boolean(c.misbelief.trim()) &&
+      Boolean(c.voiceSample.trim()),
+  );
+  const hasProtagonist =
+    charEntities.some((e) => e.tier === "protagonist") ||
+    validDeepCards.some((c) => c.roleType === "protagonist");
+  const castPassed =
+    hasProtagonist && charEntities.length >= 4 && validDeepCards.length >= 4;
+  checks.push({
+    slotId: "cast_depth",
+    label: "立体角色阵容 (L1 >=4人)",
+    passed: castPassed,
+    detail: castPassed
+      ? `共 ${charEntities.length} 名具名角色，${validDeepCards.length} 张完整欲望/恐惧/误区/声线卡`
+      : `当前角色实体 ${charEntities.length} 名、完整深度卡 ${validDeepCards.length} 张、含主角=${hasProtagonist}（要求 >=4 且含主角）`,
+  });
+
+  // 4. Relationship graph
+  const relEdges = profile.relationshipGraph ?? [];
+  const hasValidRel =
+    relEdges.length >= 1 &&
+    relEdges.some(
+      (r) =>
+        Boolean(r.entryState.trim()) &&
+        Boolean(r.volumeExitTarget.trim()) &&
+        Boolean(r.coreTension.trim()),
+    );
+  checks.push({
+    slotId: "relationship_graph",
+    label: "核心关系起止弧线",
+    passed: hasValidRel,
+    detail: hasValidRel
+      ? `已定义 ${relEdges.length} 条关系梯度轨迹`
+      : "缺少明确的核心关系起点 (entryState)、卷末目标 (volumeExitTarget) 与核心张力",
+  });
+
+  // 5. Stage catalog (L2: >=6 distinct physical stages with >=2 sensory details)
+  const locEntities = draft.seedEntities.filter((e) => e.type === "location");
+  const stages = profile.stageCatalog ?? [];
+  const validStages = stages.filter(
+    (s) => Boolean(s.name.trim()) && (s.sensoryDetails?.length ?? 0) >= 2,
+  );
+  const stagesPassed = locEntities.length >= 6 && validStages.length >= 6;
+  checks.push({
+    slotId: "stage_catalog",
+    label: "多维物理舞台目录 (L2 >=6场景)",
+    passed: stagesPassed,
+    detail: stagesPassed
+      ? `已配置 ${validStages.length} 个带感官细节的独立舞台`
+      : `当前地点实体 ${locEntities.length} 个、达标感官舞台 ${validStages.length} 个（要求 >=6，防困死单房间）`,
+  });
+
+  // 6. Genre beat template binding & Volume 1 spine
+  const tplId =
+    options?.templateId ?? profile.templateId ?? draft.bookRoadmap.templateId ?? "romance_v1";
+  const template = getGenreBeatTemplate(tplId);
+  const facetKeys = new Set(draft.facetRegistry.map((f) => f.facetKey));
+  const missingTemplateFacets = template.requiredFacetSeeds
+    .filter((f) => !facetKeys.has(f.facetKey))
+    .map((f) => f.facetKey);
+  const vol1 = draft.volumePlans.find((v) => v.volumeNumber === 1) ?? draft.volumePlans[0];
+  const spine = profile.narrativeSpine ?? draft.bookRoadmap.narrativeSpine;
+  const templateBound =
+    missingTemplateFacets.length === 0 &&
+    Boolean(vol1) &&
+    Boolean(spine && spine.spineBeats.length >= 4);
+  checks.push({
+    slotId: "genre_beat_binding",
+    label: `题材节拍包绑定 (${template.templateId})`,
+    passed: templateBound,
+    detail: templateBound
+      ? `已注入全部必需 Facet 与第 1 卷脊柱节拍 (${spine!.spineBeats.length} 节点)`
+      : `缺失模板 Facet [${missingTemplateFacets.join(", ")}] 或第 1 卷脊柱节拍`,
+  });
+
+  // 7. Arc 1..2 StateDelta budgets & span <= maxChaptersPerArc
+  const firstTwoArcs = draft.arcPlans.slice(0, 2);
+  const arcsValid =
+    firstTwoArcs.length >= 2 &&
+    firstTwoArcs.every((arc) => {
+      const span = arc.chapterRange[1] - arc.chapterRange[0] + 1;
+      const deltas = arc.requiredDeltas ?? [];
+      const nonElastic = deltas.filter((d) => d.irreversibility !== "elastic");
+      return (
+        span >= 3 &&
+        span <= maxChaptersPerArc &&
+        deltas.length >= span &&
+        nonElastic.length >= Math.ceil(span * 0.6) &&
+        (arc.emotionCurve?.length ?? 0) >= span
+      );
+    });
+  checks.push({
+    slotId: "arc_delta_budgets",
+    label: `前两幕变化量与幕长门禁 (<=${maxChaptersPerArc}章/幕)`,
+    passed: arcsValid,
+    detail: arcsValid
+      ? `前 ${firstTwoArcs.length} 幕均具备足额 requiredDeltas 与情绪波浪曲线`
+      : `前两幕至少需 2 幕、每幕 3..${maxChaptersPerArc} 章，且每幕 requiredDeltas >= 章数、含逐章 emotionCurve`,
+  });
+
+  // 8. StyleDNA & MotifBudget separation
+  const styleGuideText = [
+    ...(draft.constitution.styleGuide ?? []),
+    profile.styleDna?.narrativeDistance ?? "",
+    profile.styleDna?.sentenceRhythm ?? "",
+    profile.styleDna?.subtextRule ?? "",
+  ].join(" ");
+  const leakedPropsInStyle = CONCRETE_PROP_PATTERNS.filter((p) =>
+    styleGuideText.includes(p),
+  );
+  const hasStyleDna = Boolean(
+    profile.styleDna &&
+      profile.styleDna.narrativeDistance.trim() &&
+      profile.styleDna.subtextRule.trim(),
+  );
+  const motifBudgetCount = profile.motifBudget?.length ?? 0;
+  const styleSeparated =
+    hasStyleDna && leakedPropsInStyle.length === 0 && motifBudgetCount >= 2;
+  checks.push({
+    slotId: "style_motif_separation",
+    label: "StyleDNA 与 MotifBudget 隔离",
+    passed: styleSeparated,
+    detail: styleSeparated
+      ? `文风仅含语法节奏规则，已登记 ${motifBudgetCount} 项意象配额预算`
+      : leakedPropsInStyle.length > 0
+        ? `StyleDNA/styleGuide 中混入了具体意象词 [${leakedPropsInStyle.join(", ")}]，必须移入 MotifBudget`
+        : "缺少完整 StyleDNA 或 MotifBudget（至少登记 2 项高辨识度意象预算）",
+  });
+
+  const missingSlotIds = checks.filter((c) => !c.passed).map((c) => c.slotId);
+  return {
+    passed: missingSlotIds.length === 0,
+    checks,
+    missingSlotIds,
+  };
+}

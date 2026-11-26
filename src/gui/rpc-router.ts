@@ -7,7 +7,9 @@ import type {
   BlueprintRunMode,
   BlueprintTriggerSource,
   ConflictResolutionChoice,
+  CreativeLibertyLevel,
   EngineEvent,
+  GenesisInteractionMode,
   NoveConfig,
   ProseQualityReport,
   SystemErrorCode,
@@ -40,6 +42,68 @@ export class GuiRpcRouter {
   }
 
   /**
+   * Checks whether a newly committed chapter reaches a Volume boundary, Arc boundary,
+   * or `dreamingIntervalChapters` milestone that requires an automatic Dreaming pass
+   * before advancing to the next chapter in a batch run.
+   */
+  private resolveAutoDreamingTrigger(committedChapterNumber: number): {
+    triggerReason: "volume_end" | "arc_end" | "interval";
+    chapterRange: [number, number];
+  } | null {
+    const host = this.workspaceManager.getHost();
+    if (!host || committedChapterNumber <= 0) {
+      return null;
+    }
+
+    const alreadyDreamed = host.pipeline
+      .listDreamingRuns()
+      .some(
+        (r) =>
+          r.stage === "COMMITTED" &&
+          r.chapterRange[1] === committedChapterNumber,
+      );
+    if (alreadyDreamed) {
+      return null;
+    }
+
+    const volEnd = host.memory
+      .getVolumePlans()
+      .find((v) => v.chapterRange[1] === committedChapterNumber);
+    if (volEnd) {
+      return {
+        triggerReason: "volume_end",
+        chapterRange: [
+          Math.max(1, volEnd.chapterRange[0]),
+          committedChapterNumber,
+        ],
+      };
+    }
+
+    const arcEnd = host.memory
+      .getArcPlans()
+      .find((a) => a.chapterRange[1] === committedChapterNumber);
+    if (arcEnd) {
+      return {
+        triggerReason: "arc_end",
+        chapterRange: [Math.max(1, arcEnd.chapterRange[0]), committedChapterNumber],
+      };
+    }
+
+    const interval = host.config.budgets.dreamingIntervalChapters;
+    if (interval > 0 && committedChapterNumber % interval === 0) {
+      return {
+        triggerReason: "interval",
+        chapterRange: [
+          Math.max(1, committedChapterNumber - interval + 1),
+          committedChapterNumber,
+        ],
+      };
+    }
+
+    return null;
+  }
+
+  /**
    * Builds a comprehensive UI state snapshot for the currently active book (or null if no book).
    */
   buildActiveBookSnapshot(atChapter?: number) {
@@ -52,7 +116,9 @@ export class GuiRpcRouter {
     const globalStatus = host.pipeline.getGlobalStatus();
     const latestCh = globalStatus.latestCommittedChapter;
     const effectiveAtChapter =
-      atChapter !== undefined ? Math.min(Math.max(0, atChapter), Math.max(1, latestCh)) : latestCh;
+      atChapter !== undefined
+        ? Math.min(Math.max(0, atChapter), Math.max(0, latestCh))
+        : latestCh;
 
     const chapters = host.memory.listChapters();
     const chapterDigests = host.memory.listChapterDigests();
@@ -114,20 +180,23 @@ export class GuiRpcRouter {
 
     const entities = host.memory.listEntities();
     const temporalFacts = host.memory.listTemporalFacts({
-      atChapter: effectiveAtChapter > 0 ? effectiveAtChapter : undefined,
+      atChapter: effectiveAtChapter,
     });
-    const allTemporalFacts = host.memory.listTemporalFacts();
+    const allTemporalFacts = host.memory.listTemporalFacts({
+      includeHistorical: true,
+    });
     const foreshadowing = host.memory.listForeshadowing();
     const dormantAlerts = host.memory.detectDormantForeshadowing(
-      effectiveAtChapter > 0 ? effectiveAtChapter : undefined,
+      effectiveAtChapter,
     );
     const timelineEvents = host.memory.listTimelineEvents(
-      effectiveAtChapter > 0 ? [1, effectiveAtChapter] : undefined,
+      [0, effectiveAtChapter],
     );
     const wikiPages = host.memory.listWikiPages();
     const activeIndex = host.memory.getActiveIndex(
-      effectiveAtChapter > 0 ? effectiveAtChapter : undefined,
+      effectiveAtChapter,
     );
+    const canonSnapshots = host.store.listCanonSnapshots();
 
     const embeddingStats = host.store.getEmbeddingStats(
       host.embeddingIndexer.modelSignature,
@@ -177,6 +246,7 @@ export class GuiRpcRouter {
         dormantAlerts,
         timelineEvents,
         wikiPages,
+        canonSnapshots,
       },
     };
   }
@@ -195,10 +265,13 @@ export class GuiRpcRouter {
     const runs = host.pipeline.listChapterRuns(chapterNumber);
     const latestRun = runs[0];
 
+    const effectiveContent =
+      chapter?.content ?? latestRun?.draft?.content ?? "";
+
     let styleQualityReport: ProseQualityReport | undefined =
       latestRun?.styleQualityReport;
-    if (!styleQualityReport && chapter) {
-      styleQualityReport = this.styleScanner.scan(chapter.content, {
+    if (!styleQualityReport && effectiveContent) {
+      styleQualityReport = this.styleScanner.scan(effectiveContent, {
         customCliches: host.memory.getConstitution()?.taboos ?? [],
       });
     }
@@ -209,7 +282,7 @@ export class GuiRpcRouter {
     );
 
     const factsInChapter = host.memory
-      .listTemporalFacts()
+      .listTemporalFacts({ includeHistorical: true })
       .filter((f) => f.validFromChapter === chapterNumber);
     const eventsInChapter = host.memory.listTimelineEvents([
       chapterNumber,
@@ -346,6 +419,30 @@ export class GuiRpcRouter {
         };
       }
 
+      case "studio.rescanChapterStyle": {
+        const host = this.workspaceManager.getHost();
+        if (!host) throw new Error("当前没有打开的书籍项目。");
+        const chapterNumber = Number(params.chapterNumber ?? 1);
+        const ch = host.memory.getChapter(chapterNumber);
+        const runs = host.pipeline.listChapterRuns(chapterNumber);
+        const latestRun = runs[0];
+        const text = ch?.content ?? latestRun?.draft?.content ?? "";
+        const report = this.styleScanner.scan(text, {
+          customCliches: host.memory.getConstitution()?.taboos ?? [],
+          targetGenre:
+            host.memory.getConstitution()?.styleGuide.join(" ") ?? "",
+        });
+        if (latestRun) {
+          latestRun.styleQualityReport = report;
+          host.store.saveChapterRun(latestRun);
+        }
+        return {
+          report,
+          detail: this.getChapterDetail(chapterNumber),
+          snapshot: this.buildActiveBookSnapshot(),
+        };
+      }
+
       // ======================================================================
       // Pipeline (Single/Batch Chapter Run, Pause, Human Gate, System Error)
       // ======================================================================
@@ -363,26 +460,89 @@ export class GuiRpcRouter {
       case "pipeline.runBatchChapters": {
         const host = this.workspaceManager.getHost();
         if (!host) throw new Error("当前没有打开的书籍项目。");
-        const count = Math.min(20, Math.max(1, Number(params.count ?? 3)));
+        if (this.batchRunning) {
+          return {
+            started: false,
+            snapshot: this.buildActiveBookSnapshot(),
+          };
+        }
+        const count = Math.min(100, Math.max(1, Number(params.count ?? 3)));
         this.batchRunning = true;
         this.batchTargetRemaining = count;
 
-        try {
-          for (let i = 0; i < count; i++) {
-            if (!this.batchRunning) break;
-            this.batchTargetRemaining = count - i;
-            const run = await host.pipeline.runNextChapter();
-            if (run.stage !== "COMMITTED") {
-              // Stopped at PAUSED, NEEDS_HUMAN, or ABORTED
-              break;
+        void (async () => {
+          try {
+            // If the current latestCommittedChapter already sits at an un-dreamed boundary
+            // (e.g. batch was paused or interrupted right at Ch.20 before Dreaming finished),
+            // complete Dreaming first before starting Ch.21.
+            const initialCommitted =
+              host.store.getLatestCommittedChapterNumber();
+            const pendingInitialDream =
+              this.resolveAutoDreamingTrigger(initialCommitted);
+            if (pendingInitialDream && this.batchRunning) {
+              this.emitEvent({
+                type: "engine.status_changed",
+                status: "DREAMING_RUNNING",
+                latestCommittedChapter: initialCommitted,
+                timestamp: Date.now(),
+              });
+              const dreamRun =
+                await host.pipeline.runDreaming(pendingInitialDream);
+              if (dreamRun.stage !== "COMMITTED") {
+                return;
+              }
             }
+
+            for (let i = 0; i < count; i++) {
+              if (!this.batchRunning) break;
+              this.batchTargetRemaining = count - i;
+              this.emitEvent({
+                type: "engine.status_changed",
+                status: "CHAPTER_RUNNING",
+                latestCommittedChapter:
+                  host.store.getLatestCommittedChapterNumber(),
+                timestamp: Date.now(),
+              });
+              const run = await host.pipeline.runNextChapter();
+              if (run.stage !== "COMMITTED") {
+                // Stopped at PAUSED, NEEDS_HUMAN, or ABORTED
+                break;
+              }
+
+              // Check if the just-committed chapter hit an Arc/Volume/Interval boundary for Dreaming
+              const autoDream = this.resolveAutoDreamingTrigger(
+                run.chapterNumber,
+              );
+              if (autoDream && this.batchRunning) {
+                this.emitEvent({
+                  type: "engine.status_changed",
+                  status: "DREAMING_RUNNING",
+                  latestCommittedChapter: run.chapterNumber,
+                  timestamp: Date.now(),
+                });
+                const dreamRun = await host.pipeline.runDreaming(autoDream);
+                if (dreamRun.stage !== "COMMITTED") {
+                  break;
+                }
+              }
+            }
+          } catch {
+            // System error already classified and emitted by engine-host
+          } finally {
+            this.batchRunning = false;
+            this.batchTargetRemaining = 0;
+            this.emitEvent({
+              type: "engine.status_changed",
+              status: host.pipeline.getGlobalStatus().status,
+              latestCommittedChapter:
+                host.store.getLatestCommittedChapterNumber(),
+              timestamp: Date.now(),
+            });
           }
-        } finally {
-          this.batchRunning = false;
-          this.batchTargetRemaining = 0;
-        }
+        })();
 
         return {
+          started: true,
           snapshot: this.buildActiveBookSnapshot(),
         };
       }
@@ -395,6 +555,17 @@ export class GuiRpcRouter {
         return {
           run,
           detail: this.getChapterDetail(run.chapterNumber),
+          snapshot: this.buildActiveBookSnapshot(),
+        };
+      }
+
+      case "pipeline.abortChapterRun": {
+        const host = this.workspaceManager.getHost();
+        if (!host) throw new Error("当前没有打开的书籍项目。");
+        const runId = String(params.runId ?? "");
+        const run = await host.pipeline.abortChapterRun(runId);
+        return {
+          run,
           snapshot: this.buildActiveBookSnapshot(),
         };
       }
@@ -478,11 +649,50 @@ export class GuiRpcRouter {
           typeof params.initialInput === "string"
             ? params.initialInput
             : undefined;
+        const interactionMode =
+          typeof params.interactionMode === "string"
+            ? (params.interactionMode as GenesisInteractionMode)
+            : undefined;
+        const creativeLiberty =
+          typeof params.creativeLiberty === "string"
+            ? (params.creativeLiberty as CreativeLibertyLevel)
+            : undefined;
+        const templateId =
+          typeof params.templateId === "string" ? params.templateId : undefined;
         const run = await host.blueprint.startRun({
           mode,
           triggerSource,
           initialInput,
+          interactionMode,
+          creativeLiberty,
+          templateId,
         });
+        return {
+          run,
+          snapshot: this.buildActiveBookSnapshot(),
+        };
+      }
+
+      case "blueprint.selectPitch": {
+        const host = this.workspaceManager.getHost();
+        if (!host) throw new Error("当前没有打开的书籍项目。");
+        const runId = String(params.runId ?? "");
+        const pitchId = String(params.pitchId ?? "");
+        const feedback =
+          typeof params.feedback === "string" ? params.feedback : undefined;
+        const run = await host.blueprint.selectPitch(runId, pitchId, feedback);
+        return {
+          run,
+          snapshot: this.buildActiveBookSnapshot(),
+        };
+      }
+
+      case "blueprint.reviseSampleProse": {
+        const host = this.workspaceManager.getHost();
+        if (!host) throw new Error("当前没有打开的书籍项目。");
+        const runId = String(params.runId ?? "");
+        const feedback = String(params.feedback ?? "");
+        const run = await host.blueprint.reviseSampleProse(runId, feedback);
         return {
           run,
           snapshot: this.buildActiveBookSnapshot(),
@@ -568,10 +778,21 @@ export class GuiRpcRouter {
         const view = host.memory.getEntityView(entityId, atChapter);
         const fullHistoryFacts = host.memory.listTemporalFacts({
           subjectId: entityId,
+          includeHistorical: true,
         });
         return {
           view,
           fullHistoryFacts,
+        };
+      }
+
+      case "workspace.flushOutbox": {
+        const host = this.workspaceManager.getHost();
+        if (!host) throw new Error("当前没有打开的书籍项目。");
+        const flushed = await host.workspace.flushOutbox();
+        return {
+          flushed,
+          snapshot: this.buildActiveBookSnapshot(),
         };
       }
 

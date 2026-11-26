@@ -5,6 +5,7 @@ export * from "./domain/index.js";
 export * from "./embedding/index.js";
 export * from "./gui/index.js";
 export * from "./memory/index.js";
+export * from "./outline/index.js";
 export * from "./pipeline/index.js";
 export * from "./quality/index.js";
 export * from "./storage/index.js";

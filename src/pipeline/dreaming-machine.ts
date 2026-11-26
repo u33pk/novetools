@@ -28,7 +28,23 @@ export class DreamingStateMachine {
     private readonly config: NoveConfig,
   ) {}
 
+  private static readonly RESUMABLE_ACTIVE_STAGES = new Set<DreamingRunStage>([
+    "TRIAGING_FORESHADOWING",
+    "AUDITING_CHARACTER_AND_MAP",
+    "RECONCILING_FACTS_AND_SCALE",
+    "COMPRESSING_WIKI_AND_SUMMARIES",
+    "COMMITTING",
+  ]);
+
   private transitionStage(run: DreamingRunRecord, stage: DreamingRunStage): void {
+    if (DreamingStateMachine.RESUMABLE_ACTIVE_STAGES.has(stage)) {
+      run.lastActiveStage = stage;
+    } else if (
+      stage === "PAUSED" &&
+      DreamingStateMachine.RESUMABLE_ACTIVE_STAGES.has(run.stage)
+    ) {
+      run.lastActiveStage = run.stage;
+    }
     run.stage = stage;
     this.store.saveDreamingRun(run);
     this.eventBus.emit({
@@ -59,14 +75,27 @@ export class DreamingStateMachine {
     ];
 
     const now = Date.now();
-    const run: DreamingRunRecord = {
-      runId: `dream_${range[0]}_${range[1]}_${now}_${randomUUID().slice(0, 6)}`,
-      triggerReason: options?.triggerReason ?? "manual",
-      chapterRange: range,
-      stage: "CREATED",
-      createdAt: now,
-      updatedAt: now,
-    };
+    const existingActive = this.store.getActiveDreamingRun();
+    const run: DreamingRunRecord =
+      existingActive &&
+      existingActive.stage === "PAUSED" &&
+      existingActive.chapterRange[0] === range[0] &&
+      existingActive.chapterRange[1] === range[1]
+        ? {
+            ...existingActive,
+            triggerReason: options?.triggerReason ?? existingActive.triggerReason,
+            lastError: undefined,
+            updatedAt: now,
+          }
+        : {
+            runId: `dream_${range[0]}_${range[1]}_${now}_${randomUUID().slice(0, 6)}`,
+            triggerReason: options?.triggerReason ?? "manual",
+            chapterRange: range,
+            stage: "CREATED",
+            lastActiveStage: "TRIAGING_FORESHADOWING",
+            createdAt: now,
+            updatedAt: now,
+          };
     this.store.saveDreamingRun(run);
 
     try {
@@ -162,7 +191,11 @@ export class DreamingStateMachine {
         return run;
       }
       run.lastError = err instanceof Error ? err.message : String(err);
-      this.store.saveDreamingRun(run);
+      if (run.stage !== "COMMITTED" && run.stage !== "ABORTED") {
+        this.transitionStage(run, "PAUSED");
+      } else {
+        this.store.saveDreamingRun(run);
+      }
       throw err;
     }
   }

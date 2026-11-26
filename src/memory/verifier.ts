@@ -1,13 +1,30 @@
 import type {
   CanonConflictItem,
+  ChapterBrief,
   ChapterMemoryProposal,
   ContextAndPipelineBudgets,
   CrystallizedBlueprintDraft,
   FacetDefinition,
+  StoryTimeCoordinate,
   VerificationIssue,
   VerificationResult,
 } from "../domain/index.js";
 import { estimateTokens, type NovelSqliteStore } from "../storage/index.js";
+
+export function inferStoryPeriodOrder(coord: StoryTimeCoordinate): number {
+  if (typeof coord.periodOrder === "number" && !Number.isNaN(coord.periodOrder)) {
+    return coord.periodOrder;
+  }
+  const text = `${coord.period ?? ""} ${coord.label ?? ""}`;
+  if (/凌晨|破晓|拂晓/.test(text)) return 0;
+  if (/清晨|早晨|早/.test(text)) return 1;
+  if (/上午/.test(text)) return 2;
+  if (/中午|正午|午间/.test(text)) return 3;
+  if (/下午|午后/.test(text)) return 4;
+  if (/傍晚|黄昏|日暮/.test(text)) return 5;
+  if (/夜|晚|子时|深夜/.test(text)) return 6;
+  return 3;
+}
 
 export class CanonVerifier {
   constructor(
@@ -23,6 +40,7 @@ export class CanonVerifier {
     chapterNumber: number,
     volumeNumber: number,
     proposal: ChapterMemoryProposal,
+    brief?: ChapterBrief,
   ): VerificationResult {
     const issues: VerificationIssue[] = [];
 
@@ -40,16 +58,44 @@ export class CanonVerifier {
       .getVolumePlans()
       .find((v) => v.volumeNumber === volumeNumber);
 
-    // 1. Story time monotonicity check against previous chapter
+    // 1. Story time monotonicity check (day + intra-day periodOrder) against previous chapter
     const prevChapter = this.store.getChapter(chapterNumber - 1);
-    if (
-      prevChapter &&
-      proposal.exitAnchor.storyTime.day < prevChapter.exitAnchor.storyTime.day
-    ) {
-      issues.push({
-        code: "STORY_TIME_REGRESSION",
-        message: `故事内时间倒流：上一章(第${chapterNumber - 1}章)为第 ${prevChapter.exitAnchor.storyTime.day} 天，本章提案为第 ${proposal.exitAnchor.storyTime.day} 天`,
-      });
+    if (prevChapter) {
+      const prevDay = prevChapter.exitAnchor.storyTime.day;
+      const nextDay = proposal.exitAnchor.storyTime.day;
+      if (nextDay < prevDay) {
+        issues.push({
+          code: "STORY_TIME_REGRESSION",
+          message: `故事内时间倒流：上一章(第${chapterNumber - 1}章)为第 ${prevDay} 天，本章提案为第 ${nextDay} 天`,
+        });
+      } else if (nextDay === prevDay) {
+        const prevPeriod = inferStoryPeriodOrder(prevChapter.exitAnchor.storyTime);
+        const nextPeriod = inferStoryPeriodOrder(proposal.exitAnchor.storyTime);
+        if (nextPeriod < prevPeriod) {
+          issues.push({
+            code: "STORY_TIME_PERIOD_REGRESSION",
+            message: `同一天内时段倒流：第 ${prevDay} 天上一章结束于 "${prevChapter.exitAnchor.storyTime.period ?? prevChapter.exitAnchor.storyTime.label}" (序数 ${prevPeriod})，本章却退回至 "${proposal.exitAnchor.storyTime.period ?? proposal.exitAnchor.storyTime.label}" (序数 ${nextPeriod})`,
+          });
+        }
+      }
+    }
+
+    // 1.5 Planned vs Observed StateDelta reconciliation (anti-loop check)
+    const plannedNonElastic = (brief?.plannedDeltas ?? []).filter(
+      (d) => d.irreversibility !== "elastic",
+    );
+    if (plannedNonElastic.length > 0) {
+      const observedCount =
+        (proposal.observedDeltas?.length ?? 0) +
+        proposal.factTransitions.length +
+        proposal.foreshadowingUpdates.length +
+        proposal.timelineEvents.filter((ev) => ev.weight >= 2).length;
+      if (observedCount === 0) {
+        issues.push({
+          code: "DELTA_MISSED",
+          message: `本章计划推进 ${plannedNonElastic.length} 项不可逆/信息差变化 (${plannedNonElastic.map((d) => `${d.subjectId}:${d.dimension}->${d.toState}`).join("；")})，但抽取结果未产生任何实质状态跃迁或关键事件`,
+        });
+      }
     }
 
     // 2. Foreshadowing provenance check
@@ -67,6 +113,13 @@ export class CanonVerifier {
 
     // 3. Fact transitions check
     for (const ft of proposal.factTransitions) {
+      if (
+        !ft.predicate.startsWith("custom_facet:") &&
+        facetsByKey.has(ft.predicate)
+      ) {
+        ft.predicate = `custom_facet:${ft.predicate}`;
+      }
+
       if (!ft.evidenceQuote || ft.evidenceQuote.trim().length === 0) {
         issues.push({
           code: "MISSING_EVIDENCE_QUOTE",
@@ -146,6 +199,13 @@ export class CanonVerifier {
         const facetKey = ft.predicate.slice("custom_facet:".length);
         const facetDef = facetsByKey.get(facetKey);
         if (facetDef) {
+          const histValues = this.store
+            .listTemporalFacts({
+              subjectId: ft.subjectId,
+              includeHistorical: true,
+            })
+            .filter((f) => f.predicate === ft.predicate)
+            .map((f) => f.value);
           this.verifyCustomFacetTransition(
             facetDef,
             ft.subjectId,
@@ -155,6 +215,8 @@ export class CanonVerifier {
             volumePlan?.facetCaps?.[facetKey],
             proposal,
             issues,
+            brief,
+            histValues,
           );
         }
       }
@@ -175,6 +237,8 @@ export class CanonVerifier {
     volumePlanCap: string | number | undefined,
     proposal: ChapterMemoryProposal,
     issues: VerificationIssue[],
+    brief?: ChapterBrief,
+    historicalValues?: unknown[],
   ): void {
     const predicate = `custom_facet:${facetDef.facetKey}`;
     const gov = facetDef.scaleGovernance;
@@ -240,19 +304,40 @@ export class CanonVerifier {
         }
       }
 
-      // Max step jump check
+      // Max step jump check (recovering an already-achieved historical tier after a setback is permitted)
       if (prevVal !== undefined && prevVal !== null) {
         const prevIdx = order.indexOf(String(prevVal));
-        const maxJump =
+        const maxHistoricalIdx = (historicalValues ?? []).reduce<number>(
+          (best, hv) => Math.max(best, order.indexOf(String(hv))),
+          -1,
+        );
+        const isRecoveringPriorPeak =
+          maxHistoricalIdx !== -1 && nextIdx <= maxHistoricalIdx;
+        const baseMaxJump =
           facetDef.transitionRule?.maxStepJump ?? gov?.maxDeltaPerArc;
+        const isExplicitlyPlanned = Boolean(
+          brief?.plannedDeltas?.some(
+            (d) =>
+              d.facetKey === facetDef.facetKey &&
+              d.subjectId === subjectId &&
+              String(d.toState) === String(nextVal),
+          ),
+        );
+        const effectiveMaxJump =
+          baseMaxJump !== undefined
+            ? isExplicitlyPlanned
+              ? baseMaxJump + 1
+              : baseMaxJump
+            : undefined;
         if (
+          !isRecoveringPriorPeak &&
           prevIdx !== -1 &&
-          maxJump !== undefined &&
-          nextIdx - prevIdx > maxJump
+          effectiveMaxJump !== undefined &&
+          nextIdx - prevIdx > effectiveMaxJump
         ) {
           issues.push({
             code: "FACET_STEP_OVERFLOW",
-            message: `属性 "${facetDef.label}" 从 "${String(prevVal)}" 跨级跳变至 "${String(nextVal)}"（跨度 ${nextIdx - prevIdx} > 允许上限 ${maxJump}）`,
+            message: `属性 "${facetDef.label}" 从 "${String(prevVal)}" 跨级跳变至 "${String(nextVal)}"（跨度 ${nextIdx - prevIdx} > 允许上限 ${effectiveMaxJump}）`,
             subjectId,
             predicate,
           });

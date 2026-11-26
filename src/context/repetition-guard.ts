@@ -2,8 +2,11 @@ import type {
   ChapterDigestRecord,
   ChapterRecord,
   ConstitutionRecord,
+  MotifBudgetItem,
   RepetitionGuardReport,
+  StageLocationSpec,
 } from "../domain/index.js";
+import { computeRuntimeOutlineGuards } from "../outline/index.js";
 
 const COMMON_CLICHE_CANDIDATES = [
   "嘴角微扬",
@@ -14,13 +17,20 @@ const COMMON_CLICHE_CANDIDATES = [
   "瞳孔骤缩",
   "冷笑一声",
   "不可思议",
+  "微不可察地",
+  "指节泛白",
+  "下颌线紧绷",
 ];
 
 export class RepetitionGuardAnalyzer {
   computeRepetitionGuard(options: {
+    targetChapterNumber?: number;
     recentDigests: ChapterDigestRecord[];
     recentChapters: ChapterRecord[];
     constitution?: ConstitutionRecord;
+    stageCatalog?: StageLocationSpec[];
+    motifBudget?: MotifBudgetItem[];
+    maxConsecutiveSameStage?: number;
   }): RepetitionGuardReport {
     const tropeCounts = new Map<string, number>();
     const recentOpenings: string[] = [];
@@ -56,11 +66,31 @@ export class RepetitionGuardAnalyzer {
       }
     }
 
+    const targetChapterNumber =
+      options.targetChapterNumber ??
+      (options.recentDigests[options.recentDigests.length - 1]?.chapterNumber ?? 0) + 1;
+
+    const outlineGuards = computeRuntimeOutlineGuards({
+      targetChapterNumber,
+      recentChapters: options.recentChapters,
+      recentDigests: options.recentDigests,
+      stageCatalog: options.stageCatalog,
+      motifBudget: options.motifBudget,
+      maxConsecutiveSameStage: options.maxConsecutiveSameStage,
+    });
+
+    for (const motif of outlineGuards.cooledMotifLabels) {
+      overusedPhrasesToBan.add(`${motif} (意象冷却期内，本章禁止出现)`);
+    }
+
     return {
       recentTropeTagsToAvoid,
       recentOpeningPatternsToAvoid: recentOpenings.slice(-3),
       recentEndingHooksToAvoid: recentEndings.slice(-3),
       overusedPhrasesToBan: Array.from(overusedPhrasesToBan),
+      bannedActionTags: outlineGuards.bannedActionTags,
+      forcedStageCandidates: outlineGuards.forcedStageCandidates,
+      cooledMotifLabels: outlineGuards.cooledMotifLabels,
     };
   }
 }

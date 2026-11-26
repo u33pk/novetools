@@ -7,6 +7,7 @@ import {
 
 export interface ScanOptions {
   customCliches?: string[];
+  cooledMotifs?: string[];
   targetGenre?: string;
   isHardSciFiTechnicalExcerpt?: boolean;
 }
@@ -34,9 +35,13 @@ export class ProseStyleScanner {
 
     const offendingSpans: OffendingSpan[] = [];
 
-    // 1. 词汇口癖扫描 (Universal + Custom)
+    // 1. 词汇口癖扫描 (Universal + Custom + Cooled Motifs)
     const clichesToSearch = Array.from(
-      new Set([...UNIVERSAL_AI_CLICHES, ...(options.customCliches ?? [])]),
+      new Set([
+        ...UNIVERSAL_AI_CLICHES,
+        ...(options.customCliches ?? []),
+        ...(options.cooledMotifs ?? []),
+      ]),
     );
 
     let clicheCount = 0;

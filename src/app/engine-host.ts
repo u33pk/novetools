@@ -318,6 +318,14 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
           this.blueprintMachine.startRun(options, signal),
         );
       },
+      selectPitch: async (runId, pitchId, feedback) =>
+        await this.runWithManagedAbort((signal) =>
+          this.blueprintMachine.selectPitch(runId, pitchId, feedback, signal),
+        ),
+      reviseSampleProse: async (runId, feedback) =>
+        await this.runWithManagedAbort((signal) =>
+          this.blueprintMachine.reviseSampleProse(runId, feedback, signal),
+        ),
       submitDialogueTurn: async (runId, input, role) =>
         await this.runWithManagedAbort((signal) =>
           this.blueprintMachine.submitDialogueTurn(runId, input, role, signal),

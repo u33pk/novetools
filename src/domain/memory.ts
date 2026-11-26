@@ -13,6 +13,8 @@ export type DomainJsonValue =
 export interface StoryTimeCoordinate {
   day: number;
   period?: string;
+  /** Monotonic intra-day ordinal: 0=清晨/早, 1=上午, 2=中午, 3=下午, 4=傍晚, 5=夜晚/深夜 */
+  periodOrder?: number;
   label: string;
 }
 
@@ -102,8 +104,188 @@ export interface FacetDefinition {
 }
 
 // ============================================================================
-// Layer 1.5: Author Profile & Macro Blueprint ("远粗近细")
+// Layer 1.5: Author Profile, StateDelta & Macro Blueprint ("远粗近细" v2)
 // ============================================================================
+
+export type ProvenanceTag =
+  | "author_given"
+  | "agent_proposed"
+  | "agent_embellished"
+  | "template_default";
+
+export type StateDeltaDimension =
+  | "relationship"
+  | "knowledge"
+  | "belief"
+  | "location"
+  | "possession"
+  | "standing"
+  | "vitality"
+  | "facet";
+
+export type DeltaIrreversibility = "irreversible" | "elastic" | "info_shift";
+
+export interface StateDeltaSpec {
+  id: string;
+  dimension: StateDeltaDimension;
+  facetKey?: string;
+  subjectId: string;
+  objectId?: string;
+  fromState: string;
+  toState: string;
+  irreversibility: DeltaIrreversibility;
+  costOrTrigger: string;
+  source?: ProvenanceTag;
+}
+
+export interface ObservedStateDelta {
+  plannedDeltaId?: string;
+  dimension: StateDeltaDimension;
+  facetKey?: string;
+  subjectId: string;
+  objectId?: string;
+  fromState: string;
+  toState: string;
+  irreversibility: DeltaIrreversibility;
+  evidenceQuote: string;
+}
+
+export interface TabooDirectivePair {
+  taboo: string;
+  positiveDirective: string;
+  source?: ProvenanceTag;
+}
+
+export interface ReaderContract {
+  logline: string;
+  coreEmotionalPayoff: string;
+  highlightScenes: string[];
+  toneBenchmarks: string[];
+  tabooDirectivePairs: TabooDirectivePair[];
+  source?: ProvenanceTag;
+}
+
+export interface CharacterDeepCard {
+  entityId: string;
+  name: string;
+  roleType: "protagonist" | "love_interest" | "antagonist" | "ally_or_foil";
+  want: string;
+  fear: string;
+  misbelief: string;
+  stakes: string;
+  voiceSample: string;
+  quirkOrSubtext?: string;
+  source?: ProvenanceTag;
+}
+
+export interface RelationshipArcEdge {
+  id: string;
+  fromEntityId: string;
+  toEntityId: string;
+  relationLabel: string;
+  entryState: string;
+  volumeExitTarget: string;
+  coreTension: string;
+  source?: ProvenanceTag;
+}
+
+export interface StageLocationSpec {
+  entityId: string;
+  name: string;
+  category: string;
+  sensoryDetails: string[];
+  dramaticAffordance: string;
+  source?: ProvenanceTag;
+}
+
+export interface MotifBudgetItem {
+  label: string;
+  maxAppearancesPer30Chapters: number;
+  cooldownChapters: number;
+  alternativePool: string[];
+  source?: ProvenanceTag;
+}
+
+export interface StyleDnaSpec {
+  narrativeDistance: string;
+  dialogueRatioRange: [number, number];
+  sentenceRhythm: string;
+  sensoryPriority: string[];
+  subtextRule: string;
+  source?: ProvenanceTag;
+}
+
+export interface ChapterEmotionTarget {
+  chapterNumber?: number;
+  primaryEmotion: string;
+  intensity: 1 | 2 | 3 | 4 | 5;
+  readerPayoff: string;
+}
+
+export interface GenreBeatDefinition {
+  beatId: string;
+  orderIndex: number;
+  name: string;
+  relativeWindow: [number, number];
+  narrativePurpose: string;
+  requiredDeltaPatterns: Array<{
+    dimension: StateDeltaDimension;
+    facetKey?: string;
+    direction: "increase" | "decrease" | "shift" | "reveal";
+    irreversibility: DeltaIrreversibility;
+  }>;
+  emotionTarget: {
+    primaryEmotion: string;
+    intensityRange: [number, number];
+    readerPayoff: string;
+  };
+  stageHint: string;
+  antiPatterns: string[];
+}
+
+export interface GenreBeatTemplate {
+  templateId: string;
+  genreLabel: string;
+  requiredFacetSeeds: FacetDefinition[];
+  beats: GenreBeatDefinition[];
+  structuralRules: {
+    maxChaptersWithoutPrimaryDelta: number;
+    maxConsecutiveSameConflictType: number;
+    minLeadInteractionRatio: number;
+    emotionCurveMinPeakPerArc: number;
+    maxConsecutiveFlatEmotionChapters: number;
+  };
+}
+
+export interface SpineBeatMarker {
+  beatId: string;
+  name: string;
+  relativeWindow: [number, number];
+  targetSummary: string;
+}
+
+export interface NarrativeSpine {
+  templateId: string;
+  spineBeats: SpineBeatMarker[];
+  mainThreadSummary: string;
+  relationshipThreadSummary: string;
+  mysteryThreadSummary: string;
+}
+
+export interface ChapterOutlineCard {
+  chapterNumber: number;
+  arcId: string;
+  workingTitle: string;
+  stageId: string;
+  participantIds: string[];
+  conflictType: string;
+  plannedDeltas: StateDeltaSpec[];
+  emotionTarget: ChapterEmotionTarget;
+  signatureActionTags: string[];
+  motifLabelsUsed: string[];
+  hookType: string;
+  summary: string;
+}
 
 export interface AuthorProfile {
   coreHooks: string[];
@@ -118,6 +300,15 @@ export interface AuthorProfile {
     max: number;
   };
   updatedAtChapter: number;
+  templateId?: string;
+  readerContract?: ReaderContract;
+  styleDna?: StyleDnaSpec;
+  characterCards?: CharacterDeepCard[];
+  relationshipGraph?: RelationshipArcEdge[];
+  stageCatalog?: StageLocationSpec[];
+  motifBudget?: MotifBudgetItem[];
+  detailBank?: string[];
+  narrativeSpine?: NarrativeSpine;
 }
 
 export interface RoadmapPhase {
@@ -134,6 +325,8 @@ export interface BookRoadmap {
   majorMysteries: string[];
   phases: RoadmapPhase[];
   updatedAtChapter: number;
+  templateId?: string;
+  narrativeSpine?: NarrativeSpine;
 }
 
 export interface VolumePlan {
@@ -145,6 +338,8 @@ export interface VolumePlan {
   facetCaps: Record<string, string | number>;
   effectiveFromChapter: number;
   revisionVersion: number;
+  relationshipExitGoal?: string;
+  assignedBeatIds?: string[];
 }
 
 export interface ArcPlan {
@@ -158,6 +353,16 @@ export interface ArcPlan {
   exitGoal: string;
   effectiveFromChapter: number;
   revisionVersion: number;
+  entryStateSnapshot?: Record<string, string>;
+  exitStateSnapshot?: Record<string, string>;
+  requiredDeltas?: StateDeltaSpec[];
+  targetBeatIds?: string[];
+  emotionCurve?: ChapterEmotionTarget[];
+  stageRotation?: {
+    allowedStageIds: string[];
+    maxConsecutiveSameStage: number;
+  };
+  maxChaptersLimit?: number;
 }
 
 // ============================================================================
@@ -289,6 +494,9 @@ export interface ChapterDigestRecord {
   oneLineHook: string;
   sceneBreakdown: string[];
   resolvedProblems: string[];
+  relationshipShift?: string;
+  emotionalResidue?: string;
+  exploredSampleRefs?: string[];
   foreshadowingTouchedIds: string[];
   tropeTags: string[];
   openingPattern: string;
@@ -320,6 +528,11 @@ export interface ActiveIndexSnapshot {
   currentVolume: number;
   currentArcId: string;
   currentArcGoal: string;
+  volumeProgressText?: string;
+  arcProgressText?: string;
+  completedDeltaIds?: string[];
+  remainingDeltas?: StateDeltaSpec[];
+  recentResolvedProblems?: string[];
   storyTime?: StoryTimeCoordinate;
   protagonistLocationId?: string;
   protagonistStateSummary: string;

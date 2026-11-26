@@ -16,7 +16,12 @@ import type {
   NovelSqliteStore,
   OutboxProjector,
 } from "../storage/index.js";
-import { sha256Hex } from "../storage/index.js";
+import {
+  inferCanonicalEntityType,
+  isDisposablePaperArtifactName,
+  normalizeCanonicalPredicate,
+  sha256Hex,
+} from "../storage/index.js";
 import {
   createToolOutputGuardrailHook,
   createWriterReadOnlyTools,
@@ -38,6 +43,19 @@ export class ChapterStateMachine {
 
   private readonly styleScanner = new ProseStyleScanner();
 
+  private static readonly RESUMABLE_ACTIVE_STAGES = new Set<ChapterRunStage>([
+    "PLANNING_BEAT",
+    "COMPILING_CONTEXT",
+    "DRAFTING",
+    "STYLE_SCANNING",
+    "STYLE_EDITING",
+    "AUDITING",
+    "REVISING",
+    "EXTRACTING_DELTA",
+    "VERIFYING_DELTA",
+    "COMMITTING",
+  ]);
+
   private assertBookReadyForChapterExecution(): void {
     if (!this.store.hasCommittedGenesis()) {
       throw new Error(
@@ -53,6 +71,14 @@ export class ChapterStateMachine {
   }
 
   private transitionStage(run: ChapterRunRecord, stage: ChapterRunStage): void {
+    if (ChapterStateMachine.RESUMABLE_ACTIVE_STAGES.has(stage)) {
+      run.lastActiveStage = stage;
+    } else if (
+      stage === "PAUSED" &&
+      ChapterStateMachine.RESUMABLE_ACTIVE_STAGES.has(run.stage)
+    ) {
+      run.lastActiveStage = run.stage;
+    }
     run.stage = stage;
     this.store.saveChapterRun(run);
     this.eventBus.emit({
@@ -66,8 +92,9 @@ export class ChapterStateMachine {
   }
 
   /**
-   * Creates a new ChapterRun for `latestCommittedChapter + 1` and drives it to completion
-   * (or pauses cleanly on AbortSignal / NEEDS_HUMAN gate).
+   * Creates a new ChapterRun for `latestCommittedChapter + 1` (or seamlessly resumes
+   * an existing PAUSED run for that same chapter) and drives it to completion
+   * (or pauses cleanly on AbortSignal / runtime error / NEEDS_HUMAN gate).
    */
   async startNextChapter(
     options?: {
@@ -78,14 +105,22 @@ export class ChapterStateMachine {
   ): Promise<ChapterRunRecord> {
     this.assertBookReadyForChapterExecution();
 
+    const nextChapterNumber = this.store.getLatestCommittedChapterNumber() + 1;
     const activeRun = this.store.getActiveChapterRun();
-    if (activeRun && activeRun.stage !== "PAUSED") {
-      throw new Error(
-        `存在未完成的第 ${activeRun.chapterNumber} 章流程 (${activeRun.runId}, stage=${activeRun.stage})，请先续跑、处理人工门禁或取消该流程。`,
-      );
+    if (activeRun) {
+      if (
+        activeRun.stage === "PAUSED" &&
+        activeRun.chapterNumber === nextChapterNumber
+      ) {
+        return await this.resumeRun(activeRun.runId, signal);
+      }
+      if (activeRun.stage !== "PAUSED") {
+        throw new Error(
+          `存在未完成的第 ${activeRun.chapterNumber} 章流程 (${activeRun.runId}, stage=${activeRun.stage})，请先续跑、处理人工门禁或取消该流程。`,
+        );
+      }
     }
 
-    const nextChapterNumber = this.store.getLatestCommittedChapterNumber() + 1;
     const activeIndex = this.memory.getActiveIndex(nextChapterNumber - 1);
     const now = Date.now();
 
@@ -95,6 +130,7 @@ export class ChapterStateMachine {
       volumeNumber: options?.volumeNumber ?? activeIndex.currentVolume,
       arcId: options?.arcId ?? activeIndex.currentArcId,
       stage: "CREATED",
+      lastActiveStage: "PLANNING_BEAT",
       revisionCount: 0,
       replanCount: 0,
       createdAt: now,
@@ -127,12 +163,27 @@ export class ChapterStateMachine {
 
     // Determine exact checkpoint stage to resume from
     if (run.stage === "PAUSED") {
-      if (!run.brief) {
+      run.lastError = undefined;
+      if (
+        run.lastActiveStage &&
+        ChapterStateMachine.RESUMABLE_ACTIVE_STAGES.has(run.lastActiveStage)
+      ) {
+        run.stage = run.lastActiveStage;
+      } else if (!run.brief) {
         run.stage = "PLANNING_BEAT";
       } else if (!run.compiledContext) {
         run.stage = "COMPILING_CONTEXT";
       } else if (!run.draft) {
         run.stage = run.revisionCount > 0 ? "REVISING" : "DRAFTING";
+      } else if (!run.styleQualityReport) {
+        run.stage = "STYLE_SCANNING";
+      } else if (
+        run.styleQualityReport.aiToneScore > 28 &&
+        run.styleQualityReport.offendingSpans.length > 0 &&
+        (run.styleEditRound ?? 0) < 2 &&
+        !run.auditReport
+      ) {
+        run.stage = "STYLE_EDITING";
       } else if (!run.auditReport || run.auditReport.verdict !== "PASS") {
         run.stage = "AUDITING";
       } else if (!run.memoryProposal) {
@@ -156,6 +207,7 @@ export class ChapterStateMachine {
     signal?: AbortSignal,
   ): Promise<ChapterRunRecord> {
     let rejectionFeedbackForDirector: string | undefined;
+    const exploredSamplesInRun = new Set<string>();
 
     try {
       while (true) {
@@ -179,6 +231,28 @@ export class ChapterStateMachine {
               onStream: (delta) => this.emitStreamDelta(run.runId, delta),
             });
             rejectionFeedbackForDirector = undefined;
+
+            // 1. Force host hydration of prevExitState for Ch.2+ so Writer & Extractor never lose continuity or storyTime
+            if (run.chapterNumber > 1) {
+              const prevCh = this.memory.getChapter(run.chapterNumber - 1);
+              if (prevCh?.exitAnchor) {
+                brief.continuityAnchor.prevExitState = prevCh.exitAnchor;
+              }
+            }
+
+            // 2. Sanitize scene.participantIds to exclude factions/locations/artifacts
+            for (const scene of brief.beats.scenes) {
+              scene.participantIds = scene.participantIds.filter((pid) => {
+                const existing = this.store.getEntityById(pid);
+                const inferredType = inferCanonicalEntityType(
+                  pid,
+                  existing?.canonicalName ?? pid,
+                  existing?.type,
+                );
+                return inferredType === "character";
+              });
+            }
+
             run.brief = brief;
             run.volumeNumber = brief.chapterTarget.volumeNumber;
             run.arcId = brief.chapterTarget.arcId;
@@ -216,6 +290,9 @@ export class ChapterStateMachine {
               onDraftSubmitted: (d) => {
                 submittedDraft = d;
               },
+              onSampleExplored: (ref) => {
+                exploredSamplesInRun.add(ref);
+              },
             });
 
             const afterToolCall = createToolOutputGuardrailHook(
@@ -252,8 +329,10 @@ export class ChapterStateMachine {
             }
 
             const customCliches = this.memory.getConstitution()?.taboos ?? [];
+            const cooledMotifs = run.brief?.repetitionGuard?.cooledMotifLabels ?? [];
             const qualityReport = this.styleScanner.scan(run.draft.content, {
               customCliches,
+              cooledMotifs,
               targetGenre:
                 this.memory.getConstitution()?.styleGuide.join(" ") ?? "",
             });
@@ -284,13 +363,13 @@ export class ChapterStateMachine {
               break;
             }
 
-            run.styleEditRound = (run.styleEditRound ?? 0) + 1;
             const proposal = await this.roleRunner.runStyleEditor({
               draft: run.draft,
               report: run.styleQualityReport,
               signal,
               onStream: (delta) => this.emitStreamDelta(run.runId, delta),
             });
+            run.styleEditRound = (run.styleEditRound ?? 0) + 1;
 
             let revisedContent = run.draft.content;
             const appliedList = [...(run.styleReplacements ?? [])];
@@ -410,7 +489,27 @@ export class ChapterStateMachine {
               onStream: (delta) => this.emitStreamDelta(run.runId, delta),
             });
 
-            this.normalizeProposalEntityReferences(proposal);
+            this.normalizeProposalEntityReferences(
+              proposal,
+              run.brief,
+              run.chapterNumber,
+            );
+            const mergedTropeTags = Array.from(
+              new Set([
+                ...(proposal.chapterDigest.tropeTags ?? []),
+                ...(run.brief.signatureActions ?? []),
+                ...(proposal.detectedActionTags ?? []),
+              ]),
+            );
+            proposal.chapterDigest.tropeTags = mergedTropeTags;
+            if (exploredSamplesInRun.size > 0) {
+              proposal.chapterDigest.exploredSampleRefs = Array.from(
+                new Set([
+                  ...(proposal.chapterDigest.exploredSampleRefs ?? []),
+                  ...exploredSamplesInRun,
+                ]),
+              );
+            }
             run.memoryProposal = proposal;
             this.transitionStage(run, "VERIFYING_DELTA");
             break;
@@ -425,6 +524,7 @@ export class ChapterStateMachine {
               run.chapterNumber,
               run.volumeNumber,
               run.memoryProposal,
+              run.brief,
             );
             run.verificationResult = verification;
             this.store.saveChapterRun(run);
@@ -473,6 +573,8 @@ export class ChapterStateMachine {
             if (!run.draft || !run.memoryProposal) {
               throw new Error(`第 ${run.chapterNumber} 章缺少待提交的 draft 或 memoryProposal`);
             }
+            const committedExitAnchor =
+              run.memoryProposal.exitAnchor ?? run.draft.exitAnchor;
             const chapterRecord: ChapterRecord = {
               chapterNumber: run.chapterNumber,
               volumeNumber: run.volumeNumber,
@@ -480,8 +582,8 @@ export class ChapterStateMachine {
               title: run.draft.title,
               content: run.draft.content,
               wordCount: run.draft.wordCount,
-              storyTime: run.draft.exitAnchor.storyTime,
-              exitAnchor: run.draft.exitAnchor,
+              storyTime: committedExitAnchor.storyTime,
+              exitAnchor: committedExitAnchor,
               contentHash: sha256Hex(run.draft.content),
               createdAt: Date.now(),
             };
@@ -532,12 +634,22 @@ export class ChapterStateMachine {
         return run;
       }
       run.lastError = err instanceof Error ? err.message : String(err);
-      this.store.saveChapterRun(run);
+      if (
+        run.stage !== "NEEDS_HUMAN" &&
+        run.stage !== "COMMITTED" &&
+        run.stage !== "ABORTED" &&
+        run.stage !== "SUPERSEDED_BY_AMENDMENT"
+      ) {
+        this.transitionStage(run, "PAUSED");
+      } else {
+        this.store.saveChapterRun(run);
+      }
       throw err;
     }
   }
 
   private enterNeedsHumanGate(run: ChapterRunRecord, summary: string): void {
+    run.lastError = summary;
     this.transitionStage(run, "NEEDS_HUMAN");
     this.eventBus.emit({
       type: "gate.human_required",
@@ -597,8 +709,53 @@ export class ChapterStateMachine {
 
   private normalizeProposalEntityReferences(
     proposal: NonNullable<ChapterRunRecord["memoryProposal"]>,
+    brief?: ChapterRunRecord["brief"],
+    chapterNumber = 1,
   ): void {
+    // 1. Normalize entity types and drop disposable paper receipts
+    proposal.newEntities = proposal.newEntities
+      .map((e) => ({
+        ...e,
+        type: inferCanonicalEntityType(e.id, e.canonicalName, e.type),
+      }))
+      .filter((e) => !isDisposablePaperArtifactName(e.id, e.canonicalName));
+
     const newIds = new Set(proposal.newEntities.map((e) => e.id));
+
+    // 2. Ensure any stage location used in brief or exitAnchor is registered as a location entity
+    const stageCatalog = this.memory.getAuthorProfile()?.stageCatalog ?? [];
+    const candidateLocIds = new Set<string>(
+      [
+        brief?.stageId,
+        brief?.activeStageMap?.currentLocationId,
+        proposal.exitAnchor.locationId,
+        ...(brief?.beats.scenes.map((s) => s.locationId) ?? []),
+      ].filter((id): id is string => Boolean(id && id.trim())),
+    );
+    for (const locId of candidateLocIds) {
+      if (newIds.has(locId) || this.store.getEntityById(locId)) continue;
+      const catalogStage = stageCatalog.find((s) => s.entityId === locId);
+      const locName =
+        catalogStage?.name ??
+        (locId === brief?.activeStageMap?.currentLocationId
+          ? brief.activeStageMap.locationName || locId
+          : locId);
+      proposal.newEntities.push({
+        id: locId,
+        type: "location",
+        canonicalName: locName,
+        aliases: [],
+        tier: "supporting",
+        lifecycle: "active",
+        firstSeenChapter: chapterNumber,
+        lastSeenChapter: chapterNumber,
+        briefCard: catalogStage
+          ? `${catalogStage.name}（${catalogStage.category}）：${catalogStage.sensoryDetails.join("、")}`
+          : `故事舞台场景：${locName}`,
+      });
+      newIds.add(locId);
+    }
+
     const resolveId = (rawIdOrName: string | undefined): string | undefined => {
       if (!rawIdOrName) return undefined;
       if (newIds.has(rawIdOrName)) return rawIdOrName;
@@ -613,10 +770,27 @@ export class ChapterStateMachine {
     proposal.factTransitions = proposal.factTransitions
       .map((ft) => {
         const subjectId = resolveId(ft.subjectId) ?? ft.subjectId;
-        const objectEntityId = resolveId(ft.objectEntityId);
+        const predicate = normalizeCanonicalPredicate(
+          ft.predicate,
+          facetsByKey,
+        );
+        let objectEntityId = resolveId(ft.objectEntityId);
+        if (
+          predicate.startsWith("custom_facet:") &&
+          objectEntityId === subjectId
+        ) {
+          objectEntityId = undefined;
+        }
+        if (
+          predicate === "located_at" &&
+          !objectEntityId &&
+          proposal.exitAnchor.locationId
+        ) {
+          objectEntityId = resolveId(proposal.exitAnchor.locationId);
+        }
         let value = ft.value;
-        if (ft.predicate.startsWith("custom_facet:")) {
-          const fk = ft.predicate.slice("custom_facet:".length);
+        if (predicate.startsWith("custom_facet:")) {
+          const fk = predicate.slice("custom_facet:".length);
           const def = facetsByKey.get(fk);
           if (
             def?.valueType === "number_range" &&
@@ -630,6 +804,7 @@ export class ChapterStateMachine {
         return {
           ...ft,
           subjectId,
+          predicate,
           objectEntityId,
           value,
         };

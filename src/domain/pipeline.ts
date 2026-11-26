@@ -5,6 +5,8 @@ import type {
   AuthorProfile,
   BookRoadmap,
   ChapterDigestRecord,
+  ChapterEmotionTarget,
+  ChapterOutlineCard,
   ConstitutionRecord,
   ContinuityExitState,
   DomainJsonValue,
@@ -16,7 +18,10 @@ import type {
   ForeshadowingRecord,
   ForeshadowingStatus,
   ForeshadowingType,
+  ObservedStateDelta,
   PersonalityPhaseNote,
+  ProvenanceTag,
+  StateDeltaSpec,
   StoryTimeCoordinate,
   TemporalFactRecord,
   TimelineEventRecord,
@@ -42,9 +47,18 @@ export type BlueprintRunMode = "genesis" | "amendment";
 
 export type BlueprintTriggerSource = "author" | "editor" | "escalated_human";
 
+export type GenesisInteractionMode = "proposal_first" | "autopilot_test" | "guided";
+
+export type CreativeLibertyLevel = "conservative" | "balanced" | "expansive";
+
 export type BlueprintRunStage =
   | "INIT"
   | "IDEATING"
+  | "PROPOSING_PITCHES"
+  | "EXPANDING_LAYERS"
+  | "SLOT_GATING"
+  | "SAMPLING_PROSE"
+  | "DRY_RUNNING_OUTLINE"
   | "CRYSTALLIZING"
   | "REAUDITING_CANON"
   | "RESOLVING_CONFLICT"
@@ -158,15 +172,80 @@ export type ConflictResolutionChoice =
       reason: string;
     };
 
+export interface GenesisPitchOption {
+  pitchId: string;
+  title: string;
+  logline: string;
+  coreEmotionalPayoff: string;
+  leadDynamic: string;
+  keyTwistOrContrast: string;
+  recommended: boolean;
+  embellishmentHighlights: string[];
+  source: ProvenanceTag;
+}
+
+export interface GenesisSlotCheckItem {
+  slotId: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface GenesisSlotGateReport {
+  passed: boolean;
+  checks: GenesisSlotCheckItem[];
+  missingSlotIds: string[];
+}
+
+export interface SampleProseArtifact {
+  sceneTitle: string;
+  content: string;
+  wordCount: number;
+  aiToneScore: number;
+  dialogueRatio: number;
+  styleSummary: string;
+  revisionRound: number;
+  approved: boolean;
+  authorFeedback?: string;
+}
+
+export interface DryRunViolation {
+  ruleId: string;
+  chapterNumber?: number;
+  arcId?: string;
+  severity: "blocker" | "warning";
+  message: string;
+}
+
+export interface DryRunOutlineReport {
+  passed: boolean;
+  attempts: number;
+  totalChaptersChecked: number;
+  distinctStagesCount: number;
+  leadInteractionRatio: number;
+  irreversibleDeltaRatio: number;
+  violations: DryRunViolation[];
+}
+
 export interface BlueprintRunRecord {
   runId: string;
   mode: BlueprintRunMode;
+  interactionMode?: GenesisInteractionMode;
+  creativeLiberty?: CreativeLibertyLevel;
+  templateId?: string;
   baseChapter: number;
   triggerSource: BlueprintTriggerSource;
   stage: BlueprintRunStage;
+  lastActiveStage?: BlueprintRunStage;
   dialogueHistory: IdeationTurnRecord[];
+  pitchOptions?: GenesisPitchOption[];
+  selectedPitchId?: string;
   intentDelta?: AuthorIntentDelta;
   crystallizedDraft?: CrystallizedBlueprintDraft;
+  slotGateReport?: GenesisSlotGateReport;
+  sampleProse?: SampleProseArtifact;
+  dryRunCards?: ChapterOutlineCard[];
+  dryRunReport?: DryRunOutlineReport;
   conflictReport?: CanonConflictReport;
   resolutionChoice?: ConflictResolutionChoice;
   pendingDiegeticBridge?: string;
@@ -228,6 +307,9 @@ export interface RepetitionGuardReport {
   recentOpeningPatternsToAvoid: string[];
   recentEndingHooksToAvoid: string[];
   overusedPhrasesToBan: string[];
+  bannedActionTags?: string[];
+  forcedStageCandidates?: string[];
+  cooledMotifLabels?: string[];
 }
 
 export interface ChapterBrief {
@@ -248,6 +330,10 @@ export interface ChapterBrief {
     coreProblemToSolve: string;
     scenes: SceneBeat[];
   };
+  plannedDeltas?: StateDeltaSpec[];
+  emotionTarget?: ChapterEmotionTarget;
+  stageId?: string;
+  signatureActions?: string[];
   foreshadowingDirectives: {
     mustPlant: ForeshadowingDirectiveItem[];
     mustHint: ForeshadowingDirectiveItem[];
@@ -373,6 +459,9 @@ export interface ChapterMemoryProposal {
   factTransitions: FactTransitionProposal[];
   foreshadowingUpdates: ForeshadowingUpdateProposal[];
   wikiNotes: WikiNoteProposal[];
+  observedDeltas?: ObservedStateDelta[];
+  detectedActionTags?: string[];
+  detectedMotifLabels?: string[];
 }
 
 export interface VerificationIssue {
@@ -386,6 +475,8 @@ export interface VerificationIssue {
     | "FACET_GLOBAL_CEILING_EXCEEDED"
     | "FACET_MISSING_CAUSAL_EVENT"
     | "STORY_TIME_REGRESSION"
+    | "STORY_TIME_PERIOD_REGRESSION"
+    | "DELTA_MISSED"
     | "MISSING_EVIDENCE_QUOTE";
   message: string;
   subjectId?: string;
@@ -415,6 +506,7 @@ export interface ChapterRunRecord {
   volumeNumber: number;
   arcId: string;
   stage: ChapterRunStage;
+  lastActiveStage?: ChapterRunStage;
   revisionCount: number;
   replanCount: number;
   brief?: ChapterBrief;
@@ -474,6 +566,7 @@ export interface DreamingRunRecord {
   triggerReason: "arc_end" | "volume_end" | "interval" | "acon_signal" | "manual";
   chapterRange: [number, number];
   stage: DreamingRunStage;
+  lastActiveStage?: DreamingRunStage;
   proposal?: DreamingProposal;
   lastError?: string;
   createdAt: number;
