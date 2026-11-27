@@ -34,38 +34,42 @@
 
 ### Layer 1.5：写手偏好与“远粗近细”宏观蓝图（`author_profile` & `roadmap`）
 承载立项引导（`genesis`）与中期变更（`amendment`）结晶出的创作方向：
-- `author_profile`：核心醋点（`core_hooks`）、反套路雷区（`taboos`）、视角人称、目标单章字数、节奏型、情感线偏好、参考基调。
-- `book_roadmap`（远粗）：全书母题、终局意向、大阶段路线骨架。
-- `volume_plans` / `arc_plans`（近细）：当前卷与近期幕的目标、核心冲突、计划引入/回收的伏笔指针（带 `effective_from_chapter` 与 `revision_version`）。
+- `author_profile`：核心醋点（`core_hooks`）、反套路雷区（`taboos`）、视角人称、目标单章字数、节奏型、情感线偏好、参考基调，以及**全书时间总跨度契约 `timeHorizon`**（题材无关：`value` + `unit: "days"|"months"|"years"|"centuries"|"millennia"` + `startCalendarLabel`，未由作者指定时由提案阶段按题材常理确立）。
+- `book_roadmap`（远粗）：全书母题、终局意向、大阶段路线骨架（每个 `RoadmapPhase` 绑定 `estimatedTimeSpanDays` 时间跨度预算）。
+- `volume_plans` / `arc_plans`（近细）：当前卷与近期幕的目标、核心冲突、**`timeSpanBudget`（入/出幕故事日历坐标与天数预算）**、计划引入/回收的伏笔指针（带 `effective_from_chapter` 与 `revision_version`）。
+- `outline_chapter_cards`（滚动章卡排片表）：除前两幕外，跨入未排片新幕前滚动生成；每张章卡声明 `timeFlowMode`、`targetStoryTime`（含 `day` / `period` / `calendarHint`）、`pacingRole`、`openingMode`、`endingMode`、`povConfig`（含平行视角插叙标记）、`focusCast` 与 `ambientCast`。
 
 ### Layer 2：时序规范状态库（`canon_state`）
 防长篇设定穿帮的核心结构，所有事实均带章节有效期与证据溯源：
 
-#### 2.1 `entities`（实体主表）
+#### 2.1 `entities`（实体主表）与三层人物披露边界
 - `id`: 稳定业务 ID（如 `char_lin_dong`，避免重名与绰号分裂）
 - `type`: `"character" | "faction" | "location" | "artifact" | "concept"`
 - `canonical_name`: 主称谓
 - `aliases_json`: 别名/尊称/代号数组
 - `tier`: `"protagonist" | "major" | "supporting" | "minor"`
+  - **上下文分层注入规范**：`protagonist` / `major` 展开完整档案、欲望/恐惧与限长 `story_wiki`；`supporting` / `minor`（常驻生活圈配角：室友、队友、教练、导师等）仅在写手窗口以 1~2 行轻量卡注入；临时群演/路人（`ambientCast`）**严禁注册进 `entities` 与 `wiki_pages`**，避免污染 `ActiveIndex`。
 - `lifecycle`: `"active" | "dormant" | "resolved" | "deceased"`（控制是否进入 `ActiveIndex`）
 - `home_region_id`: 关联所属地图区域（随主角地图迁徙批量降级/激活）
 - `first_seen_chapter` / `last_seen_chapter`
 - `brief_card`: 严格 `<= 60 tokens` 的一句话定位卡
 
-#### 2.2 `temporal_facts`（时序事实表）
+#### 2.2 `temporal_facts`（时序事实表）与“客观事实 vs 误导”隔离
 - `id`: UUID / ULID
 - `subject_id`: 关联 `entities.id`
 - `predicate`: 通用叙事谓词或已注册的 `custom_facet:<key>`
-  - 通用谓词：`exists_status`、`located_at`、`belongs_to`、`controls_or_holds`、`relation`、`knows`（信息差核心）、`personality_phase`
+  - 通用谓词：`exists_status`、`located_at`、`belongs_to`、`controls_or_holds`、`relation`、`knows`、`belief`（角色主观认知/误判/假情报）、`personality_phase`
 - `object_entity_id` / `value_json`: 客体实体 ID 或结构化值
 - `valid_from_chapter`: 起始生效章（`0` 代表开书前立项基线；中途变更自 `N + 1` 起生效）
 - `valid_to_chapter`: 结束生效章（`NULL` 表示**截至最新已提交章仍然为真**）
 - `source_chapter` + `evidence_quote`: 事实溯源（Provenance）
 - **更新语义**：状态发生改变时，在同一事务内将旧记录 `valid_to_chapter` 设为当前章并插入新记录（关闭旧窗口 + 开启新窗口），严禁无历史记录的就地覆盖。
+- **反误导铁律**：反派半句留白、角色谎言或悬疑误导镜头（`misdirection_framing`）**严禁写入客观事实**；未证实的误导表象只能作为特定角色的 `belief` 或带 `isMisdirection = true` + `underlyingTruth` 的伏笔条目保存，后续编译必须以 `underlyingTruth` 为客观基线，防止系统被自己的烟雾弹骗倒。
 
 #### 2.3 `foreshadowing_ledger`（超长伏笔账本）
 - `id`、`title`、`type`: `"mystery" | "chekhov_gun" | "promise" | "prophecy" | "grudge_or_debt"`
 - `planted_chapter`、`planted_summary`（`<= 80 tokens`）
+- `is_misdirection` / `underlying_truth`（可选）：标记该线索是否故意向读者展示误导表象（写一半留一半），并锁死后台真实底牌
 - `involved_entity_ids_json`
 - `expected_payoff_min_chapter` / `expected_payoff_max_chapter` / `expected_arc_hint`
 - `status`: `"open" | "hinted" | "paid_off" | "abandoned"`

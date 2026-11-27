@@ -6,37 +6,42 @@
 
 | 角色 | 运行方式 | 输入视角 | 核心产出 |
 | :--- | :--- | :--- | :--- |
-| **IdeationAgent（立项/修订引导师）** | 隔离 `Agent` | 作者模糊灵感 / 编辑要求 +（若中途）当前 `ActiveIndex` | 多轮精准追问并收敛为 `AuthorIntentDelta` |
-| **CrystallizerAgent（灵感结晶器）** | 隔离 `Agent` | `AuthorIntentDelta` + 现有 `constitution` / `facet_registry` | 结构化铁律、动态 Facet、`AuthorProfile`、远粗近细大纲与种子实体草案 |
+| **IdeationAgent（立项/修订引导师）** | 隔离 `Agent` | 作者模糊灵感 / 编辑要求 / 时间偏差诊断 +（若中途）当前 `ActiveIndex` | 多轮精准追问并收敛为 `AuthorIntentDelta` / 3 组带时间跨度的提案 |
+| **SimulatedAuthorAgent（无人值守模拟作者）** | 隔离 `Agent`（仅 `autopilot_test`） | 提案列表 / 样章试笔 / 冲突与时间偏离报告 / Pre-flight 白皮书 | 模拟人类作者与引导师多轮协商讨论，给出补充要求与三选一裁决 |
+| **CrystallizerAgent（灵感结晶器）** | 隔离 `Agent` | `AuthorIntentDelta` + 现有 `constitution` / `facet_registry` | 结构化铁律、动态 Facet、`AuthorProfile`、含时间跨度的远粗近细大纲与三层人物种子 |
 | **CanonReAuditor（前文冲突重审器）** | 隔离 `Agent` + 代码校验 | 结晶草案 + L1/L2 全量有效状态 + 检索出的相关历史原文 | `CanonConflictReport`（冲突章节定位与影响半径） |
-| **Director（导演/编剧）** | 隔离 `Agent` | `constitution` + `author_profile` + `ActiveIndex` + `Arc` 大纲 + 伏笔账本 + 近章梗概 + 冷却雷达 | `ChapterBrief`（含节拍、衔接锚点、伏笔指令、信息差） |
-| **ContextCompiler（上下文编译器）** | **确定性宿主代码** | `ChapterBrief` + SQLite L0–L4 + Tier A/B 检索 | 为写手精确裁剪并注入的干净上下文包 |
-| **Writer（写手）** | 隔离 `Agent` | 编译后的干净上下文 + 极简 3 个只读工具 | 本章正文草稿 + 章末 ExitAnchor |
-| **Auditor（审校）** | 隔离 `Agent` | `constitution` + 出场实体快照 + 信息差矩阵 + 本章草稿 + `ChapterBrief` | `AuditReport`（`PASS` / `MINOR_REVISION` / `REJECT_STRUCTURAL`） |
-| **Extractor（记忆抽取）** | 隔离 `Agent` | 本章终稿 + 出场实体 ID 映射 + 当前时序事实快照 | `ChapterMemoryProposal`（含 `evidenceQuote`） |
-| **Verifier（硬校验器）** | **确定性宿主代码** | `ChapterMemoryProposal` + `FacetRegistry` + 当前 `canon_state` | 硬冲突与尺度突变检测（生死/互斥物品/地图可达性/时间单调性/`scaleGovernance` 上限与跳变拦截） |
-| **Dreamer（跨卷整理）** | 隔离 `Agent`（离线） | 区间原文 `chapters` + 全量活跃伏笔 + `story_wiki` + `timeline_events` | 跨卷快照合并包（伏笔巡检、人物演化、地图迁徙、Wiki 压缩、卷摘要） |
+| **Director（分镜导演）** | 隔离 `Agent` | `constitution` + `ActiveIndex` + `Arc` 大纲与**预演章卡（时间坐标/节奏/视角/开合形态）** + 伏笔账本 + 冷却雷达 | `ChapterBrief`（具体分镜列表、`focusCast` vs `ambientCast`、台词潜台词、信息差与误导标注） |
+| **ContextCompiler（上下文编译器）** | **确定性宿主代码** | `ChapterBrief` + SQLite L0–L4 + 经典样本指针 | 按人物阶位分级裁剪、去 JSON 化的《作家分镜叙事备忘录》 |
+| **Writer（写手）** | 隔离 `Agent` | 编译后的干净分镜备忘 + 极简只读工具（含 `explore_classic_samples`） | 对着分镜“看图说话”写出正文草稿 + 章末 ExitAnchor |
+| **StyleEditor（文风手术刀）** | 隔离 `Agent` | 草稿原文 + `ProseStyleScanner` 定位的 `offendingSpans` | 仅针对病灶句的局部替换补丁（严禁整章重写） |
+| **Auditor（审校）** | 隔离 `Agent` | `constitution` + `ActiveIndex` + 上章末尾 + `styleQualityReport` + 出场快照 + `ChapterBrief` + 草稿 | `AuditReport`（核查时间常识、开合形态、对白干瘪、误导泄底、跨章套路复刻与铁律硬伤） |
+| **Extractor（记忆抽取）** | 隔离 `Agent` | 本章终稿 + `ChapterBrief`（含 `targetStoryTime` 与误导隔离说明）+ 出场映射 | `ChapterMemoryProposal`（客观事实入库，误导与烟雾弹转 `belief`/带标线索） |
+| **Verifier（硬校验器）** | **确定性宿主代码** | `ChapterMemoryProposal` + `FacetRegistry` + 当前 `canon_state` | 硬冲突与尺度突变检测（生死/互斥物品/时间单调与平行视角交叠/Delta 对账/`scaleGovernance`） |
+| **Dreamer（跨卷整理）** | 隔离 `Agent`（离线） | 区间原文 `chapters` + 全量活跃伏笔 + `story_wiki` + `timeline_events` | 跨卷快照合并包（伏笔巡检、人物演化、地图迁徙、Wiki 压缩、尺度告警、卷摘要） |
 
 ---
 
 ## 2. 核心传递结构（Handoff Contracts）
 
-### 2.1 `ChapterBrief`（导演 → 编译器 & 写手 & 审校）
-必须在代码类型层面显式约束以下 7 项，缺一不可：
-1. `chapterTarget`: `{ chapterNumber, volumeNumber, arcId, targetWordRange, pacingGoal }`
-2. `continuityAnchor`（**前后文无缝衔接关键**）：
+### 2.1 `ChapterBrief`（分镜导演 → 编译器 & 写手 & 审校）
+必须在代码类型层面显式约束以下核心结构，缺一不可：
+1. `chapterTarget`: `{ chapterNumber, volumeNumber, arcId, workingTitle, targetWordRange, pacingGoal }`
+2. `continuityAnchor`（**前后文无缝衔接与时间落实**）：
    - `prevExitState`：上一章最后一刻的精确位置、在场人物、动作进行态、情绪温度、最后一句台词/事件、时间指针。
-   - `timeGap`：本章开头与上一章结尾的时间跨度与过渡方式。
-   - `targetExitHook`：本章结尾须留下的悬念/钩子类型与落点。
-3. `beats`: 本章要解决的问题/冲突，以及 `SceneBeat[]`（场景序号、地点 ID、出场角色 ID、场景目的与篇幅权重）。
-4. `foreshadowingDirectives`：
-   - `mustPlant[]`：新埋伏笔说明与预期回收窗口
+   - `timeGap`：本章开头与上一章结尾的时间跨度说明。
+   - `targetStoryTime`：由大纲章卡继承或算出的**结构化目标时间坐标**（`day`、`period`、`calendarHint`），由宿主校验并透传至 `Extractor` 防止时间吞回原地。
+   - `openingMode` / `endingMode`：本章强制切入方式（`mid_action` / `dialogue_cut_in` / `aftermath_cut` / `slice_of_life_detail`）与收尾落点（`quiet_cut` / `dialogue_cutoff` / `unresolved_action` / `dramatic_hook`）。
+   - `targetExitHook`：本章结尾落点说明（非强钩子章无需强行拉高悬念）。
+3. `povConfig`（**视角调度**）：`{ povEntityId, povMode: "main_lead" | "co_lead" | "parallel_cutaway", reason? }`。
+4. `beats`: 本章核心戏剧目标，以及逐镜 `SceneBeat[]`（场景序号、地点 ID、`focusCast` 焦点角色 ID、`ambientCast` 临时群演标签、镜头切入/切出点、潜台词动机、`narrativeFraming`: `"straight" | "half_revealed_clue" | "misdirection_framing"` 及隔离的 `surfacePresentation` / `underlyingTruth`）。
+5. `foreshadowingDirectives`：
+   - `mustPlant[]`：新埋伏笔说明与预期回收窗口（含可选 `isMisdirection` 标记）
    - `mustHint[]`：需暗线推进的老伏笔（附带原埋设摘要）
    - `mustPayOff[]`：本章必须回收的伏笔（附完整前置因果链）
-5. `epistemicBoundaries`（**信息差矩阵**）：
+6. `epistemicBoundaries`（**信息差矩阵**）：
    - 明确声明“上帝视角/反派已知，但本章在场指定角色**未知**”的秘密清单，防止写手写出全知视角的剧透对话。
-6. `activeStageMap`：当前舞台地图节点、可达性约束、当地核心规则。
-7. `repetitionGuard`（**反套路冷却雷达**）：近 5~10 章高频桥段、句式、冲突模式禁用清单。
+7. `activeStageMap`：当前舞台地图节点、可达性约束、当地核心规则。
+8. `repetitionGuard`（**反套路冷却雷达**）：近 5~10 章高频桥段、开场/结尾模式、冷却舞台、禁用意象清单（由宿主确定性透传）。
 
 ### 2.2 `AuditReport`（审校 → 状态机 / 写手修订）
 - `verdict`: `"PASS" | "MINOR_REVISION" | "REJECT_STRUCTURAL"`
@@ -79,9 +84,9 @@
    │                                                      │
    ├── MINOR_REVISION (revisionCount < maxRevisions=3)    ▼
    │        │                                    [VERIFYING_DELTA] (代码硬校验)
-   │        ▼                                       ├── 硬冲突需改文 ──► [REVISING]
-   │   [REVISING] (只传具体违规点做局部精修) ───────┘  └── 通过 ──────────► [COMMITTING]
-   │        │                                                                 │
+   │        ▼                                       ├── 抽取/记账级报错(<=2次) ─► [EXTRACTING_DELTA]
+   │   [REVISING] (只传具体违规点做局部精修) ───────┼── 正文硬冲突需改文 ──────► [REVISING]
+   │        │                                       └── 通过 ──────────────────► [COMMITTING]
    │        └─► 若超出 maxRevisions，升级为 REJECT_STRUCTURAL ──────────────────┤
    │                                                                          ▼
    └── 若超出 maxReplans=2 或触发不可自动解决的硬设定矛盾                  [COMMITTED]
@@ -96,7 +101,9 @@
 
 **关键控制律**：
 - `REVISING` 仅基于 `AuditReport.violations` 做局部修文，不盲目推翻重写，避免越改越偏。
-- 若因 `VERIFYING_DELTA`（如写出已死之人出场、物品凭空多出一份）被拦截，必须回流修改正文或重规划，**严禁将存在硬冲突的状态强行写入主库**。
+- **审校驳回零逃逸**：`runAuditor` 必须归一化 `severity`（如 `high -> blocker`, `medium -> major`），状态机仅在 `verdict === "PASS" && !hasActionableHardViolations` 时放行；凡 `verdict !== "PASS"` 一律强制进入 `REVISING` 或重规划。
+- **入库前元话术硬闸门**：`COMMITTING` 阶段写入 `chapters` 正式表前，必须再次执行纯代码 `detectMetaLeaks` 硬校验，检出任何“本卷终/任务完成/请继续指引”等非小说元话术立即退回 `REVISING`（修订耗尽时执行确定性清除）。
+- 若因 `VERIFYING_DELTA`（如写出已死之人出场、物品凭空多出一份）被拦截，必须回流修改正文或重规划，**严禁将存在硬冲突的状态强行写入主库**。若在 `Auditor` 已判 `PASS` 的前提下仅出现抽取/记账级异常（如 `FACET_STEP_OVERFLOW`、`MISSING_EVIDENCE_QUOTE`、`UNKNOWN_ENTITY` 等），状态机优先回流 `EXTRACTING_DELTA`（最多 2 次附带当前库内有效状态反馈的重抽修正），避免无谓推翻已通过审校的正文；此外对 `faction`/`concept` 等集体/认知类有序维度，允许在已有同书实体确立更高水位时向已成立层级对齐。
 
 ---
 
@@ -139,4 +146,4 @@
 
 **SDK 落地约束（基于 `@earendil-works/pi-agent-core@1.6.0` 与 `@earendil-works/pi-ai@1.6.0`）**：
 1. `Agent` 原生接收 `thinkingLevel` 与 `thinkingBudgets`，但**不直接暴露 `temperature` / `samplingParams` 顶层配置项**；统一在 `agents/` 层通过包装 `streamFn`（或在 `onPayload`）按角色配置注入 `StreamOptions`。
-2. 不得假设 `temperature` 对所有模型生效：`@earendil-works/pi-ai` 在开启思考模式、使用 `Claude Opus 4.7+` 或 OpenAI 推理模型时会自动过滤 `temperature`；因此对于强推理模型，节奏与严谨度控制优先依赖 `thinkingLevel` 与提示词约束，而非强依赖 `temperature`。
+2. 不得假设 `temperature` 对所有模型生效：`@earendil-works/pi-ai` 在开启思考模式、使用 `Claude Opus 4.7+` 或 OpenAI 推理模型时会自动过滤 `temperature`；同时 `ModelRuntime` 对已知忽略采样参数的模型家族（如 `gemini-3.8*`、`gemini-4*`）主动剥离 `temperature`、`top_p`、`top_k` 透传（防范未来 HTTP 400），节奏与字数控制优先依赖 `thinkingLevel`、分镜约束与后置句法扫描。

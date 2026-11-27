@@ -157,7 +157,8 @@ export class ContextCompiler {
     const lines: string[] = [
       "<active_index>",
       "<story_progress_dashboard>",
-      `当前坐标：第 ${snapshot.currentVolume} 卷 / 幕 ${snapshot.currentArcId} / 已完成至第 ${snapshot.asOfChapter} 章${snapshot.storyTime ? ` | 故事时间：第 ${snapshot.storyTime.day} 天·${snapshot.storyTime.period ?? snapshot.storyTime.label}` : ""}`,
+      `当前坐标：第 ${snapshot.currentVolume} 卷 / 幕 ${snapshot.currentArcId} / 已完成至第 ${snapshot.asOfChapter} 章${snapshot.storyTime ? ` | 故事时间：第 ${snapshot.storyTime.day} 天·${snapshot.storyTime.period ?? snapshot.storyTime.label}${snapshot.storyTime.calendarHint ? `（${snapshot.storyTime.calendarHint}）` : ""}` : ""}`,
+      ...(snapshot.timeBudgetText ? [`时间跨度预算：${snapshot.timeBudgetText}`] : []),
       ...(snapshot.volumeProgressText ? [`卷级进度：${snapshot.volumeProgressText}`] : []),
       ...(snapshot.arcProgressText ? [`幕级进度：${snapshot.arcProgressText}`] : []),
       `当前幕核心目标：${snapshot.currentArcGoal}`,
@@ -235,12 +236,29 @@ export class ContextCompiler {
     const { text: activeIndexSection, snapshot } =
       this.renderActiveIndexSection(prevChNum);
 
+    const volumePlan = this.memory
+      .getVolumePlans()
+      .find((v) => v.volumeNumber === snapshot.currentVolume);
+    const arcPlan = this.memory
+      .getArcPlans(snapshot.currentVolume)
+      .find((a) => a.arcId === snapshot.currentArcId);
+
     const prevChapter =
       prevChNum > 0 ? this.memory.getChapter(prevChNum) : undefined;
     const recentDigests = this.memory.listChapterDigests([
       Math.max(1, targetChapterNumber - 8),
       prevChNum,
     ]);
+    const volumeDigests =
+      prevChNum > 0
+        ? this.memory.listChapterDigests([
+            volumePlan?.chapterRange[0] ?? 1,
+            prevChNum,
+          ])
+        : [];
+    const knownEntityNames = this.memory.store
+      .listEntities()
+      .flatMap((e) => [e.canonicalName, ...(e.aliases ?? [])]);
     const recentChapters = this.memory.store.getRecentChapters(
       6,
       prevChNum,
@@ -249,6 +267,8 @@ export class ContextCompiler {
     const repetitionGuard = this.repetitionAnalyzer.computeRepetitionGuard({
       targetChapterNumber,
       recentDigests,
+      volumeDigests,
+      knownEntityNames,
       recentChapters,
       constitution: this.memory.getConstitution(),
       stageCatalog: authorProfile?.stageCatalog,
@@ -256,13 +276,6 @@ export class ContextCompiler {
     });
     const dormantAlerts = this.memory.detectDormantForeshadowing(prevChNum);
     const pendingBridges = this.memory.store.getPendingDiegeticBridges();
-
-    const volumePlan = this.memory
-      .getVolumePlans()
-      .find((v) => v.volumeNumber === snapshot.currentVolume);
-    const arcPlan = this.memory
-      .getArcPlans(snapshot.currentVolume)
-      .find((a) => a.arcId === snapshot.currentArcId);
 
     const arcEmotionTarget = arcPlan?.emotionCurve?.find(
       (e) => e.chapterNumber === targetChapterNumber,
@@ -276,22 +289,50 @@ export class ContextCompiler {
       targetChapterNumber,
       recentChapters,
       recentDigests,
+      volumeDigests,
+      knownEntityNames,
       stageCatalog: authorProfile?.stageCatalog,
       motifBudget: authorProfile?.motifBudget,
     });
-    const remainingDeltas =
-      snapshot.remainingDeltas && snapshot.remainingDeltas.length > 0
-        ? snapshot.remainingDeltas
-        : arcPlan?.requiredDeltas ?? [];
+    const remainingDeltas = snapshot.remainingDeltas ?? [];
+    const timeHorizon =
+      authorProfile?.timeHorizon ?? this.memory.getBookRoadmap()?.timeHorizon;
+    const truthBible = this.memory.getBookRoadmap()?.truthBible;
 
     const promptLines: string[] = [
-      `请为第 ${targetChapterNumber} 章规划结构化 ChapterBrief JSON（必须包含 plannedDeltas、emotionTarget、stageId、signatureActions）。`,
+      `请为第 ${targetChapterNumber} 章拆分镜，输出结构化 ChapterBrief JSON（你现在是“分镜导演”，严格落实大纲章卡定下的时间坐标、视角、开合形态与节奏角色，将戏拆成 2~4 个具体分镜）。`,
       `当前所属卷：${snapshot.volumeProgressText ?? `第 ${snapshot.currentVolume} 卷`} ${volumePlan ? `（核心冲突：${volumePlan.coreConflict}，关系目标：${volumePlan.relationshipExitGoal ?? "推进感情主轴"}，卷级属性锁：${JSON.stringify(volumePlan.facetCaps)}）` : ""}`,
       `当前所属幕：${snapshot.arcProgressText ?? snapshot.currentArcId} ${arcPlan ? `（核心问题：${arcPlan.coreProblem}，出幕目标：${arcPlan.exitGoal}）` : ""}`,
+      ...(timeHorizon || volumePlan?.timeSpanBudget || arcPlan?.timeSpanBudget
+        ? [
+            `时间跨度盘子：${timeHorizon ? `全书=${timeHorizon.totalValue}${timeHorizon.unit}(起点:${timeHorizon.startCalendarLabel})` : ""} ${volumePlan?.timeSpanBudget ? `| 本卷=[Day ${volumePlan.timeSpanBudget.expectedStartDay}..${volumePlan.timeSpanBudget.expectedEndDay}, ${volumePlan.timeSpanBudget.startCalendarLabel}->${volumePlan.timeSpanBudget.endCalendarLabel}]` : ""} ${arcPlan?.timeSpanBudget ? `| 本幕=[Day ${arcPlan.timeSpanBudget.expectedStartDay}..${arcPlan.timeSpanBudget.expectedEndDay}, ${arcPlan.timeSpanBudget.startCalendarLabel}->${arcPlan.timeSpanBudget.endCalendarLabel}]` : ""}`,
+          ]
+        : []),
+      ...(truthBible
+        ? [
+            "",
+            "【编剧室真相圣经与公平线索投放台账（仅供分镜导演统筹排戏，严禁整份透传给写手！）】",
+            JSON.stringify(
+              {
+                coreRuleExploits: truthBible.coreRuleExploits,
+                sides: truthBible.sides.map((s) => ({
+                  name: s.name,
+                  surfaceGoal: s.surfaceGoal,
+                  hiddenConspiracy: s.hiddenConspiracy,
+                  fatalFlaw: s.fatalFlaw,
+                })),
+                misdirectionPlan: truthBible.misdirectionPlan,
+                fairClueLedger: truthBible.fairClueLedger,
+              },
+              null,
+              2,
+            ),
+          ]
+        : []),
       ...(prePlannedCard
         ? [
             "",
-            "【本章大纲预演基准卡 (Pre-Planned ChapterOutlineCard —— 请优先遵循该章预排的变化量、舞台与情绪强度)】",
+            "【本章大纲俯瞰排片基准卡 (Pre-Planned ChapterOutlineCard —— 必须严格遵循其 targetStoryTime、timeFlowMode、openingMode、endingMode、povConfig 与 plannedDeltas！)】",
             JSON.stringify(prePlannedCard, null, 2),
           ]
         : []),
@@ -301,7 +342,11 @@ export class ContextCompiler {
             "【当前幕剩余待完成的状态变化池 (Remaining Arc StateDeltas —— 本章必须从中认领并完成至少 1 条非 elastic 不可逆变化)】",
             JSON.stringify(remainingDeltas, null, 2),
           ]
-        : []),
+        : [
+            "",
+            "【本幕核心 StateDelta 已全部推进完成】",
+            "- 本幕既定 `requiredDeltas` 已在先前章节消耗完毕！严禁把已求婚/已告白/已解决的旧里程碑翻出来再演一遍；本章请围绕未决情感余温、伏笔暗示或出幕收束拆解分镜（仅补充本章真实发生的小步推进或信息差 Delta）。",
+          ]),
       ...(snapshot.recentResolvedProblems && snapshot.recentResolvedProblems.length > 0
         ? [
             "",
@@ -410,6 +455,9 @@ export class ContextCompiler {
     if (brief.stageId) {
       neededEntityIds.add(brief.stageId);
     }
+    if (brief.povConfig?.povEntityId) {
+      neededEntityIds.add(brief.povConfig.povEntityId);
+    }
     if (brief.activeStageMap.currentLocationId) {
       neededEntityIds.add(brief.activeStageMap.currentLocationId);
     }
@@ -420,6 +468,9 @@ export class ContextCompiler {
       if (scene.locationId) neededEntityIds.add(scene.locationId);
       for (const pid of scene.participantIds) {
         neededEntityIds.add(pid);
+      }
+      for (const fid of scene.focusCastIds ?? []) {
+        neededEntityIds.add(fid);
       }
     }
 
@@ -467,17 +518,56 @@ export class ContextCompiler {
     const stageInfo = stageCatalogById.get(
       brief.stageId ?? brief.activeStageMap.currentLocationId,
     );
+    const openingMode = brief.continuityAnchor.openingMode ?? "mid_action";
+    const endingMode = brief.continuityAnchor.endingMode ?? "quiet_cut";
+    const targetTime = brief.continuityAnchor.targetStoryTime;
+    const pov = brief.povConfig;
+    const recentChapters = this.memory.store.getRecentChapters(1, prevChNum);
+    const lastChapter = recentChapters[recentChapters.length - 1];
+    const isParallelCutaway = pov?.povMode === "parallel_cutaway";
+    const dayGap =
+      !isParallelCutaway &&
+      targetTime?.day !== undefined &&
+      lastChapter?.storyTime?.day !== undefined
+        ? targetTime.day - lastChapter.storyTime.day
+        : 0;
+    const isBigTimeJump =
+      !isParallelCutaway &&
+      (dayGap >= 7 || brief.continuityAnchor.timeFlowMode === "time_jump_montage");
+
+    const openingDirectiveMap: Record<string, string> = {
+      mid_action: "【动作进行中直接切入】开篇第一句直接落在正在进行的动作、身体移动或突发状况中，严禁先写两段天气/光影/建筑环境描写！",
+      dialogue_cut_in: "【对话直接切入】开篇第一段必须直接由人物开口说台词引出冲突或互动，严禁在第一句说话前铺垫大段风景或背景介绍！",
+      aftermath_cut: "【结果/余波切入】跳过过程直接切入事情发生后的现场或反应，用只言片语交代时间跨度。",
+      slice_of_life_detail: "【生活细部切入】用一个具体物件、动作或生活小麻烦引出场景（环境描写限 2 句以内，禁止抒情空镜头）。",
+    };
+    const endingDirectiveMap: Record<string, string> = {
+      quiet_cut: "【平静自然收束】写完本场最后一个真实动作或念头即可收笔，禁止强行拔高主题、禁止用‘在这一刻/拉开了序幕/命运’收尾。",
+      dialogue_cutoff: "【对白截断收尾】停在某句带潜台词或轻巧斗嘴的对白上，不要再补两段心理独白解释。",
+      unresolved_action: "【未决动作/信息差收尾】停在一个刚露头的小动作或没说完的半句话上，留白给读者想象。",
+      dramatic_hook: "【强悬念折点钩子】本章为关键情绪峰值或折点，章末落在一个实打实的新变故/危机/揭秘上。",
+    };
 
     const memoLines: string[] = [
-      `### 1. 章节目标、全局进度与篇幅规划`,
+      `### 1. 章节目标、时间坐标与分镜总要求`,
       `- 拟定标题：《${brief.chapterTarget.workingTitle}》`,
       ...(activeIndex.volumeProgressText && activeIndex.arcProgressText
         ? [
             `- 全书进度坐标：${activeIndex.volumeProgressText} | ${activeIndex.arcProgressText}`,
           ]
         : []),
-      `- 建议正文字数：${brief.chapterTarget.targetWordRange[0]} ~ ${brief.chapterTarget.targetWordRange[1]} 字（中心目标约 ${targetMidWords} 字，充分展开细节、动作与对白）`,
-      `- 节奏基调：${brief.chapterTarget.pacingGoal}`,
+      `- 本章时间坐标：${
+        targetTime
+          ? `第 ${targetTime.day} 天 · ${targetTime.period ?? targetTime.label}${targetTime.calendarHint ? `（${targetTime.calendarHint}）` : ""}`
+          : brief.continuityAnchor.timeGap
+      }（时间过渡：${brief.continuityAnchor.timeGap}）`,
+      ...(pov
+        ? [
+            `- 本章叙事视角 (POV)：由【${resolveName(pov.povEntityId)}】主视角推进（模式：${pov.povMode}${pov.reason ? `，用途：${pov.reason}` : ""}）`,
+          ]
+        : []),
+      `- 建议正文字数：${brief.chapterTarget.targetWordRange[0]} ~ ${brief.chapterTarget.targetWordRange[1]} 字（中心目标约 ${targetMidWords} 字；靠对话交锋与具体动作撑足戏份，严禁靠心理独白和景物凑字数）`,
+      `- 节奏基调：${brief.chapterTarget.pacingGoal}${brief.chapterTarget.pacingRole ? `（节拍角色：${brief.chapterTarget.pacingRole}）` : ""}`,
       `- 本章核心戏剧矛盾：${brief.beats.coreProblemToSolve}`,
       ...(brief.emotionTarget
         ? [
@@ -493,51 +583,82 @@ export class ContextCompiler {
             ),
           ]
         : []),
-      ...(stageInfo
+      ...(stageInfo && openingMode === "slice_of_life_detail"
         ? [
-            `- 本章主舞台质感提示（${stageInfo.name}）：可调动感官细节 [${stageInfo.sensoryDetails.join("、")}]，利用空间特征制造互动：${stageInfo.dramaticAffordance}`,
+            `- 本章主舞台空间参照（${stageInfo.name}，仅作背景用，禁止大段写景）：${stageInfo.dramaticAffordance}`,
           ]
         : []),
       "",
-      `### 2. 前后镜头衔接切入点`,
-      `- 时间跨度：${brief.continuityAnchor.timeGap}`,
-      `- 开头接点：必须承接上一章最后的现场（${
-        brief.continuityAnchor.prevExitState
-          ? `地点：${resolveName(brief.continuityAnchor.prevExitState.locationId)}，在场：${brief.continuityAnchor.prevExitState.presentEntityIds.map(resolveName).join("、")}，状态：${brief.continuityAnchor.prevExitState.ongoingAction}，情绪温度：${brief.continuityAnchor.prevExitState.emotionalTone}`
-          : "卷首开篇切入"
-      }）`,
-      `- 本章收尾钩子：${brief.continuityAnchor.targetExitHook}`,
+      `### 2. 开篇切入与收尾落点硬指令`,
+      `- 开篇切入（${openingMode}）：${openingDirectiveMap[openingMode] ?? openingDirectiveMap.mid_action}`,
+      `- 开头接点：${
+        isBigTimeJump
+          ? `【大时间跨越切入 · 严禁原地续写】距第 ${lastChapter?.chapterNumber ?? prevChNum} 章已过去 ${dayGap >= 7 ? `${dayGap} 天` : "数周/数月"}（新时间坐标：第 ${targetTime?.day ?? "?"} 天${targetTime?.calendarHint ? ` · ${targetTime.calendarHint}` : ""}）。上一章的场景与即时动作早已结束，请直接在新时间点与新舞台起戏，严禁把上一章最后一秒的动作或倒计时硬接到本章开头！`
+          : brief.continuityAnchor.prevExitState
+            ? `承接上一章定格（地点：${resolveName(brief.continuityAnchor.prevExitState.locationId)}，在场：${brief.continuityAnchor.prevExitState.presentEntityIds.map(resolveName).join("、")}，状态：${brief.continuityAnchor.prevExitState.ongoingAction}）`
+            : "卷首开篇切入"
+      }`,
+      `- 章末收尾（${endingMode}）：${endingDirectiveMap[endingMode] ?? endingDirectiveMap.quiet_cut}（落点：${brief.continuityAnchor.targetExitHook}）`,
       "",
-      `### 3. 分幕场景详略与人物动机潜台词`,
+      `### 3. 逐镜分镜脚本（对照分镜“看图拍戏”）`,
     ];
 
     brief.beats.scenes.forEach((s, idx) => {
       const sceneWords = Math.round(
         targetMidWords * ((s.weightRatio || 1) / (totalWeight || 1)),
       );
-      const charOnlyParticipants = s.participantIds.filter(isCharacterEntity);
+      const focusIds = (
+        s.focusCastIds && s.focusCastIds.length > 0
+          ? s.focusCastIds
+          : s.participantIds
+      ).filter(isCharacterEntity);
+      const supportParticipants = s.participantIds
+        .filter(isCharacterEntity)
+        .filter((id) => !focusIds.includes(id));
       const sceneStage = stageCatalogById.get(s.locationId);
       memoLines.push(
-        `#### 场景 ${idx + 1}：${resolveName(s.locationId)}（建议篇幅约 ${sceneWords} 字）`,
-        `- 在场出场人物：${(charOnlyParticipants.length > 0 ? charOnlyParticipants : s.participantIds).map(resolveName).join("、") || "主角独角戏"}`,
-        ...(sceneStage
+        `#### 分镜 ${idx + 1}：${resolveName(s.locationId)}（建议篇幅约 ${sceneWords} 字）`,
+        `- 核心焦点人物：${(focusIds.length > 0 ? focusIds : s.participantIds).map(resolveName).join("、") || "主角"}`,
+        ...(supportParticipants.length > 0
+          ? [`- 同场配角：${supportParticipants.map(resolveName).join("、")}`]
+          : []),
+        ...(s.ambientCast && s.ambientCast.length > 0
           ? [
-              `- 场景空间感官与动作支点：${sceneStage.sensoryDetails.join("、")}（互动可借力：${sceneStage.dramaticAffordance}）`,
+              `- 现场群演/氛围角色（仅营造多人烟火感与旁观反应，勿写复杂内心戏）：${s.ambientCast.join("、")}`,
             ]
           : []),
+        ...(s.shotEntryPoint ? [`- 镜头切入点：${s.shotEntryPoint}`] : []),
+        ...(sceneStage ? [`- 空间可借力支点：${sceneStage.dramaticAffordance}`] : []),
         `- 场景戏剧目标：${s.sceneGoal}`,
         `- 核心冲突与张力：${s.conflictAndTension}`,
+        ...(s.shotExitPoint ? [`- 镜头切出点：${s.shotExitPoint}`] : []),
       );
 
+      if (s.narrativeFraming && s.narrativeFraming !== "straight") {
+        memoLines.push(
+          `- 叙事留白/误导提示（${s.narrativeFraming}）：`,
+          ...(s.surfacePresentation
+            ? [`  * 镜头表象（写一半留一半/表面误导）：${s.surfacePresentation}`]
+            : []),
+          ...(s.underlyingTruth
+            ? [`  * 后台客观底牌（不可直接戳破但严禁写违背）：${s.underlyingTruth}`]
+            : []),
+        );
+      }
+
       if (s.characterMotivations && s.characterMotivations.length > 0) {
-        memoLines.push("- 人物即时动机与潜台词：");
+        memoLines.push("- 人物即时动机与潜台词（潜台词仅供理解心理底色，绝不可让角色当面背诵）：");
         for (const m of s.characterMotivations) {
           memoLines.push(
             `  * 【${m.characterName}】即时目标：${m.immediateGoal}${
               m.misunderstandingOrBlindspot
                 ? ` | 认知误区/盲区：${m.misunderstandingOrBlindspot}`
                 : ""
-            }${m.unspokenSubtext ? ` | 潜台词/未明说的企图：${m.unspokenSubtext}` : ""}`,
+            }${
+              m.unspokenSubtext
+                ? ` | 藏在心底绝不可直说的潜台词（禁止角色用排比辩论腔说出口，只能通过顾左右而言他/小动作侧面流露）：${m.unspokenSubtext}`
+                : ""
+            }`,
           );
         }
       }
@@ -589,9 +710,15 @@ export class ContextCompiler {
       (rg?.recentEndingHooksToAvoid?.length ?? 0) > 0 ||
       (rg?.recentTropeTagsToAvoid?.length ?? 0) > 0 ||
       (rg?.cooledMotifLabels?.length ?? 0) > 0 ||
+      (rg?.bannedActionTags?.length ?? 0) > 0 ||
       (activeIndex.recentResolvedProblems?.length ?? 0) > 0;
     if (hasGuardItems) {
       memoLines.push("### 6. 开篇/收尾节奏、意象新鲜度与禁重演清单");
+      if (rg?.bannedActionTags?.length) {
+        memoLines.push(
+          `- 本卷/近期禁用大场面与动作（严禁换皮重演）：${rg.bannedActionTags.join("；")}`,
+        );
+      }
       if (rg?.recentOpeningPatternsToAvoid?.length) {
         memoLines.push(
           `- 本章开篇避重（近期已用过以下开场，请换全新动作或生活切口入戏）：${rg.recentOpeningPatternsToAvoid.join("；")}`,
@@ -651,25 +778,24 @@ export class ContextCompiler {
 
     const stageRules = [
       "<writer_stage_rules>",
-      `1. 本章正文字数区间：${brief.chapterTarget.targetWordRange[0]} ~ ${brief.chapterTarget.targetWordRange[1]} 字（中心约 ${targetMidWords} 字）。请从容展开人物动作、空间温度感知与对白交锋，严禁提纲式概括剧情！`,
-      "2. 叙事质感与潜台词准则：",
-      "   - 用视觉、触觉、环境参照物传递空间与时间变化，不写尺子式的厘米/毫米测量与机械报时；",
-      "   - 角色说话必须带潜台词与性格声线，通过具体的小动作、停顿、视线错位（Show）展现内心波澜，不靠旁白直接替角色下结论（Tell）；",
-      "   - 必须真实兑现本章的『核心情绪体验』与『必须发生的关系/局势转折 (plannedDeltas)』；",
-      "3. 严格遵守信息差红线：未知秘密的角色绝不能流露全知视角；",
-      "4. 经典样本探索与工具纪律：动笔前可调用 1 次 `explore_classic_samples` 工具，按下方『经典文学样本库探索指针』中的小说路径与行号范围（也可前后滑动行号或按情感关键词检索）阅读真人名作切片体会节奏；如需核对设定最多调用 1 次 `lookup_entity` 或 `search_memory`；正文完成后调用 `submit_draft` 提交。",
+      `1. 本章正文字数严守区间：${brief.chapterTarget.targetWordRange[0]} ~ ${brief.chapterTarget.targetWordRange[1]} 字（中心约 ${targetMidWords} 字，**绝对不得超过 ${Math.round(brief.chapterTarget.targetWordRange[1] * 1.15)} 字**）。请对照分镜表“看图拍戏”，写完所有分镜后干脆收笔，严禁注水凑长！`,
+      "2. 句法克制与去用力过猛铁律：",
+      "   - **拒绝多重定语堆砌**：允许使用干净的裸名词和平实动词，一个名词前最多保留 1 个最核心的修饰特征，绝不写连串两三个“的”压弯句子；",
+      "   - **日常戏克制情绪烈度**：非生死高潮时用自然平实的动作描写，避免每个小动作都配“极为/格外/骤然/死死/重重”；",
+      "   - **潜台词绝不直说**：吵架或拉扯时，让角色通过顾左右而言他、停顿、具体小事交锋，严禁角色像辩论赛一样用排比句直接剖析彼此动机；保持充分灵动的人物对话占比（目标 >= 26%）；",
+      "   - 严格执行分镜指定的『开篇切入方式』与『章末收尾方式』：未要求风景起手时直接用动作或台词入戏；未要求强悬念时自然收笔，禁止每章结尾用“窗外暮色/夜风+感悟总结”收尾；",
+      "3. 严格遵守信息差、硬事实与误导隔离：未知秘密的角色绝不能流露全知视角；写一半留一半或误导镜头只按表象演出；回忆早期关键场景（如初见地点、信物来历、人物年级）前，须调用 1 次 `search_memory` 或 `read_chapter_excerpt` 核实，禁止凭空改写历史事实；",
+      "4. 经典样本探索与工具纪律：动笔前可调用 1 次 `explore_classic_samples` 工具，按下方『经典文学样本库探索指针』阅读真人名作切片体会白描留白与对白节奏；正文完成后调用 `submit_draft` 提交，正文内严禁出现任何“本卷终/任务完成/注：”等非小说元话术。",
       "</writer_stage_rules>",
     ].join("\n");
-
-    const recentChapters = this.memory.store.getRecentChapters(1, prevChNum);
 
     const payloadLines: string[] = [
       `# 第 ${chNum} 章创作任务包（拟题：《${brief.chapterTarget.workingTitle}》）`,
       "",
-      "## 一、本章叙事场景备忘录（作者创作任务单）",
+      "## 一、本章分镜叙事备忘录（对着分镜“看图拍戏”）",
       naturalMemo,
       "",
-      "## 二、本章出场人物与环境档案（最新生效时序状态 · 百科已定长裁剪）",
+      "## 二、本章出场人物与环境档案（三层分级披露 · 百科已定长裁剪）",
     ];
 
     for (const view of expandedViews) {
@@ -677,16 +803,51 @@ export class ContextCompiler {
         (c) => c.entityId === view.entity.id || c.name === view.entity.canonicalName,
       );
       const isLoc = view.entity.type === "location";
+      const isCoreCharacter =
+        view.entity.type === "character" &&
+        (view.entity.tier === "protagonist" || view.entity.tier === "major");
       const briefCardText = isLoc
         ? sanitizeStaticLocationCard(view.entity.briefCard)
         : view.entity.briefCard;
+
+      if (view.entity.type === "character" && !isCoreCharacter) {
+        // Lightweight supporting / minor card: preserve ALL loadout/affiliation/item/status facts so combat & intrigue never hallucinate
+        const criticalFacts = view.activeFacts.filter(
+          (f) =>
+            f.predicate.startsWith("custom_facet:") ||
+            f.predicate === "belongs_to" ||
+            f.predicate === "controls_or_holds" ||
+            f.predicate === "exists_status",
+        );
+        const factsToShow =
+          criticalFacts.length > 0 ? criticalFacts : view.activeFacts.slice(0, 4);
+        const stateSummary =
+          factsToShow.length > 0
+            ? factsToShow
+                .map((f) =>
+                  f.objectEntityId && f.objectEntityId !== view.entity.id
+                    ? `${f.predicate} -> ${resolveName(f.objectEntityId)} (${JSON.stringify(f.value)})`
+                    : `${f.predicate}=${JSON.stringify(f.value)}`,
+                )
+                .join("；")
+            : "常规日常态";
+        payloadLines.push(
+          `### 【${view.entity.canonicalName}】(配角/${view.entity.tier})`,
+          `- 定位与性格：${briefCardText}${deepCard?.voiceSample ? ` | 声线：${deepCard.voiceSample}` : ""}`,
+          `- 实时状态与完整配置（技能/物品/所属/生死）：${stateSummary}`,
+          "",
+        );
+        continue;
+      }
+
+      const includeQuirk = chNum % 3 === 1 || chNum <= 2;
       payloadLines.push(
         `### 【${view.entity.canonicalName}】(${view.entity.type} / 阶位:${view.entity.tier})`,
         `- 设定定位：${briefCardText}`,
-        ...(deepCard
+        ...(deepCard && isCoreCharacter
           ? [
               `- 欲望与弱点：渴望「${deepCard.want}」| 恐惧「${deepCard.fear}」| 内在误区「${deepCard.misbelief}」`,
-              `- 说话腔调样本：${deepCard.voiceSample}${deepCard.quirkOrSubtext ? `（潜台词习惯：${deepCard.quirkOrSubtext}）` : ""}`,
+              `- 说话腔调样本：${deepCard.voiceSample}${includeQuirk && deepCard.quirkOrSubtext ? `（偶用微习惯，切勿每章重复：${deepCard.quirkOrSubtext}）` : ""}`,
             ]
           : []),
         `- 当前生效状态：${
@@ -701,13 +862,13 @@ export class ContextCompiler {
             : "无特殊动态变化"
         }`,
       );
-      if (view.wikiPage) {
+      if (view.wikiPage && (isCoreCharacter || isLoc)) {
         const rawWiki = isLoc
           ? sanitizeStaticLocationCard(view.wikiPage.contentMarkdown)
           : view.wikiPage.contentMarkdown;
         const compactedWiki = compactWikiForWriterContext(
           rawWiki,
-          isLoc ? 140 : 320,
+          isLoc ? 120 : 280,
         );
         if (compactedWiki) {
           payloadLines.push(`- 叙事百科档案：\n${compactedWiki}`);
@@ -732,19 +893,27 @@ export class ContextCompiler {
       );
     }
 
-    if (recentChapters.length > 0) {
-      const lastChapter = recentChapters[recentChapters.length - 1]!;
-      // Truncate to last 600-800 characters to prevent AI echo-chamber self-reinforcement
-      const tailProse =
-        lastChapter.content.length > 700
-          ? "……（前文略）……\n" + lastChapter.content.slice(-700).trim()
-          : lastChapter.content.trim();
-      payloadLines.push(
-        "## 四、上一章结尾镜头定格（仅供物理位置与情绪微衔接，避免重复前文文风口癖）",
-        `第 ${lastChapter.chapterNumber} 章《${lastChapter.title}》末尾：`,
-        tailProse,
-        "",
-      );
+    if (lastChapter) {
+      if (isBigTimeJump) {
+        payloadLines.push(
+          "## 四、时间跨越过渡说明（大跳步隔离：已主动屏蔽上章末 700 字原文以防错误续写）",
+          `- 上一章（第 ${lastChapter.chapterNumber} 章《${lastChapter.title}》）停留在第 ${lastChapter.storyTime?.day ?? "?"} 天${lastChapter.storyTime?.calendarHint ? `（${lastChapter.storyTime.calendarHint}）` : ""}，情绪余温：${lastChapter.exitAnchor.emotionalTone}。`,
+          `- 本章已跃迁至第 ${targetTime?.day ?? "?"} 天${targetTime?.calendarHint ? `（${targetTime.calendarHint}）` : ""}（跨越约 ${dayGap >= 7 ? `${dayGap} 天` : "数周"}）。请直接在新时间与新场景开镜，用一两句日常动作或对话自然带过已过去的时间，严禁接续上一章当晚的未完动作！`,
+          "",
+        );
+      } else {
+        // Truncate to last 600-800 characters to prevent AI echo-chamber self-reinforcement
+        const tailProse =
+          lastChapter.content.length > 700
+            ? "……（前文略）……\n" + lastChapter.content.slice(-700).trim()
+            : lastChapter.content.trim();
+        payloadLines.push(
+          "## 四、上一章结尾镜头定格（仅供物理位置与情绪微衔接，避免重复前文文风口癖）",
+          `第 ${lastChapter.chapterNumber} 章《${lastChapter.title}》末尾：`,
+          tailProse,
+          "",
+        );
+      }
     }
 
     const userPromptPayload = payloadLines.join("\n");

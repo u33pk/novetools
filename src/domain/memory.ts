@@ -16,6 +16,32 @@ export interface StoryTimeCoordinate {
   /** Monotonic intra-day ordinal: 0=清晨/早, 1=上午, 2=中午, 3=下午, 4=傍晚, 5=夜晚/深夜 */
   periodOrder?: number;
   label: string;
+  /** Optional genre-agnostic calendar/season/era anchor, e.g. "九月下旬·初秋" or "太初历三千二百年" */
+  calendarHint?: string;
+}
+
+export type TimeHorizonUnit =
+  | "days"
+  | "months"
+  | "years"
+  | "centuries"
+  | "millennia";
+
+export interface TimeHorizonSpec {
+  totalValue: number;
+  unit: TimeHorizonUnit;
+  estimatedTotalDays: number;
+  startCalendarLabel: string;
+  rationale: string;
+  source?: ProvenanceTag;
+}
+
+export interface TimeSpanBudget {
+  expectedStartDay: number;
+  expectedEndDay: number;
+  startCalendarLabel: string;
+  endCalendarLabel: string;
+  rationale?: string;
 }
 
 export interface ContinuityExitState {
@@ -272,12 +298,55 @@ export interface NarrativeSpine {
   mysteryThreadSummary: string;
 }
 
+export type TimeFlowMode =
+  | "continuous_cluster"
+  | "routine_skip"
+  | "time_jump_montage";
+
+export type ChapterPacingRole =
+  | "daily_breather"
+  | "buildup"
+  | "climax_cluster"
+  | "aftermath";
+
+export type ChapterOpeningMode =
+  | "mid_action"
+  | "dialogue_cut_in"
+  | "aftermath_cut"
+  | "slice_of_life_detail";
+
+export type ChapterEndingMode =
+  | "quiet_cut"
+  | "dialogue_cutoff"
+  | "unresolved_action"
+  | "dramatic_hook";
+
+export type ChapterPovMode =
+  | "main_lead"
+  | "co_lead"
+  | "parallel_cutaway";
+
+export interface ChapterPovConfig {
+  povEntityId: string;
+  povMode: ChapterPovMode;
+  reason?: string;
+}
+
+export type NarrativeFramingMode =
+  | "straight"
+  | "half_revealed_clue"
+  | "misdirection_framing";
+
 export interface ChapterOutlineCard {
   chapterNumber: number;
   arcId: string;
   workingTitle: string;
   stageId: string;
   participantIds: string[];
+  /** Core characters driving plot/relationship changes in this chapter */
+  focusCastIds?: string[];
+  /** Non-persisted background/crowd roles providing ensemble atmosphere */
+  ambientCast?: string[];
   conflictType: string;
   plannedDeltas: StateDeltaSpec[];
   emotionTarget: ChapterEmotionTarget;
@@ -285,6 +354,15 @@ export interface ChapterOutlineCard {
   motifLabelsUsed: string[];
   hookType: string;
   summary: string;
+  timeFlowMode?: TimeFlowMode;
+  targetStoryTime?: StoryTimeCoordinate;
+  pacingRole?: ChapterPacingRole;
+  openingMode?: ChapterOpeningMode;
+  endingMode?: ChapterEndingMode;
+  povConfig?: ChapterPovConfig;
+  narrativeFraming?: NarrativeFramingMode;
+  surfacePresentation?: string;
+  underlyingTruth?: string;
 }
 
 export interface AuthorProfile {
@@ -301,6 +379,7 @@ export interface AuthorProfile {
   };
   updatedAtChapter: number;
   templateId?: string;
+  timeHorizon?: TimeHorizonSpec;
   readerContract?: ReaderContract;
   styleDna?: StyleDnaSpec;
   characterCards?: CharacterDeepCard[];
@@ -315,8 +394,66 @@ export interface RoadmapPhase {
   phaseIndex: number;
   title: string;
   estimatedChapterSpan: [number, number];
+  estimatedTimeSpanDays?: number;
   thematicGoal: string;
   scaleLimitNote: string;
+}
+
+export interface TruthBibleRuleExploit {
+  ruleName: string;
+  tacticalUse: string;
+  targetChaptersHint: string;
+}
+
+export interface TruthBibleSidePlan {
+  sideId: string;
+  name: string;
+  surfaceGoal: string;
+  hiddenConspiracy: string;
+  executionChain: string[];
+  keySkillsOrItemsUsed: string[];
+  fatalFlaw: string;
+}
+
+export interface TruthBibleMisdirectionItem {
+  id: string;
+  surfacePresentation: string;
+  intendedReaderMisbelief: string;
+  underlyingTruth: string;
+  objectiveCounterClues: string[];
+  revealWindowHint: string;
+}
+
+export interface TruthBibleFairClue {
+  clueId: string;
+  title: string;
+  chapterWindowHint: string;
+  visibleDetailInProse: string;
+  pointsToTruth: string;
+  isMisdirection: boolean;
+}
+
+export interface TruthBibleCastSlot {
+  slotId: string;
+  suggestedName?: string;
+  factionName: string;
+  narrativeFunction: string;
+  personalityAnchor: string;
+  keySkillOrItemHook: string;
+}
+
+/**
+ * Read-only blueprint-level master conspiracy, rule-exploit & fair-play clue bible.
+ * Produced by the Adversarial Writers' Room during complex genesis.
+ * STRICT ISOLATION: fed ONLY to OutlineDryRun and Director — NEVER dumped into Writer context!
+ */
+export interface TruthBibleRecord {
+  version: number;
+  coreRuleExploits: TruthBibleRuleExploit[];
+  sides: TruthBibleSidePlan[];
+  misdirectionPlan: TruthBibleMisdirectionItem[];
+  fairClueLedger: TruthBibleFairClue[];
+  castRoleSlots: TruthBibleCastSlot[];
 }
 
 export interface BookRoadmap {
@@ -326,7 +463,9 @@ export interface BookRoadmap {
   phases: RoadmapPhase[];
   updatedAtChapter: number;
   templateId?: string;
+  timeHorizon?: TimeHorizonSpec;
   narrativeSpine?: NarrativeSpine;
+  truthBible?: TruthBibleRecord;
 }
 
 export interface VolumePlan {
@@ -340,6 +479,7 @@ export interface VolumePlan {
   revisionVersion: number;
   relationshipExitGoal?: string;
   assignedBeatIds?: string[];
+  timeSpanBudget?: TimeSpanBudget;
 }
 
 export interface ArcPlan {
@@ -363,6 +503,7 @@ export interface ArcPlan {
     maxConsecutiveSameStage: number;
   };
   maxChaptersLimit?: number;
+  timeSpanBudget?: TimeSpanBudget;
 }
 
 // ============================================================================
@@ -389,6 +530,7 @@ export type UniversalPredicate =
   | "controls_or_holds"
   | "relation"
   | "knows"
+  | "belief"
   | "personality_phase";
 
 export type FactPredicate = UniversalPredicate | `custom_facet:${string}`;
@@ -441,6 +583,8 @@ export interface ForeshadowingRecord {
   expectedPayoffMinChapter?: number;
   expectedPayoffMaxChapter?: number;
   expectedArcHint?: string;
+  isMisdirection?: boolean;
+  underlyingTruth?: string;
   status: ForeshadowingStatus;
   priority: ForeshadowingPriority;
   updates: ForeshadowingUpdateItem[];
@@ -530,6 +674,7 @@ export interface ActiveIndexSnapshot {
   currentArcGoal: string;
   volumeProgressText?: string;
   arcProgressText?: string;
+  timeBudgetText?: string;
   completedDeltaIds?: string[];
   remainingDeltas?: StateDeltaSpec[];
   recentResolvedProblems?: string[];

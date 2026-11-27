@@ -189,6 +189,9 @@ export function normalizeCanonicalPredicate(
   if (lower === "knows" || lower === "secret_known") {
     return "knows";
   }
+  if (lower === "belief" || lower === "believes" || lower === "misconception" || lower === "suspected") {
+    return "belief";
+  }
   if (lower === "personality_phase" || lower === "personality") {
     return "personality_phase";
   }
@@ -245,8 +248,30 @@ export class NovelSqliteStore {
     }
     this.db = new DatabaseSync(sqlitePath);
     initializeSqliteSchema(this.db);
+    this.ensureSchemaColumnMigrations();
     this.reconcileLegacyFacetPredicates();
     this.reconcileInterruptedRunsOnBoot();
+  }
+
+  private ensureSchemaColumnMigrations(): void {
+    try {
+      const cols = this.db
+        .prepare("PRAGMA table_info(foreshadowing_ledger)")
+        .all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      if (!colNames.has("is_misdirection")) {
+        this.db.exec(
+          "ALTER TABLE foreshadowing_ledger ADD COLUMN is_misdirection INTEGER NOT NULL DEFAULT 0",
+        );
+      }
+      if (!colNames.has("underlying_truth")) {
+        this.db.exec(
+          "ALTER TABLE foreshadowing_ledger ADD COLUMN underlying_truth TEXT",
+        );
+      }
+    } catch {
+      // Safe no-op
+    }
   }
 
   /**
@@ -478,6 +503,47 @@ export class NovelSqliteStore {
     return this.getOutlineChapterCards().find(
       (c) => c.chapterNumber === chapterNumber,
     );
+  }
+
+  upsertOutlineChapterCards(
+    cards: ChapterOutlineCard[],
+    asOfChapter: number,
+  ): void {
+    const map = new Map<number, ChapterOutlineCard>();
+    for (const c of this.getOutlineChapterCards()) {
+      map.set(c.chapterNumber, c);
+    }
+    for (const c of cards) {
+      map.set(c.chapterNumber, c);
+    }
+    const merged = Array.from(map.values()).sort(
+      (a, b) => a.chapterNumber - b.chapterNumber,
+    );
+    this.setSingleton("outline_chapter_cards", merged, asOfChapter);
+  }
+
+  saveArcPlans(arcs: ArcPlan[]): void {
+    this.withTransaction(() => {
+      for (const ap of arcs) {
+        this.db
+          .prepare(
+            `INSERT INTO arc_plans (arc_id, volume_number, plan_json, effective_from_chapter, revision_version)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(arc_id) DO UPDATE SET
+               volume_number = excluded.volume_number,
+               plan_json = excluded.plan_json,
+               effective_from_chapter = excluded.effective_from_chapter,
+               revision_version = excluded.revision_version`,
+          )
+          .run(
+            ap.arcId,
+            ap.volumeNumber,
+            JSON.stringify(ap),
+            ap.effectiveFromChapter,
+            ap.revisionVersion,
+          );
+      }
+    });
   }
 
   getFacetRegistry(): FacetDefinition[] {
@@ -766,6 +832,8 @@ export class NovelSqliteStore {
           ? Number(row.expected_payoff_max_chapter)
           : undefined,
       expectedArcHint: row.expected_arc_hint ? String(row.expected_arc_hint) : undefined,
+      isMisdirection: Boolean(row.is_misdirection),
+      underlyingTruth: row.underlying_truth ? String(row.underlying_truth) : undefined,
       status: row.status as ForeshadowingRecord["status"],
       priority: row.priority as ForeshadowingRecord["priority"],
       updates: JSON.parse(String(row.updates_json)),
@@ -1243,6 +1311,8 @@ export class NovelSqliteStore {
         expectedPayoffMinChapter: upd.expectedPayoffMinChapter,
         expectedPayoffMaxChapter: upd.expectedPayoffMaxChapter,
         expectedArcHint: upd.expectedArcHint,
+        isMisdirection: upd.isMisdirection,
+        underlyingTruth: upd.underlyingTruth,
         status: "open",
         priority: upd.priority ?? "arc",
         updates: [
@@ -1315,10 +1385,12 @@ export class NovelSqliteStore {
         `INSERT INTO foreshadowing_ledger
           (id, title, type, planted_chapter, planted_summary, involved_entity_ids_json,
            expected_payoff_min_chapter, expected_payoff_max_chapter, expected_arc_hint,
-           status, priority, updates_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           is_misdirection, underlying_truth, status, priority, updates_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
+           is_misdirection = excluded.is_misdirection,
+           underlying_truth = COALESCE(excluded.underlying_truth, foreshadowing_ledger.underlying_truth),
            status = excluded.status,
            priority = excluded.priority,
            updates_json = excluded.updates_json`,
@@ -1333,6 +1405,8 @@ export class NovelSqliteStore {
         record.expectedPayoffMinChapter ?? null,
         record.expectedPayoffMaxChapter ?? null,
         record.expectedArcHint ?? null,
+        record.isMisdirection ? 1 : 0,
+        record.underlyingTruth ?? null,
         status,
         priority,
         JSON.stringify(updates),

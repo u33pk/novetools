@@ -59,11 +59,20 @@ export class CanonVerifier {
       .find((v) => v.volumeNumber === volumeNumber);
 
     // 1. Story time monotonicity check (day + intra-day periodOrder) against previous chapter
+    //    Parallel cutaway POVs are allowed a bounded lookback overlap (-1 day or earlier same-day period).
+    const isParallelCutaway = brief?.povConfig?.povMode === "parallel_cutaway";
     const prevChapter = this.store.getChapter(chapterNumber - 1);
     if (prevChapter) {
       const prevDay = prevChapter.exitAnchor.storyTime.day;
       const nextDay = proposal.exitAnchor.storyTime.day;
-      if (nextDay < prevDay) {
+      if (isParallelCutaway) {
+        if (nextDay < prevDay - 1) {
+          issues.push({
+            code: "STORY_TIME_REGRESSION",
+            message: `平行视角插叙越界倒流：上一章为第 ${prevDay} 天，平行切入最多允许回溯 1 天，本章却退回第 ${nextDay} 天`,
+          });
+        }
+      } else if (nextDay < prevDay) {
         issues.push({
           code: "STORY_TIME_REGRESSION",
           message: `故事内时间倒流：上一章(第${chapterNumber - 1}章)为第 ${prevDay} 天，本章提案为第 ${nextDay} 天`,
@@ -77,6 +86,18 @@ export class CanonVerifier {
             message: `同一天内时段倒流：第 ${prevDay} 天上一章结束于 "${prevChapter.exitAnchor.storyTime.period ?? prevChapter.exitAnchor.storyTime.label}" (序数 ${prevPeriod})，本章却退回至 "${proposal.exitAnchor.storyTime.period ?? proposal.exitAnchor.storyTime.label}" (序数 ${nextPeriod})`,
           });
         }
+      }
+    }
+
+    // 1.2 Enforce targetStoryTime when explicitly planned by Outline/Director (prevents silent time swallowing)
+    const targetTime = brief?.continuityAnchor?.targetStoryTime;
+    if (targetTime && !isParallelCutaway) {
+      const nextDay = proposal.exitAnchor.storyTime.day;
+      if (nextDay < targetTime.day) {
+        issues.push({
+          code: "STORY_TIME_TARGET_MISMATCH",
+          message: `本章大纲/分镜预定故事时间为第 ${targetTime.day} 天（${targetTime.calendarHint ?? targetTime.label}），但抽取落盘停留在第 ${nextDay} 天，未兑现预定时间推进`,
+        });
       }
     }
 
@@ -111,6 +132,13 @@ export class CanonVerifier {
     // Track exclusive artifact holders within this batch
     const artifactHoldersInBatch = new Map<string, string>();
 
+    const misdirectionSurfaceSnippets = (brief?.beats.scenes ?? [])
+      .filter((s) => s.narrativeFraming === "misdirection_framing" && s.surfacePresentation)
+      .map((s) => ({
+        surface: s.surfacePresentation!.trim(),
+        truth: (s.underlyingTruth ?? "").trim(),
+      }));
+
     // 3. Fact transitions check
     for (const ft of proposal.factTransitions) {
       if (
@@ -118,6 +146,32 @@ export class CanonVerifier {
         facetsByKey.has(ft.predicate)
       ) {
         ft.predicate = `custom_facet:${ft.predicate}`;
+      }
+
+      if (
+        misdirectionSurfaceSnippets.length > 0 &&
+        ft.predicate !== "belief" &&
+        ft.predicate !== "located_at"
+      ) {
+        const valText =
+          typeof ft.value === "string" ? ft.value : JSON.stringify(ft.value);
+        const quoteText = ft.evidenceQuote ?? "";
+        for (const ms of misdirectionSurfaceSnippets) {
+          const matchedSurface =
+            ms.surface.length >= 6 &&
+            (valText.includes(ms.surface.slice(0, 10)) ||
+              quoteText.includes(ms.surface.slice(0, 10)));
+          const matchesTruth =
+            ms.truth.length >= 4 && valText.includes(ms.truth.slice(0, 8));
+          if (matchedSurface && !matchesTruth) {
+            issues.push({
+              code: "MISDIRECTION_AS_OBJECTIVE_FACT",
+              message: `严禁将误导镜头表象（"${ms.surface.slice(0, 24)}…"）作为客观事实写入 ${ft.predicate}；误导与假象只能以 predicate="belief" 或带 isMisdirection 标记的伏笔保存`,
+              subjectId: ft.subjectId,
+              predicate: ft.predicate,
+            });
+          }
+        }
       }
 
       if (!ft.evidenceQuote || ft.evidenceQuote.trim().length === 0) {
@@ -304,7 +358,8 @@ export class CanonVerifier {
         }
       }
 
-      // Max step jump check (recovering an already-achieved historical tier after a setback is permitted)
+      // Max step jump check (recovering an already-achieved historical tier after a setback is permitted;
+      // collective/epistemic facets like faction/concept conspiracy_exposure can also align to an already-established book peer tier)
       if (prevVal !== undefined && prevVal !== null) {
         const prevIdx = order.indexOf(String(prevVal));
         const maxHistoricalIdx = (historicalValues ?? []).reduce<number>(
@@ -313,6 +368,25 @@ export class CanonVerifier {
         );
         const isRecoveringPriorPeak =
           maxHistoricalIdx !== -1 && nextIdx <= maxHistoricalIdx;
+
+        const isCollectiveOrEpistemicFacet =
+          facetDef.targetEntityTypes.includes("faction") ||
+          facetDef.targetEntityTypes.includes("concept");
+        let isAligningToEstablishedPeerTier = false;
+        if (isCollectiveOrEpistemicFacet && !isRecoveringPriorPeak) {
+          const allSameFacetFacts = this.store.listTemporalFacts({
+            predicate,
+            includeHistorical: true,
+          });
+          const peerMaxIdx = allSameFacetFacts.reduce<number>(
+            (best, f) => Math.max(best, order.indexOf(String(f.value))),
+            -1,
+          );
+          if (peerMaxIdx !== -1 && nextIdx <= peerMaxIdx) {
+            isAligningToEstablishedPeerTier = true;
+          }
+        }
+
         const baseMaxJump =
           facetDef.transitionRule?.maxStepJump ?? gov?.maxDeltaPerArc;
         const isExplicitlyPlanned = Boolean(
@@ -323,14 +397,18 @@ export class CanonVerifier {
               String(d.toState) === String(nextVal),
           ),
         );
+        const isClimaxOrAftermath =
+          brief?.chapterTarget.pacingRole === "climax_cluster" ||
+          brief?.chapterTarget.pacingRole === "aftermath";
         const effectiveMaxJump =
           baseMaxJump !== undefined
-            ? isExplicitlyPlanned
-              ? baseMaxJump + 1
-              : baseMaxJump
+            ? baseMaxJump +
+              (isExplicitlyPlanned ? 1 : 0) +
+              (isCollectiveOrEpistemicFacet && isClimaxOrAftermath ? 1 : 0)
             : undefined;
         if (
           !isRecoveringPriorPeak &&
+          !isAligningToEstablishedPeerTier &&
           prevIdx !== -1 &&
           effectiveMaxJump !== undefined &&
           nextIdx - prevIdx > effectiveMaxJump
@@ -399,15 +477,32 @@ export class CanonVerifier {
 
       if (
         typeof prevVal === "number" &&
-        gov?.maxDeltaPerArc !== undefined &&
-        Math.abs(nextVal - prevVal) > gov.maxDeltaPerArc
+        gov?.maxDeltaPerArc !== undefined
       ) {
-        issues.push({
-          code: "FACET_STEP_OVERFLOW",
-          message: `属性 "${facetDef.label}" 单步数值跳变 (${prevVal} -> ${nextVal}) 超出膨胀阈值 ${gov.maxDeltaPerArc}`,
-          subjectId,
-          predicate,
-        });
+        const isExplicitlyPlanned = Boolean(
+          brief?.plannedDeltas?.some(
+            (d) =>
+              d.facetKey === facetDef.facetKey &&
+              (d.subjectId === subjectId || d.objectId === subjectId),
+          ),
+        );
+        const hasWeight2Causal = proposal.timelineEvents.some(
+          (ev) => ev.weight >= 2,
+        );
+        const effectiveMaxDelta = isExplicitlyPlanned
+          ? Math.max(gov.maxDeltaPerArc * 2, gov.maxDeltaPerArc + 1)
+          : hasWeight2Causal
+            ? Math.max(Math.ceil(gov.maxDeltaPerArc * 1.5), gov.maxDeltaPerArc + 1)
+            : gov.maxDeltaPerArc;
+
+        if (Math.abs(nextVal - prevVal) > effectiveMaxDelta) {
+          issues.push({
+            code: "FACET_STEP_OVERFLOW",
+            message: `属性 "${facetDef.label}" 单步数值跳变 (${prevVal} -> ${nextVal}) 超出膨胀阈值 ${effectiveMaxDelta}`,
+            subjectId,
+            predicate,
+          });
+        }
       }
     }
   }

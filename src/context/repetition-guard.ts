@@ -26,6 +26,8 @@ export class RepetitionGuardAnalyzer {
   computeRepetitionGuard(options: {
     targetChapterNumber?: number;
     recentDigests: ChapterDigestRecord[];
+    volumeDigests?: ChapterDigestRecord[];
+    knownEntityNames?: string[];
     recentChapters: ChapterRecord[];
     constitution?: ConstitutionRecord;
     stageCatalog?: StageLocationSpec[];
@@ -74,6 +76,8 @@ export class RepetitionGuardAnalyzer {
       targetChapterNumber,
       recentChapters: options.recentChapters,
       recentDigests: options.recentDigests,
+      volumeDigests: options.volumeDigests,
+      knownEntityNames: options.knownEntityNames,
       stageCatalog: options.stageCatalog,
       motifBudget: options.motifBudget,
       maxConsecutiveSameStage: options.maxConsecutiveSameStage,

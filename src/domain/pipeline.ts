@@ -6,7 +6,11 @@ import type {
   BookRoadmap,
   ChapterDigestRecord,
   ChapterEmotionTarget,
+  ChapterEndingMode,
+  ChapterOpeningMode,
   ChapterOutlineCard,
+  ChapterPacingRole,
+  ChapterPovConfig,
   ConstitutionRecord,
   ContinuityExitState,
   DomainJsonValue,
@@ -18,13 +22,17 @@ import type {
   ForeshadowingRecord,
   ForeshadowingStatus,
   ForeshadowingType,
+  NarrativeFramingMode,
   ObservedStateDelta,
   PersonalityPhaseNote,
   ProvenanceTag,
   StateDeltaSpec,
   StoryTimeCoordinate,
   TemporalFactRecord,
+  TimeFlowMode,
+  TimeHorizonSpec,
   TimelineEventRecord,
+  TruthBibleRecord,
   VolumePlan,
   VolumeSummaryRecord,
   WikiPageRecord,
@@ -45,16 +53,56 @@ export type BookGlobalStatus =
 
 export type BlueprintRunMode = "genesis" | "amendment";
 
-export type BlueprintTriggerSource = "author" | "editor" | "escalated_human";
+export type BlueprintTriggerSource =
+  | "author"
+  | "editor"
+  | "escalated_human"
+  | "time_budget_drift";
 
 export type GenesisInteractionMode = "proposal_first" | "autopilot_test" | "guided";
 
+export type BlueprintDepthMode = "auto" | "light" | "writers_room";
+
 export type CreativeLibertyLevel = "conservative" | "balanced" | "expansive";
+
+export interface ComplexityTriageReport {
+  recommendedDepth: "light" | "writers_room";
+  score: number;
+  hardTriggers: string[];
+  softSignals: string[];
+  requestedMinCast: number;
+  rationale: string;
+}
+
+export interface WritersRoomSideCritique {
+  sideId: string;
+  sideName: string;
+  blockerFlaws: string[];
+  counterMoves: string[];
+}
+
+export interface BlindDetectiveAuditReport {
+  firstImpressionTheory: string;
+  misdirectionWorked: boolean;
+  deducedTruthAfterHint: string;
+  deductionCoverageRatio: number;
+  missingClueGaps: string[];
+  fairPlayPassed: boolean;
+  summary: string;
+}
+
+export interface WritersRoomCritiqueReport {
+  round: number;
+  sideCritiques: WritersRoomSideCritique[];
+  blindDetective: BlindDetectiveAuditReport;
+  converged: boolean;
+}
 
 export type BlueprintRunStage =
   | "INIT"
   | "IDEATING"
   | "PROPOSING_PITCHES"
+  | "WRITERS_ROOM"
   | "EXPANDING_LAYERS"
   | "SLOT_GATING"
   | "SAMPLING_PROSE"
@@ -129,6 +177,7 @@ export interface CrystallizedBlueprintDraft {
   seedFacts: TemporalFactRecord[];
   seedForeshadowing: ForeshadowingRecord[];
   seedWikiPages: WikiPageRecord[];
+  truthBible?: TruthBibleRecord;
 }
 
 export type ConflictSeverity = "hard_conflict" | "soft_warning";
@@ -179,6 +228,7 @@ export interface GenesisPitchOption {
   coreEmotionalPayoff: string;
   leadDynamic: string;
   keyTwistOrContrast: string;
+  timeHorizon?: TimeHorizonSpec;
   recommended: boolean;
   embellishmentHighlights: string[];
   source: ProvenanceTag;
@@ -231,6 +281,11 @@ export interface BlueprintRunRecord {
   runId: string;
   mode: BlueprintRunMode;
   interactionMode?: GenesisInteractionMode;
+  blueprintDepth?: BlueprintDepthMode;
+  resolvedDepth?: "light" | "writers_room";
+  complexityTriage?: ComplexityTriageReport;
+  truthBible?: TruthBibleRecord;
+  writersRoomReports?: WritersRoomCritiqueReport[];
   creativeLiberty?: CreativeLibertyLevel;
   templateId?: string;
   baseChapter: number;
@@ -248,6 +303,7 @@ export interface BlueprintRunRecord {
   dryRunReport?: DryRunOutlineReport;
   conflictReport?: CanonConflictReport;
   resolutionChoice?: ConflictResolutionChoice;
+  simulatedAuthorNotes?: string[];
   pendingDiegeticBridge?: string;
   lastError?: string;
   createdAt: number;
@@ -270,9 +326,16 @@ export interface SceneBeat {
   sceneIndex: number;
   locationId: string;
   participantIds: string[];
+  focusCastIds?: string[];
+  ambientCast?: string[];
   sceneGoal: string;
   conflictAndTension: string;
   weightRatio: number;
+  shotEntryPoint?: string;
+  shotExitPoint?: string;
+  narrativeFraming?: NarrativeFramingMode;
+  surfacePresentation?: string;
+  underlyingTruth?: string;
   characterMotivations?: CharacterMotivation[];
   targetWordsEstimated?: number;
 }
@@ -285,6 +348,8 @@ export interface ForeshadowingDirectiveItem {
   expectedPayoffWindow?: [number, number];
   priority?: ForeshadowingPriority;
   type?: ForeshadowingType;
+  isMisdirection?: boolean;
+  underlyingTruth?: string;
 }
 
 export interface EpistemicBoundaryRule {
@@ -310,6 +375,8 @@ export interface RepetitionGuardReport {
   bannedActionTags?: string[];
   forcedStageCandidates?: string[];
   cooledMotifLabels?: string[];
+  recentOpeningModesToAvoid?: ChapterOpeningMode[];
+  recentEndingModesToAvoid?: ChapterEndingMode[];
 }
 
 export interface ChapterBrief {
@@ -320,12 +387,18 @@ export interface ChapterBrief {
     workingTitle: string;
     targetWordRange: [number, number];
     pacingGoal: string;
+    pacingRole?: ChapterPacingRole;
   };
   continuityAnchor: {
     prevExitState?: ContinuityExitState;
     timeGap: string;
+    timeFlowMode?: TimeFlowMode;
+    targetStoryTime?: StoryTimeCoordinate;
+    openingMode?: ChapterOpeningMode;
+    endingMode?: ChapterEndingMode;
     targetExitHook: string;
   };
+  povConfig?: ChapterPovConfig;
   beats: {
     coreProblemToSolve: string;
     scenes: SceneBeat[];
@@ -356,7 +429,13 @@ export interface OffendingSpan {
     | "cliche"
     | "pathological_number"
     | "preachy_narrator"
-    | "repetitive_syntax";
+    | "repetitive_syntax"
+    | "low_dialogue"
+    | "structural_pacing"
+    | "modifier_overload"
+    | "intensifier_overload"
+    | "meta_leak"
+    | "word_count_overflow";
   severity: "blocker" | "major" | "minor";
   diagnostic: string;
 }
@@ -371,6 +450,12 @@ export interface ProseQualityReport {
   sentenceLengthStdDev: number;
   singleSentenceParagraphRatio: number;
   dialogueRatio: number;
+  modifierStackCount?: number;
+  modifierStackPerThousandWords?: number;
+  intensifierPerThousandWords?: number;
+  melodramaVerbPerThousandWords?: number;
+  metaLeakHits?: number;
+  wordCountOverflowRatio?: number;
   offendingSpans: OffendingSpan[];
   summary: string;
 }
@@ -416,6 +501,10 @@ export interface AuditReport {
   verdict: AuditVerdict;
   summary: string;
   violations: AuditViolation[];
+  /** Optional 0..10 calibrated rubric score anchored at 7.0 baseline */
+  auditScore?: number;
+  /** Applied hard ceiling cap reason if any blocker/structural flaw capped the score */
+  ceilingCapApplied?: string;
 }
 
 export interface FactTransitionProposal {
@@ -437,6 +526,8 @@ export interface ForeshadowingUpdateProposal {
   expectedPayoffMinChapter?: number;
   expectedPayoffMaxChapter?: number;
   expectedArcHint?: string;
+  isMisdirection?: boolean;
+  underlyingTruth?: string;
   note: string;
   evidenceQuote: string;
 }
@@ -476,6 +567,8 @@ export interface VerificationIssue {
     | "FACET_MISSING_CAUSAL_EVENT"
     | "STORY_TIME_REGRESSION"
     | "STORY_TIME_PERIOD_REGRESSION"
+    | "STORY_TIME_TARGET_MISMATCH"
+    | "MISDIRECTION_AS_OBJECTIVE_FACT"
     | "DELTA_MISSED"
     | "MISSING_EVIDENCE_QUOTE";
   message: string;
@@ -509,6 +602,7 @@ export interface ChapterRunRecord {
   lastActiveStage?: ChapterRunStage;
   revisionCount: number;
   replanCount: number;
+  extractRepairCount?: number;
   brief?: ChapterBrief;
   compiledContext?: CompiledContextBundle;
   draft?: ChapterDraftPayload;

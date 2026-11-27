@@ -584,6 +584,30 @@ export function recommendSamplePointers(options: {
       ) {
         score += 12;
       }
+      if (
+        (emotionText.includes("武侠") ||
+          emotionText.includes("江湖") ||
+          emotionText.includes("门派") ||
+          emotionText.includes("决战") ||
+          emotionText.includes("剑") ||
+          emotionText.includes("刀") ||
+          emotionText.includes("内力") ||
+          emotionText.includes("ensemble") ||
+          emotionText.includes("网游")) &&
+        novel.category === "wuxia"
+      ) {
+        score += 18;
+      }
+      if (
+        (emotionText.includes("阴谋") ||
+          emotionText.includes("线索") ||
+          emotionText.includes("权谋") ||
+          emotionText.includes("武侠") ||
+          emotionText.includes("江湖")) &&
+        novel.category === "transmigration"
+      ) {
+        score += 10;
+      }
 
       // Emotion tag match
       for (const tag of r.emotionTags) {

@@ -9,6 +9,7 @@ import type {
   AgentRoleName,
   AuditReport,
   AuthorIntentDelta,
+  BlindDetectiveAuditReport,
   BlueprintRunMode,
   CanonConflictItem,
   CanonConflictReport,
@@ -16,27 +17,45 @@ import type {
   ChapterDigestRecord,
   ChapterDraftPayload,
   ChapterEmotionTarget,
+  ChapterEndingMode,
   ChapterMemoryProposal,
+  ChapterOpeningMode,
   ChapterOutlineCard,
+  ChapterPacingRole,
+  ChapterPovConfig,
   CompiledContextBundle,
+  ComplexityTriageReport,
+  ConflictResolutionChoice,
   ConstitutionRecord,
   CreativeLibertyLevel,
   CrystallizedBlueprintDraft,
   DormantForeshadowingAlert,
   DreamingProposal,
+  DryRunOutlineReport,
   DryRunViolation,
   EntityRecord,
   FacetDefinition,
   ForeshadowingRecord,
   GenesisPitchOption,
+  GenesisSlotGateReport,
   GenreBeatTemplate,
   IdeationTurnRecord,
+  NarrativeFramingMode,
   ObservedStateDelta,
   ProseQualityReport,
+  RepetitionGuardReport,
+  SampleProseArtifact,
+  TemporalFactRecord,
   StateDeltaSpec,
+  StoryTimeCoordinate,
   StyleEditProposal,
+  TimeFlowMode,
+  TimeHorizonSpec,
   TimelineEventRecord,
+  TruthBibleRecord,
   WikiPageRecord,
+  WritersRoomCritiqueReport,
+  WritersRoomSideCritique,
 } from "../domain/index.js";
 import { inferStoryPeriodOrder } from "../memory/index.js";
 import {
@@ -144,11 +163,11 @@ export class IsolatedRoleAgentRunner {
       if (agent.state.errorMessage) {
         const errMsg = agent.state.errorMessage;
         const isTransient =
-          /Connection error|ETIMEDOUT|ECONNRESET|EAI_AGAIN|fetch failed|502|503|504|429|rate limit/i.test(
+          /Connection error|ETIMEDOUT|ECONNRESET|EAI_AGAIN|fetch failed|502|503|504|429|rate limit|Response incomplete|interrupted|socket hang up|Premature close|other side closed|terminated/i.test(
             errMsg,
           );
         if (isTransient && attempt < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 1500 * attempt));
+          await new Promise((r) => setTimeout(r, 2000 * attempt));
           continue;
         }
         throw new Error(
@@ -206,7 +225,7 @@ export class IsolatedRoleAgentRunner {
           throw err;
         }
         const msg = err instanceof Error ? err.message : String(err);
-        currentPrompt = `${options.userPrompt}\n\n[系统格式纠正] 上一次输出的 JSON 解析失败（${msg}）。请确保输出严格合法的单段 JSON：不要省略逗号、不要留尾随逗号、字符串值内部引用请使用中文弯引号“”或转义 \\" ，不要截断。`;
+        currentPrompt = `${options.userPrompt}\n\n[系统格式纠正] 上一次输出的 JSON 解析失败（${msg}）。请务必输出**单行紧凑无缩进**（minified，不要换行缩进空格）的严格合法 JSON，精简冗长说明以免触发长度截断：不要省略逗号、不要留尾随逗号、字符串值内部引用请使用中文弯引号“”或转义 \\" 。`;
       }
     }
 
@@ -296,6 +315,614 @@ export class IsolatedRoleAgentRunner {
   }
 
   // ==========================================================================
+  // 1.5 SimulatedAuthorAgent (无人值守模式下的模拟人类作者协商与裁决代理)
+  // ==========================================================================
+
+  async runSimulatedAuthorPitchReview(input: {
+    seedInput: string;
+    pitches: GenesisPitchOption[];
+    template: GenreBeatTemplate;
+    triage?: ComplexityTriageReport;
+    round: number;
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<{
+    selectedPitchId: string;
+    adjustmentFeedback: string;
+    dialogueSummary: string;
+    depthOverride?: "light" | "writers_room";
+  }> {
+    const parsed = await this.runIsolatedStructuredJson<{
+      selectedPitchId?: string;
+      adjustmentFeedback?: string;
+      dialogueSummary?: string;
+      depthOverride?: "light" | "writers_room";
+    }>({
+      role: "simulatedAuthor",
+      baseSystemPrompt: [
+        "你是无人值守模式下的『模拟人类小说作者』，负责审查主编给出的 3 组立项提案并提出真实改进意见，同时复核系统给出的立项深度档位（light 轻立项 vs writers_room 多Agent对抗编剧室）。",
+        "【审查清单】",
+        "1. 时间跨度（timeHorizon）是否符合题材常理？若不合理，必须在 adjustmentFeedback 中强硬指正。",
+        "2. 人物圈是否单薄？是否要求补充生活圈配角或完整群像阵容？",
+        "3. 节奏基调是否落入苦情/工业糖精/降智套路？",
+        "4. 立项深度复核（depthOverride）：参考 triage 建议。如果存在多方势力阴谋、公平误导推理、硬核世界规则博弈或 >=12 人群像，必须确认 'writers_room'；如果是简单日常单线甜宠，可选 'light'。",
+        "只输出合法 JSON：",
+        JSON.stringify(
+          {
+            selectedPitchId: input.pitches[0]?.pitchId ?? "pitch_a",
+            depthOverride: input.triage?.recommendedDepth ?? "light",
+            adjustmentFeedback: "针对所选提案在时间跨度、配角生态、机制与节奏上的具体调整指令",
+            dialogueSummary: "模拟作者在本轮讨论中的核心态度与决策理由",
+          },
+          null,
+          2,
+        ),
+      ].join("\n"),
+      userPrompt: JSON.stringify(
+        {
+          seedInput: input.seedInput,
+          template: {
+            templateId: input.template.templateId,
+            genreLabel: input.template.genreLabel,
+          },
+          complexityTriage: input.triage,
+          round: input.round,
+          pitches: input.pitches,
+        },
+        null,
+        2,
+      ),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    const chosen =
+      input.pitches.find((p) => p.pitchId === parsed.selectedPitchId) ??
+      input.pitches.find((p) => p.recommended) ??
+      input.pitches[0]!;
+    const depthOverride =
+      parsed.depthOverride === "writers_room" || parsed.depthOverride === "light"
+        ? parsed.depthOverride
+        : undefined;
+    return {
+      selectedPitchId: chosen.pitchId,
+      depthOverride,
+      adjustmentFeedback:
+        parsed.adjustmentFeedback?.trim() ||
+        "确保时间跨度贴合题材现实、补充足够立体配角，避免风景起手与心理说教。",
+      dialogueSummary:
+        parsed.dialogueSummary?.trim() || `选定提案《${chosen.title}》并明确时间与配角补充要求`,
+    };
+  }
+
+  // ==========================================================================
+  // 2.5 Adversarial Writers' Room (4 isolated roles, max 2 rounds, single-writer)
+  // ==========================================================================
+
+  async runShowrunnerTruthBible(input: {
+    seedInput: string;
+    selectedPitch: GenesisPitchOption;
+    template: GenreBeatTemplate;
+    requestedMinCast: number;
+    authorFeedback?: string;
+    previousTruthBible?: TruthBibleRecord;
+    critiqueReport?: WritersRoomCritiqueReport;
+    version: number;
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<TruthBibleRecord> {
+    const parsed = await this.runIsolatedStructuredJson<Partial<TruthBibleRecord>>({
+      role: "crystallizer",
+      baseSystemPrompt: [
+        "你是复杂长篇对抗编剧室的总架构师（Showrunner，唯一写者）。在展开章节细纲前，先锻造一份高密度、零降智、可经得起红蓝对抗与盲测推理检验的《机制与真相圣经（TruthBibleRecord）》。",
+        "【硬性设计要求】",
+        "1. **规则玩法化（coreRuleExploits）**：把作者指定的核心世界规则（如 1 小时尸体保护期、技能冷却、道具约束等）拆解成 2~4 个真正推动阴谋、信息差或凶杀案的战术利用方式，绝不当背景板。",
+        "2. **多方真实阴谋（sides，至少 2 方）**：每方必须有清晰的 surfaceGoal（明面目的）、hiddenConspiracy（隐藏阴谋）、executionChain（3~5步可执行操作链）、keySkillsOrItemsUsed（依赖的具体技能或物品）以及 fatalFlaw（客观破绽，让真相可以被聪明读者识破）。",
+        "3. **表面误导与公平线索隔离（misdirectionPlan >= 2 条，fairClueLedger >= 6 条）**：",
+        "   - 每一条 misdirectionPlan 必须给出 surfacePresentation（正文中故意展示给读者的误导画面/半句对话）、intendedReaderMisbelief（想先骗读者误信的结论）、underlyingTruth（真实底牌）以及 objectiveCounterClues（至少 2 条客观可见、能让细心读者推翻第一印象的反证细节）。",
+        "   - fairClueLedger 列出准备分布在各章节窗口里的具体可见细节（visibleDetailInProse 必须纯客观可观察，不剧透底牌），并标明 pointsToTruth 与 isMisdirection。",
+        `4. **按剧情槽位反推人物网（castRoleSlots，数量必须 >= ${Math.max(8, input.requestedMinCast)} 个）**：先规划每个角色在阴谋、凶案、目击、小冲突或决战中的具体叙事功能（narrativeFunction）、鲜明性格锚点（personalityAnchor）与核心技能/物品钩子（keySkillOrItemHook），绝不凑无用工具人！`,
+        input.critiqueReport
+          ? "5. **本轮为修订回合**：你必须逐条彻底修复红蓝军师指出的 blockerFlaws，并根据盲测侦探的报告调整误导伪装（若误导太浅）或补齐缺失的可见物证（若侦探推不出真实阴谋）！"
+          : "",
+        "6. **必须输出单行紧凑无缩进 JSON**，严格符合以下字段结构：",
+        JSON.stringify({
+          version: input.version,
+          coreRuleExploits: [
+            {
+              ruleName: "核心世界规则名",
+              tacticalUse: "如何被用来制造信息差、卡时间差或推进阴谋/凶案",
+              targetChaptersHint: "Ch.4~8 / Ch.12~16",
+            },
+          ],
+          sides: [
+            {
+              sideId: "side_a",
+              name: "势力甲方名",
+              surfaceGoal: "明面诉求",
+              hiddenConspiracy: "真实阴谋",
+              executionChain: ["步骤1", "步骤2", "步骤3"],
+              keySkillsOrItemsUsed: ["技能/物品1", "技能/物品2"],
+              fatalFlaw: "可供反推的客观破绽",
+            },
+          ],
+          misdirectionPlan: [
+            {
+              id: "misdir_1",
+              surfacePresentation: "读者先看到的误导画面或半句对话",
+              intendedReaderMisbelief: "引导读者先产生的错误推断",
+              underlyingTruth: "背后的真实真相",
+              objectiveCounterClues: ["客观反证细节1", "客观反证细节2"],
+              revealWindowHint: "Ch.18~24",
+            },
+          ],
+          fairClueLedger: [
+            {
+              clueId: "clue_1",
+              title: "线索标题",
+              chapterWindowHint: "Ch.2~4",
+              visibleDetailInProse: "正文中不加解释直接呈现的客观物理/外观/技能细节",
+              pointsToTruth: "指向的真实阴谋环节",
+              isMisdirection: false,
+            },
+          ],
+          castRoleSlots: [
+            {
+              slotId: "slot_1",
+              suggestedName: "建议姓名",
+              factionName: "所属势力或中立",
+              narrativeFunction: "在双阴谋/冲突/决战中的不可替代功能",
+              personalityAnchor: "鲜明性格反差与脾气",
+              keySkillOrItemHook: "门派/关键技能或随身道具伏笔",
+            },
+          ],
+        }),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      userPrompt: JSON.stringify({
+        seedInput: input.seedInput,
+        selectedPitch: input.selectedPitch,
+        templateId: input.template.templateId,
+        requestedMinCast: input.requestedMinCast,
+        authorFeedback: input.authorFeedback,
+        previousTruthBible: input.previousTruthBible,
+        critiqueReport: input.critiqueReport,
+      }),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    return {
+      version: input.version,
+      coreRuleExploits: Array.isArray(parsed.coreRuleExploits)
+        ? parsed.coreRuleExploits
+        : [],
+      sides: Array.isArray(parsed.sides) ? parsed.sides : [],
+      misdirectionPlan: Array.isArray(parsed.misdirectionPlan)
+        ? parsed.misdirectionPlan
+        : [],
+      fairClueLedger: Array.isArray(parsed.fairClueLedger)
+        ? parsed.fairClueLedger
+        : [],
+      castRoleSlots: Array.isArray(parsed.castRoleSlots)
+        ? parsed.castRoleSlots
+        : [],
+    };
+  }
+
+  async runFactionRedTeamer(input: {
+    seedInput: string;
+    side: TruthBibleRecord["sides"][number];
+    truthBible: TruthBibleRecord;
+    round: number;
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<WritersRoomSideCritique> {
+    const parsed = await this.runIsolatedStructuredJson<Partial<WritersRoomSideCritique>>({
+      role: "canonReAuditor",
+      baseSystemPrompt: [
+        `你是【${input.side.name}】势力的冷血军师（红蓝对抗推演官，只读挑刺，无权直接改稿）。`,
+        "你的职责是从本方利益最大化与硬核规则视角，狠狠攻击当前《真相圣经》里的降智漏洞：",
+        "1. 己方执行链（executionChain）有没有自相矛盾、脱裤子放屁、或违背世界硬规则（如1小时尸体保护期不可触摸破坏）的蠢招？",
+        "2. 敌方的阴谋步骤里，有哪些只要本方利用手头的门派特性/技能/道具就能当场识破或直接掀桌反制的硬伤？",
+        "3. 如果漏洞属于必须修改的致命硬伤，写入 blockerFlaws；如果没有致命硬伤，blockerFlaws 输出空数组 []，仅给出精炼优化建议。",
+        "只输出单行紧凑 JSON：",
+        JSON.stringify({
+          sideId: input.side.sideId,
+          sideName: input.side.name,
+          blockerFlaws: ["致命逻辑/规则漏洞（无硬伤则留空数组）"],
+          counterMoves: ["本方更老辣的反制手段或补洞建议"],
+        }),
+      ].join("\n"),
+      userPrompt: JSON.stringify({
+        round: input.round,
+        worldRulesHint: input.seedInput,
+        mySide: input.side,
+        truthBible: input.truthBible,
+      }),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    return {
+      sideId: input.side.sideId,
+      sideName: input.side.name,
+      blockerFlaws: Array.isArray(parsed.blockerFlaws)
+        ? parsed.blockerFlaws.map(String).filter(Boolean)
+        : [],
+      counterMoves: Array.isArray(parsed.counterMoves)
+        ? parsed.counterMoves.map(String).filter(Boolean)
+        : [],
+    };
+  }
+
+  /**
+   * Two-step STRICT INFORMATION ISOLATION blind detective test:
+   * Step A sees ONLY public world rules, surface goals, public cast hooks, surface misdirections & visible prose clues
+   * (ZERO hiddenConspiracy, ZERO underlyingTruth, ZERO pointsToTruth!).
+   * Step B objectively grades Step A's blind output against the real TruthBible.
+   */
+  async runBlindDetectiveAudit(input: {
+    seedInput: string;
+    truthBible: TruthBibleRecord;
+    round: number;
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<BlindDetectiveAuditReport> {
+    // Strip ALL spoilers before handing to Step A blind detective
+    const blindPublicPacket = {
+      round: input.round,
+      publicWorldRules: input.truthBible.coreRuleExploits.map((r) => r.ruleName),
+      publicFactionsSurface: input.truthBible.sides.map((s) => ({
+        name: s.name,
+        surfaceGoal: s.surfaceGoal,
+      })),
+      publicCastHooks: input.truthBible.castRoleSlots.map((slot) => ({
+        name: slot.suggestedName ?? slot.slotId,
+        faction: slot.factionName,
+        personality: slot.personalityAnchor,
+        publicSkillOrItem: slot.keySkillOrItemHook,
+      })),
+      visibleScenesAndObservations: [
+        ...input.truthBible.misdirectionPlan.map((m) => ({
+          sceneId: m.id,
+          window: m.revealWindowHint,
+          whatReaderSees: m.surfacePresentation,
+        })),
+        ...input.truthBible.fairClueLedger.map((c) => ({
+          clueId: c.clueId,
+          window: c.chapterWindowHint,
+          title: c.title,
+          whatReaderSees: c.visibleDetailInProse,
+        })),
+      ],
+    };
+
+    // Step A: Truly blind deduction (no answer key in prompt!)
+    const blindAttempt = await this.runIsolatedStructuredJson<{
+      firstImpressionTheory?: string;
+      deducedTruthAfterHint?: string;
+      missingClueGaps?: string[];
+    }>({
+      role: "auditor",
+      baseSystemPrompt: [
+        "你是『盲测读者 / 本格推理侦探』。你**完全不知道作者后台的真实阴谋底牌**，只能看到普通读者在正文中能看到的公开设定、势力明面诉求、公开技能物品以及散落在各章的目击画面与细节线索。",
+        "请严格按两步作答（严禁脑补未提供的外挂设定）：",
+        "1. `firstImpressionTheory`：仅凭第一直觉看完这些公开画面和线索，你最先怀疑哪一方在搞什么鬼？",
+        "2. `deducedTruthAfterHint`：现在假设你的第一直觉其实是有人刻意布置的烟雾弹/误导！请彻底抛开第一印象，重新交叉比对所有物理细节、时间差、规则限制（如尸体保护期/技能物品），反推出幕后两家势力各自真正在图谋什么、用了什么手法？",
+        "3. `missingClueGaps`：哪些推理链条因为公开物证不足、你根本没法公平推出来（只能靠猜）？",
+        "只输出单行紧凑 JSON：",
+        JSON.stringify({
+          firstImpressionTheory: "第一直觉怀疑的阴谋",
+          deducedTruthAfterHint: "排除误导后仅凭公开线索反推出的两家真实阴谋",
+          missingClueGaps: ["缺失的可见物证1"],
+        }),
+      ].join("\n"),
+      userPrompt: JSON.stringify(blindPublicPacket),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    // Step B: Objective grading of blind deduction against the real TruthBible
+    const graded = await this.runIsolatedStructuredJson<{
+      misdirectionWorked?: boolean;
+      deductionCoverageRatio?: number;
+      fairPlayPassed?: boolean;
+      missingClueGaps?: string[];
+      summary?: string;
+    }>({
+      role: "auditor",
+      baseSystemPrompt: [
+        "你是推理公平性裁判官。对照『真实真相圣经（answerKey）』和『盲测侦探的盲推答卷（blindAttempt）』做客观判定：",
+        "1. `misdirectionWorked`（boolean）：侦探的 `firstImpressionTheory` 是否成功落入了 `misdirectionPlan.intendedReaderMisbelief`（没有一眼直接猜透全部真相）？",
+        "2. `deductionCoverageRatio`（0.0~1.0）：排除第一印象后，侦探的 `deducedTruthAfterHint` 命中了两家真实阴谋主干的比例（>= 0.6 即为公平可推）。",
+        "3. `fairPlayPassed`（boolean）：仅当 `misdirectionWorked === true` 且 `deductionCoverageRatio >= 0.6` 时为 true！",
+        "4. `missingClueGaps`：若未通过，列出需要补充到正文的可见客观线索（或需要加深的误导伪装）。",
+        "只输出单行紧凑 JSON：",
+        JSON.stringify({
+          misdirectionWorked: true,
+          deductionCoverageRatio: 0.75,
+          fairPlayPassed: true,
+          missingClueGaps: [],
+          summary: "一句话客观判定结论",
+        }),
+      ].join("\n"),
+      userPrompt: JSON.stringify({
+        answerKey: {
+          sides: input.truthBible.sides.map((s) => ({
+            name: s.name,
+            hiddenConspiracy: s.hiddenConspiracy,
+            executionChain: s.executionChain,
+          })),
+          misdirectionPlan: input.truthBible.misdirectionPlan.map((m) => ({
+            intendedReaderMisbelief: m.intendedReaderMisbelief,
+            underlyingTruth: m.underlyingTruth,
+          })),
+        },
+        blindAttempt,
+      }),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    const coverage = Number.isFinite(Number(graded.deductionCoverageRatio))
+      ? Math.max(0, Math.min(1, Number(graded.deductionCoverageRatio)))
+      : 0.5;
+    const misdirectionWorked = Boolean(graded.misdirectionWorked);
+    const fairPlayPassed =
+      Boolean(graded.fairPlayPassed) && misdirectionWorked && coverage >= 0.6;
+
+    return {
+      firstImpressionTheory: String(blindAttempt.firstImpressionTheory ?? ""),
+      misdirectionWorked,
+      deducedTruthAfterHint: String(blindAttempt.deducedTruthAfterHint ?? ""),
+      deductionCoverageRatio: Math.round(coverage * 100) / 100,
+      missingClueGaps: Array.from(
+        new Set([
+          ...(Array.isArray(blindAttempt.missingClueGaps)
+            ? blindAttempt.missingClueGaps.map(String)
+            : []),
+          ...(Array.isArray(graded.missingClueGaps)
+            ? graded.missingClueGaps.map(String)
+            : []),
+        ]),
+      ).filter(Boolean),
+      fairPlayPassed,
+      summary:
+        String(graded.summary ?? "") ||
+        `misdirectionWorked=${misdirectionWorked}, coverage=${Math.round(coverage * 100)}%, fairPlayPassed=${fairPlayPassed}`,
+    };
+  }
+
+  async runSimulatedAuthorTruthBibleReview(input: {
+    seedInput: string;
+    truthBible: TruthBibleRecord;
+    critiqueReports: WritersRoomCritiqueReport[];
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<{ approved: boolean; feedback: string }> {
+    const parsed = await this.runIsolatedStructuredJson<{
+      approved?: boolean;
+      feedback?: string;
+    }>({
+      role: "simulatedAuthor",
+      baseSystemPrompt: [
+        "你是无人值守模式下的『模拟人类小说作者』，正在审阅对抗编剧室定稿的《机制与真相圣经》。",
+        "检查要点：1) 两家势力的阴谋是否都立得住且互有博弈？2) 核心规则（如 1 小时尸体保护期）是否真正用来制造信息差与凶杀案？3) 盲测侦探是否验证了误导生效且线索公平可推？4) 角色槽位是否性格各异且覆盖要求人数？",
+        "若整体扎实可执行，判 approved=true；只有存在明显违背原始需求或致命硬伤时才判 approved=false 并给出 1~2 条简洁调整意见。",
+        "只输出单行紧凑 JSON：",
+        JSON.stringify({ approved: true, feedback: "审阅意见" }),
+      ].join("\n"),
+      userPrompt: JSON.stringify({
+        seedInput: input.seedInput,
+        truthBible: input.truthBible,
+        critiqueReports: input.critiqueReports,
+      }),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+    return {
+      approved: parsed.approved !== false,
+      feedback: String(parsed.feedback ?? "真相圣经与线索链完整，批准进入蓝图展开"),
+    };
+  }
+
+  async runSimulatedAuthorSampleReview(input: {
+    seedInput: string;
+    sample: { sceneTitle: string; content: string; aiToneScore: number; dialogueRatio: number };
+    styleDna?: unknown;
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<{
+    approved: boolean;
+    feedback: string;
+  }> {
+    const parsed = await this.runIsolatedStructuredJson<{
+      approved?: boolean;
+      feedback?: string;
+    }>({
+      role: "simulatedAuthor",
+      baseSystemPrompt: [
+        "你是挑剔的人类网文主编/作者，正在审读开书前的『样章试笔』。",
+        "如果样章存在以下毛病，必须判 approved=false 并给出具体修改方向：1) 开头两段全是风景写景而没人说话做事；2) 大段心理剖析说教、对白占比干瘪；3) 工业糖精味重（硬拗动作套话）。",
+        "如果画面鲜活、对白有呼吸感与生活烟火气，才判 approved=true。",
+        "只输出合法 JSON：{ \"approved\": boolean, \"feedback\": \"具体审读意见\" }",
+      ].join("\n"),
+      userPrompt: JSON.stringify(
+        {
+          seedInput: input.seedInput,
+          styleDna: input.styleDna,
+          sample: input.sample,
+        },
+        null,
+        2,
+      ),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    return {
+      approved: Boolean(parsed.approved),
+      feedback:
+        parsed.feedback?.trim() ||
+        (parsed.approved ? "样章节奏与对话手感合格" : "减少景物与旁白心理铺陈，用直接对话与动作入戏"),
+    };
+  }
+
+  async runSimulatedAuthorConflictResolution(input: {
+    mode: BlueprintRunMode;
+    reason: string;
+    conflictReport?: CanonConflictReport;
+    timeDriftReason?: string;
+    activeIndexText?: string;
+    baseChapter: number;
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<{
+    choice: ConflictResolutionChoice;
+    rationale: string;
+  }> {
+    const parsed = await this.runIsolatedStructuredJson<{
+      strategy?: ConflictResolutionChoice["strategy"];
+      authorFeedback?: string;
+      bridgeDirective?: string;
+      rewindToChapter?: number;
+      reason?: string;
+      rationale?: string;
+    }>({
+      role: "simulatedAuthor",
+      baseSystemPrompt: [
+        "你是无人值守模式下的『模拟人类作者』，当前创作因前文设定冲突或时间跨度/节奏严重偏离原定盘子，进入变轨重审裁决节点。",
+        "你必须审慎权衡并从以下 3 种策略中选出最合理的一种：",
+        "1. 'revise_proposal'：修改后续大纲时间跨度/节拍方案（当只是后续时间预算或方向需调整，前文不需要推翻时首选）。",
+        "2. 'diegetic_bridge'：不改已写章节，在下一章编排合理的圆谎或时间快进过渡桥段（如一次闭关/集训/寒暑假留白把时间追回正轨）。",
+        "3. 'controlled_rewind_or_retcon'：仅当最近 1~3 章已写出不可挽回的严重硬伤时，才选择回滚至 rewindToChapter（必须在 0..baseChapter 之间）。",
+        "只输出合法 JSON：",
+        JSON.stringify(
+          {
+            strategy: "revise_proposal",
+            authorFeedback: "若选 revise_proposal 必填调整方案",
+            bridgeDirective: "若选 diegetic_bridge 必填圆谎过渡指令",
+            rewindToChapter: input.baseChapter,
+            reason: "若选 controlled_rewind_or_retcon 必填回滚原因",
+            rationale: "本次协商裁决的完整说明",
+          },
+          null,
+          2,
+        ),
+      ].join("\n"),
+      systemSections: input.activeIndexText
+        ? { active_index: input.activeIndexText }
+        : undefined,
+      userPrompt: JSON.stringify(
+        {
+          mode: input.mode,
+          baseChapter: input.baseChapter,
+          triggerReason: input.reason,
+          timeDriftReason: input.timeDriftReason,
+          conflictReport: input.conflictReport,
+        },
+        null,
+        2,
+      ),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    const strat = parsed.strategy ?? "revise_proposal";
+    if (strat === "diegetic_bridge") {
+      return {
+        choice: {
+          strategy: "diegetic_bridge",
+          bridgeDirective:
+            parsed.bridgeDirective?.trim() ||
+            "通过合理的日常时间跳步与过渡事件对齐后续幕时间预算与设定",
+        },
+        rationale: parsed.rationale?.trim() || "选择剧情过渡圆谎策略",
+      };
+    }
+    if (strat === "controlled_rewind_or_retcon") {
+      const target = Math.max(
+        0,
+        Math.min(
+          input.baseChapter,
+          Number.isFinite(parsed.rewindToChapter)
+            ? Number(parsed.rewindToChapter)
+            : Math.max(0, input.baseChapter - 1),
+        ),
+      );
+      return {
+        choice: {
+          strategy: "controlled_rewind_or_retcon",
+          rewindToChapter: target,
+          reason:
+            parsed.reason?.trim() || "前文出现严重时间或设定冲突，受控回滚重塑",
+        },
+        rationale: parsed.rationale?.trim() || `受控回滚至第 ${target} 章`,
+      };
+    }
+    return {
+      choice: {
+        strategy: "revise_proposal",
+        authorFeedback:
+          parsed.authorFeedback?.trim() ||
+          "依据当前进度重新校准后续卷/幕的时间跨度预算与节拍分布",
+      },
+      rationale: parsed.rationale?.trim() || "选择修订后续大纲方案",
+    };
+  }
+
+  async runSimulatedAuthorPreflightReview(input: {
+    draft: CrystallizedBlueprintDraft;
+    slotGateReport?: GenesisSlotGateReport;
+    dryRunReport?: DryRunOutlineReport;
+    sampleProse?: SampleProseArtifact;
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<{
+    approved: boolean;
+    notes: string[];
+  }> {
+    const parsed = await this.runIsolatedStructuredJson<{
+      approved?: boolean;
+      notes?: string[];
+    }>({
+      role: "simulatedAuthor",
+      baseSystemPrompt: [
+        "你是无人值守模式下的『模拟人类作者』，正在做开书或变更落库前的 Pre-flight 白皮书总览核验。",
+        "检查：1) 时间总盘子与各幕时间预算是否合理；2) 人物生态是否包含核心与生活圈配角；3) 预演章卡是否有开篇/收尾变化与时间跃迁。",
+        "若关键结构门禁已通过且无致命逻辑硬伤，输出 approved=true 并给出给导演的简短注意备忘（notes）；若发现明显结构问题（如时间跨度荒谬），输出 approved=false 与具体修正意见。",
+        "只输出合法 JSON：{ \"approved\": boolean, \"notes\": [\"备忘或整改意见\"] }",
+      ].join("\n"),
+      userPrompt: JSON.stringify(
+        {
+          timeHorizon: input.draft.authorProfile.timeHorizon,
+          characterCount: input.draft.seedEntities.filter((e) => e.type === "character").length,
+          arcPlans: input.draft.arcPlans.map((a) => ({
+            arcId: a.arcId,
+            title: a.title,
+            chapterRange: a.chapterRange,
+            timeSpanBudget: a.timeSpanBudget,
+          })),
+          slotGatePassed: input.slotGateReport?.passed,
+          dryRunPassed: input.dryRunReport?.passed,
+          sampleAiScore: input.sampleProse?.aiToneScore,
+        },
+        null,
+        2,
+      ),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    return {
+      approved: parsed.approved !== false,
+      notes: Array.isArray(parsed.notes) ? parsed.notes.map(String) : ["核验通过"],
+    };
+  }
+
+  // ==========================================================================
   // 2.5 Proposal-First Genesis v2 Methods (Pitch / Layer Expander / Sample / Dry-Run)
   // ==========================================================================
 
@@ -318,9 +945,10 @@ export class IsolatedRoleAgentRunner {
         "你是超长篇网文/小说立项主编。作者只提供了一段灵感种子（甚至只有一句话），你需要用『全提案制』一次性产出 3 组差异化的立项提案（pitch_a / pitch_b / pitch_c），并标出 1 组最推荐（recommended: true）。",
         "【铁律】",
         "1. 作者明确给出的核心前提、人物关系、硬性禁区属于 author_given 不可侵犯约束，3 组提案都必须尊重，不得擅自抹掉。",
-        `2. 在自由发挥尺度 creativeLiberty = "${input.creativeLiberty}" 下，鼓励你主动构思有反差张力的关系切入点、配角牵绊、多舞台切换与情绪名场面（embellishmentHighlights）。`,
-        `3. 必须紧密围绕题材节拍包「${input.template.genreLabel} (${input.template.templateId})」，确保具备鲜明情绪推进与读者追更期待。`,
-        "4. 只输出合法 JSON：",
+        "2. **必须为每组提案确立符合题材常理的全书时间总盘子 `timeHorizon`**：若作者原文指定了时间跨度则严格采用并标 `author_given`；若未指定，必须按题材常理给出合理跨度（例如校园/现代言情通常跨越 10~18 个月或 1~3 年，绝不允许 11 天完结；传统修真跨越数百年至上万年）并附 `rationale` 供作者确认。",
+        `3. 在自由发挥尺度 creativeLiberty = "${input.creativeLiberty}" 下，鼓励你主动构思有反差张力的关系切入点、丰富生活圈配角牵绊、多舞台切换与情绪名场面（embellishmentHighlights）。`,
+        `4. 必须紧密围绕题材节拍包「${input.template.genreLabel} (${input.template.templateId})」，确保具备鲜明情绪推进与读者追更期待。`,
+        "5. 只输出合法 JSON：",
         JSON.stringify(
           {
             pitches: [
@@ -331,6 +959,14 @@ export class IsolatedRoleAgentRunner {
                 coreEmotionalPayoff: "读者追更的核心情绪回报（如：嘴硬克制下的破防偏爱与心跳拉扯）",
                 leadDynamic: "双主角性格反差与互动化学反应",
                 keyTwistOrContrast: "前30章核心反转/拉扯看点",
+                timeHorizon: {
+                  totalValue: 12,
+                  unit: "months",
+                  estimatedTotalDays: 365,
+                  startCalendarLabel: "九月初·大三秋学期开学",
+                  rationale: "符合校园恋爱的自然发展周期，留足相识、磨合、误会、别扭与毕业求婚的真实时间发酵空间",
+                  source: "agent_proposed",
+                },
                 recommended: true,
                 embellishmentHighlights: ["AI自由发挥亮点1（如：隐藏旧渊源）", "亮点2"],
                 source: "agent_proposed",
@@ -377,6 +1013,26 @@ export class IsolatedRoleAgentRunner {
         coreEmotionalPayoff: p.coreEmotionalPayoff || "强烈的情感拉扯与命运反转",
         leadDynamic: p.leadDynamic || "势均力敌、暗潮涌动",
         keyTwistOrContrast: p.keyTwistOrContrast || "立场对立下的意外护短",
+        timeHorizon: p.timeHorizon
+          ? {
+              totalValue: Number(p.timeHorizon.totalValue) || 12,
+              unit: p.timeHorizon.unit || "months",
+              estimatedTotalDays:
+                Number(p.timeHorizon.estimatedTotalDays) || 365,
+              startCalendarLabel:
+                p.timeHorizon.startCalendarLabel || "第一年·初秋",
+              rationale:
+                p.timeHorizon.rationale || "按题材常理规划合理时间跨度",
+              source: p.timeHorizon.source ?? "agent_proposed",
+            }
+          : {
+              totalValue: 12,
+              unit: "months" as const,
+              estimatedTotalDays: 365,
+              startCalendarLabel: "第一年·初秋",
+              rationale: "默认按跨学年/约一年情感周期规划",
+              source: "template_default" as const,
+            },
         recommended: idx === 0 ? p.recommended !== false : Boolean(p.recommended),
         embellishmentHighlights: Array.isArray(p.embellishmentHighlights)
           ? p.embellishmentHighlights
@@ -419,6 +1075,7 @@ export class IsolatedRoleAgentRunner {
     dialogueHistory: IdeationTurnRecord[];
     existingConstitution?: ConstitutionRecord;
     existingFacets: FacetDefinition[];
+    truthBible?: TruthBibleRecord;
     slotRepairFeedback?: string[];
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
@@ -431,12 +1088,12 @@ export class IsolatedRoleAgentRunner {
         "你是超长篇小说六层蓝图建筑师（Blueprint Layer Expander）。请将选定提案与作者种子展开为完整、可直接过确定性槽位门禁 (GenesisSlotGate) 的 CrystallizedBlueprintDraft JSON（只输出合法 JSON）。",
         "【硬性门禁要求 —— 缺少任何一项都会被打回重填！】",
         "1. L0 ReaderContract：必须有 logline、coreEmotionalPayoff、highlightScenes、tabooDirectivePairs（每条 taboo 必须配对一条正面替代写法 positiveDirective，防止把模型憋成木头）。",
-        "2. L1 立体角色（>= 4 名具名角色）：seedEntities 中 type='character' 至少 4 人（含 protagonist、love_interest、antagonist、ally_or_foil），且 authorProfile.characterCards 必须为这 4+ 人提供完整的 want / fear / misbelief / stakes / voiceSample（附真实对话口吻样本），同时提供 relationshipGraph（entryState -> volumeExitTarget）。",
-        "3. L2 多维物理舞台（>= 6 个不同场景）：seedEntities 中 type='location' 至少 6 个空间显著不同的地点（如会议室、雨夜街头/车内、老旧公寓厨房、医院走廊、机场或高档晚宴厅、日常小馆），且 authorProfile.stageCatalog 至少 6 个，每项必须有 >=2 个非重复 sensoryDetails 与 dramaticAffordance。",
+        "2. L1 三层立体角色生态（>= 6 名具名角色，坚决防止 3 人孤岛）：authorProfile.characterCards 至少包含 3~4 名核心角色（含 protagonist/核心高手、对手/双势力推手等）并提供完整 want / fear / misbelief / stakes / voiceSample；同时在 seedEntities 中注册至少 3 名常驻配角与主要势力实体（type='faction'）。**【重要防截断分工】若作者要求大群像（如 20 人以上）及完整技能/物品清单，本步只需先建核心 6~8 名人物（含双绝高手与核心推手）+ 势力实体，其余扩员角色及全员详细技能/物品表将由下一阶段的专用批量扩员器自动补齐，严禁在本步塞入 20 人或长篇技能清单导致 JSON 截断！**",
+        "3. L2 多维物理舞台（>= 6 个不同场景）：seedEntities 中 type='location' 至少 6 个空间显著不同的地点，且 authorProfile.stageCatalog 至少 6 个，每项必须有 >=2 个非重复 sensoryDetails 与 dramaticAffordance。",
         "4. 文风与意象严格隔离：authorProfile.styleDna（以及 constitution.styleGuide）中**绝不允许出现**任何具体道具或环境意象词（禁止出现：冰咖啡、万宝龙、钢笔、风衣、纽扣、玻璃幕墙、落地窗、暴雨、冷白光等具体名词），只能写句法、叙述距离、对白比例（如 [0.4, 0.55]）与潜台词法则！具体意象必须登记到 authorProfile.motifBudget（至少 3 项，含 maxAppearancesPer30Chapters、cooldownChapters、alternativePool）。",
-        `5. L3/L4 节拍包与 StateDelta 预算：必须绑定模板 "${input.template.templateId}"，在 authorProfile.narrativeSpine 中规划全卷脊柱。facetRegistry 可留空数组 []（系统自动合入模板 Required Facets，若有额外自创 Facet 再填入）。`,
-        "6. 前两幕（arcPlans 至少 2 幕，例如 arc_1_1 [1..8] 与 arc_1_2 [9..16]）：每幕章数必须在 6~10 章之间（绝不超过 12 章），若用户明确指定了全书总章数（如 30 章），请规划 3~4 幕完整覆盖 1..30 章且 volumePlans[0].chapterRange 设为 [1, 30]。每幕必须配备：requiredDeltas（条数 = 本幕章数，且至少 60% 为 irreversible 或 info_shift）、逐章 emotionCurve（intensity 1..5 必须呈波浪起伏，至少 1 个峰值 >=4）、stageRotation（allowedStageIds 覆盖多个舞台）。",
-        `7. 自由发挥与溯源标记：creativeLiberty = "${input.creativeLiberty}"。作者原文给出的约束标 source="author_given"，你补全的主干标 "agent_proposed"，你额外构思的反转/怪癖/渊源/暗线亮点标 "agent_embellished"。JSON 字符串内若需引用请用中文弯引号“”，严禁未转义英文双引号；为防超长截断，请输出紧凑单行/少缩进 JSON，seedWikiPages 可留空 []（由系统从 characterCards 自动合成），每个描述保持凝练（15~40字）。`,
+        `5. L3/L4 节拍包、时间总盘子与 StateDelta 预算：必须绑定模板 "${input.template.templateId}"，确立 authorProfile.timeHorizon（沿用并细化 selectedPitch.timeHorizon，含 totalValue/unit/estimatedTotalDays/startCalendarLabel/rationale），并在 volumePlans 与每个 arcPlan 中分配明确的 timeSpanBudget（expectedStartDay/expectedEndDay/startCalendarLabel/endCalendarLabel）！**跨幕日历必须与天数严格连续**（例如第3幕结束于 Day 450 十一月，第4幕若从 Day 451 开始必须仍是十一月，严禁 1 天跳到次年三月）；同时在主角与核心配角的 seedEntities.briefCard 或 seedFacts 中钉死初始周期锚点（如初始年级/年龄、核心信物唯一来历），防止跨年跳步时身份错乱或信物出现多个互斥出处。facetRegistry 可留空数组 []（系统自动合入模板 Required Facets）。`,
+        "6. 前两幕（arcPlans 至少 2 幕，例如 arc_1_1 [1..8] 与 arc_1_2 [9..16]）：每幕章数必须在 6~10 章之间（绝不超过 12 章），若用户明确指定了全书总章数（如 30 章），请规划 3~4 幕完整覆盖 1..30 章且 volumePlans[0].chapterRange 设为 [1, 30]。每幕必须配备：timeSpanBudget、requiredDeltas（条数 = 本幕章数，且至少 60% 为 irreversible 或 info_shift）、逐章 emotionCurve（intensity 1..5 必须呈波浪起伏，至少 1 个峰值 >=4）、stageRotation（allowedStageIds 覆盖多个舞台）。",
+        `7. 自由发挥与溯源标记：creativeLiberty = "${input.creativeLiberty}"。作者原文给出的约束标 source="author_given"，你补全的主干标 "agent_proposed"，你额外构思的反转/怪癖/渊源/暗线亮点标 "agent_embellished"。JSON 字符串内若需引用请用中文弯引号“”，严禁未转义英文双引号；**必须输出紧凑无缩进 JSON（不要做 2 空格多行美化排版！）**，seedWikiPages 留空 []，每条描述保持凝练（12~35字）。`,
         input.slotRepairFeedback?.length
           ? `\n【上一轮槽位门禁未通过项（本轮必须全部修复！）】\n${input.slotRepairFeedback.map((s) => `- ${s}`).join("\n")}`
           : "",
@@ -455,6 +1112,14 @@ export class IsolatedRoleAgentRunner {
               targetChapterWords: { min: 2500, max: 3500 },
               updatedAtChapter: effectiveFromChapter,
               templateId: input.template.templateId,
+              timeHorizon: input.selectedPitch.timeHorizon ?? {
+                totalValue: 12,
+                unit: "months",
+                estimatedTotalDays: 365,
+                startCalendarLabel: "第一年·初秋",
+                rationale: "按题材常理规划合理时间跨度",
+                source: "agent_proposed",
+              },
               readerContract: {
                 logline: "一句话高概念卖点",
                 coreEmotionalPayoff: "读者核心情绪兑现",
@@ -572,6 +1237,13 @@ export class IsolatedRoleAgentRunner {
                 effectiveFromChapter,
                 revisionVersion: 1,
                 relationshipExitGoal: "双方打破误区并公开站队确认关系",
+                timeSpanBudget: {
+                  expectedStartDay: 1,
+                  expectedEndDay: 300,
+                  startCalendarLabel: "初秋开学",
+                  endCalendarLabel: "次年盛夏",
+                  rationale: "横跨十个月以上，避免事件与感情推进压缩进几天",
+                },
               },
             ],
             arcPlans: [
@@ -586,6 +1258,13 @@ export class IsolatedRoleAgentRunner {
                 exitGoal: "出幕时关系与局势到达何处",
                 effectiveFromChapter,
                 revisionVersion: 1,
+                timeSpanBudget: {
+                  expectedStartDay: 1,
+                  expectedEndDay: 30,
+                  startCalendarLabel: "九月上旬",
+                  endCalendarLabel: "十月上旬",
+                  rationale: "用一个月建立日常交集与初次心动",
+                },
                 entryStateSnapshot: { intimacy: "hostile_strangers" },
                 exitStateSnapshot: { intimacy: "unspoken_awareness" },
                 targetBeatIds: ["status_quo_imbalance", "inciting_collision", "forced_proximity", "first_spark"],
@@ -613,7 +1292,30 @@ export class IsolatedRoleAgentRunner {
                 maxChaptersLimit: 12,
               },
             ],
-            seedEntities: [],
+            seedEntities: [
+              {
+                id: "char_lead_a",
+                type: "character",
+                canonicalName: "主角A",
+                aliases: [],
+                tier: "protagonist",
+                lifecycle: "active",
+                firstSeenChapter: effectiveFromChapter,
+                lastSeenChapter: effectiveFromChapter,
+                briefCard: "核心主角定位",
+              },
+              {
+                id: "char_support_1",
+                type: "character",
+                canonicalName: "室友或同门配角1",
+                aliases: [],
+                tier: "supporting",
+                lifecycle: "active",
+                firstSeenChapter: effectiveFromChapter,
+                lastSeenChapter: effectiveFromChapter,
+                briefCard: "常驻生活圈配角（务必注册 >=3 名此类配角进 seedEntities）",
+              },
+            ],
             seedFacts: [],
             seedForeshadowing: [],
             seedWikiPages: [],
@@ -640,6 +1342,13 @@ export class IsolatedRoleAgentRunner {
           dialogueHistory: input.dialogueHistory,
           existingConstitution: input.existingConstitution,
           existingFacets: input.existingFacets,
+          ...(input.truthBible
+            ? {
+                truthBible: input.truthBible,
+                instructionForTruthBible:
+                  "你必须严格落实这份已通过红蓝对抗与盲测验证的 truthBible：1) 把 coreRuleExploits 与 sides 双阴谋写进 constitution/volumePlans/arcPlans；2) seedForeshadowing 必须显式包含 misdirectionPlan 中的误导伏笔并标明 isMisdirection: true 及 underlyingTruth；3) 核心人物优先取自 castRoleSlots 前 6~8 个主槽位，其余槽位留给批量扩员器。",
+              }
+            : {}),
         },
         null,
         2,
@@ -680,6 +1389,16 @@ export class IsolatedRoleAgentRunner {
         },
         updatedAtChapter: effectiveFromChapter,
         templateId: draft.authorProfile?.templateId ?? input.template.templateId,
+        timeHorizon:
+          draft.authorProfile?.timeHorizon ??
+          input.selectedPitch.timeHorizon ?? {
+            totalValue: 12,
+            unit: "months",
+            estimatedTotalDays: 365,
+            startCalendarLabel: "第一年·初秋",
+            rationale: "默认全书时间跨度",
+            source: "template_default",
+          },
         readerContract: draft.authorProfile?.readerContract,
         styleDna: draft.authorProfile?.styleDna,
         characterCards: draft.authorProfile?.characterCards,
@@ -705,11 +1424,26 @@ export class IsolatedRoleAgentRunner {
         phases: draft.bookRoadmap?.phases ?? [],
         updatedAtChapter: effectiveFromChapter,
         templateId: input.template.templateId,
+        timeHorizon:
+          draft.bookRoadmap?.timeHorizon ??
+          draft.authorProfile?.timeHorizon ??
+          input.selectedPitch.timeHorizon,
         narrativeSpine:
           draft.bookRoadmap?.narrativeSpine ?? draft.authorProfile?.narrativeSpine,
+        ...(input.truthBible ? { truthBible: input.truthBible } : {}),
       },
       volumePlans: Array.isArray(draft.volumePlans) ? draft.volumePlans : [],
-      arcPlans: Array.isArray(draft.arcPlans) ? draft.arcPlans : [],
+      arcPlans: Array.isArray(draft.arcPlans)
+        ? draft.arcPlans.map((a, idx) => ({
+            ...a,
+            timeSpanBudget: a.timeSpanBudget ?? {
+              expectedStartDay: idx * 30 + 1,
+              expectedEndDay: (idx + 1) * 30,
+              startCalendarLabel: `第${idx + 1}阶段初`,
+              endCalendarLabel: `第${idx + 1}阶段末`,
+            },
+          }))
+        : [],
       seedEntities: (() => {
         const map = new Map<string, EntityRecord>();
         for (const e of Array.isArray(draft.seedEntities) ? draft.seedEntities : []) {
@@ -786,30 +1520,77 @@ export class IsolatedRoleAgentRunner {
           },
         }))
         .filter((f) => Boolean(f.subjectId && f.predicate)),
-      seedForeshadowing: (Array.isArray(draft.seedForeshadowing)
-        ? draft.seedForeshadowing
-        : []
-      ).map((fs: any, idx) => ({
-        ...fs,
-        id: fs?.id ?? fs?.foreshadowingId ?? `fs_seed_${idx}`,
-        title: String(fs?.title ?? `伏笔 ${idx + 1}`),
-        type: fs?.type ?? "mystery",
-        plantedChapter: fs?.plantedChapter ?? effectiveFromChapter,
-        plantedSummary: String(fs?.plantedSummary ?? fs?.note ?? fs?.title ?? "初始伏笔"),
-        involvedEntityIds: Array.isArray(fs?.involvedEntityIds)
-          ? fs.involvedEntityIds
-          : [],
-        expectedPayoffMaxChapter:
-          fs?.expectedPayoffMaxChapter ?? fs?.targetResolveChapter,
-        status:
-          fs?.status === "hinted" ||
-          fs?.status === "paid_off" ||
-          fs?.status === "abandoned"
-            ? fs.status
-            : "open",
-        priority: fs?.priority ?? "main_plot",
-        updates: Array.isArray(fs?.updates) ? fs.updates : [],
-      })),
+      seedForeshadowing: ((): ForeshadowingRecord[] => {
+        const list: ForeshadowingRecord[] = (Array.isArray(draft.seedForeshadowing)
+          ? draft.seedForeshadowing
+          : []
+        ).map((fs: any, idx) => ({
+          ...fs,
+          id: fs?.id ?? fs?.foreshadowingId ?? `fs_seed_${idx}`,
+          title: String(fs?.title ?? `伏笔 ${idx + 1}`),
+          type: fs?.type ?? "mystery",
+          plantedChapter: fs?.plantedChapter ?? effectiveFromChapter,
+          plantedSummary: String(fs?.plantedSummary ?? fs?.note ?? fs?.title ?? "初始伏笔"),
+          involvedEntityIds: Array.isArray(fs?.involvedEntityIds)
+            ? fs.involvedEntityIds
+            : [],
+          expectedPayoffMaxChapter:
+            fs?.expectedPayoffMaxChapter ?? fs?.targetResolveChapter,
+          isMisdirection: Boolean(fs?.isMisdirection),
+          underlyingTruth: fs?.underlyingTruth ? String(fs.underlyingTruth) : undefined,
+          status:
+            fs?.status === "hinted" ||
+            fs?.status === "paid_off" ||
+            fs?.status === "abandoned"
+              ? fs.status
+              : "open",
+          priority: fs?.priority ?? "main_plot",
+          updates: Array.isArray(fs?.updates) ? fs.updates : [],
+        }));
+        if (input.truthBible) {
+          const existingIds = new Set(list.map((f) => f.id));
+          for (const m of input.truthBible.misdirectionPlan) {
+            const mid = `fs_${m.id}`;
+            if (existingIds.has(mid) || existingIds.has(m.id)) continue;
+            existingIds.add(mid);
+            list.push({
+              id: mid,
+              title: `误导局：${m.intendedReaderMisbelief.slice(0, 26)}`,
+              type: "mystery",
+              plantedChapter: effectiveFromChapter,
+              plantedSummary: `${m.surfacePresentation}（反证：${m.objectiveCounterClues.join("；")}）`,
+              involvedEntityIds: [],
+              expectedArcHint: m.revealWindowHint,
+              isMisdirection: true,
+              underlyingTruth: m.underlyingTruth,
+              status: "open",
+              priority: "main_plot",
+              updates: [],
+            });
+          }
+          for (const c of input.truthBible.fairClueLedger.slice(0, 6)) {
+            const cid = `fs_${c.clueId}`;
+            if (existingIds.has(cid) || existingIds.has(c.clueId)) continue;
+            existingIds.add(cid);
+            list.push({
+              id: cid,
+              title: c.title,
+              type: "mystery",
+              plantedChapter: effectiveFromChapter,
+              plantedSummary: c.visibleDetailInProse,
+              involvedEntityIds: [],
+              expectedArcHint: c.chapterWindowHint,
+              isMisdirection: Boolean(c.isMisdirection),
+              underlyingTruth: c.pointsToTruth,
+              status: "open",
+              priority: "arc",
+              updates: [],
+            });
+          }
+        }
+        return list;
+      })(),
+      ...(input.truthBible ? { truthBible: input.truthBible } : {}),
       seedWikiPages: ((): WikiPageRecord[] => {
         const rawPages = Array.isArray(draft.seedWikiPages)
           ? draft.seedWikiPages
@@ -901,39 +1682,360 @@ export class IsolatedRoleAgentRunner {
     }
   }
 
+  /**
+   * Isolated batch cast-roster & structured loadout expander.
+   * Used when the author specifies a large ensemble cast (e.g. >= 20 named characters)
+   * or requires complete structured skill/item/sect loadouts stored in genre-agnostic
+   * `custom_facet:character_loadout` temporal facts without bloating single-shot blueprint JSON.
+   */
+  async runCastRosterExpander(input: {
+    seedInput: string;
+    draft: CrystallizedBlueprintDraft;
+    neededNewCount: number;
+    existingCharactersMissingLoadout: EntityRecord[];
+    truthBible?: TruthBibleRecord;
+    batchIndex: number;
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<{
+    newEntities: EntityRecord[];
+    newFacts: TemporalFactRecord[];
+  }> {
+    const existingChars = input.draft.seedEntities.filter(
+      (e) => e.type === "character",
+    );
+    const factions = input.draft.seedEntities.filter((e) => e.type === "faction");
+    const existingIds = new Set(input.draft.seedEntities.map((e) => e.id));
+    const existingNames = new Set(
+      existingChars.map((e) => e.canonicalName),
+    );
+
+    const parsed = await this.runIsolatedStructuredJson<{
+      loadoutBackfills?: Array<{
+        entityId: string;
+        factionId?: string;
+        loadout: Record<string, unknown>;
+      }>;
+      newCharacters?: Array<{
+        id: string;
+        canonicalName: string;
+        aliases?: string[];
+        tier?: "major" | "supporting" | "minor";
+        briefCard: string;
+        factionId?: string;
+        loadout: Record<string, unknown>;
+      }>;
+    }>({
+      role: "crystallizer",
+      baseSystemPrompt: [
+        "你是超长篇群像角色阵容与配置档案扩展器（Cast Roster Expander）。你的任务是在不重复已有姓名/ID的前提下，补齐既有角色的完整配置（流派/门派特性、完整技能列表、完整随身物品列表）并批量扩充性格各异的新角色，全部以严格 JSON 输出。",
+        "【硬性设计准则】",
+        "1. **拒绝工具人**：每个新角色必须有鲜明的性格标签、说话脾气/执念、明确所属阵营或中立立场（不可全都扁平听命），并在 briefCard 中一句话点明“外号/门派+性格反差+定位”（20~45字）。",
+        "2. **完整结构化配置（loadout）**：每个角色的 loadout 必须包含：",
+        "   - `sect`: 门派/流派名",
+        "   - `sectTraits`: 1~2条独特门派被动特性或机制优势/短板",
+        "   - `skills`: 3~4个具名技能/招式数组，每项含 `{ name, cooldownOrCost, effect, counterOrFlaw }`",
+        "   - `items`: 3~4件随身装备/暗器/丹药/关键道具数组，每项含 `{ name, kind, effect, qty }`",
+        "3. **严禁撞名与撞 ID**：所有新角色 ID 必须以 `char_` 开头且使用全英文下划线，绝不与已有列表冲突。",
+        "4. 为防止超长截断，**必须输出单行紧凑无缩进 JSON（不要换行缩进空格）**，单条描述凝练有力。",
+        "严格按以下 JSON 结构输出：",
+        JSON.stringify(
+          {
+            loadoutBackfills: [
+              {
+                entityId: "char_existing_id",
+                factionId: "fac_xxx",
+                loadout: {
+                  sect: "门派名",
+                  sectTraits: ["门派核心特性"],
+                  skills: [
+                    {
+                      name: "招式名",
+                      cooldownOrCost: "冷却12秒/耗内力30",
+                      effect: "效果简述",
+                      counterOrFlaw: "破绽或克制条件",
+                    },
+                  ],
+                  items: [
+                    {
+                      name: "随身物品名",
+                      kind: "武器/丹药/暗器/杂物",
+                      effect: "功用",
+                      qty: 1,
+                    },
+                  ],
+                },
+              },
+            ],
+            newCharacters: [
+              {
+                id: "char_new_1",
+                canonicalName: "角色名",
+                aliases: ["江湖外号"],
+                tier: "supporting",
+                briefCard: "门派/外号 + 鲜明性格反差 + 阵营或中立定位",
+                factionId: "fac_xxx",
+                loadout: {
+                  sect: "门派名",
+                  sectTraits: ["特性"],
+                  skills: [
+                    {
+                      name: "招式名",
+                      cooldownOrCost: "冷却/消耗",
+                      effect: "效果",
+                      counterOrFlaw: "破绽",
+                    },
+                  ],
+                  items: [
+                    {
+                      name: "物品名",
+                      kind: "类别",
+                      effect: "效果",
+                      qty: 1,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+          null,
+          2,
+        ),
+      ].join("\n"),
+      userPrompt: JSON.stringify(
+        {
+          seedInput: input.seedInput,
+          worldLaws: input.draft.constitution.worldLaws,
+          factions: factions.map((f) => ({
+            id: f.id,
+            name: f.canonicalName,
+            brief: f.briefCard,
+          })),
+          existingCharacters: existingChars.map((c) => ({
+            id: c.id,
+            name: c.canonicalName,
+            tier: c.tier,
+            brief: c.briefCard,
+          })),
+          charactersNeedingLoadoutBackfill:
+            input.existingCharactersMissingLoadout.map((c) => ({
+              id: c.id,
+              name: c.canonicalName,
+              brief: c.briefCard,
+            })),
+          requiredNewCharactersInThisBatch: input.neededNewCount,
+          batchIndex: input.batchIndex,
+          ...(input.truthBible?.castRoleSlots?.length
+            ? {
+                assignedCastRoleSlotsFromTruthBible:
+                  input.truthBible.castRoleSlots
+                    .filter(
+                      (slot) =>
+                        !slot.suggestedName ||
+                        !existingNames.has(slot.suggestedName),
+                    )
+                    .slice(0, Math.max(input.neededNewCount + 2, 6)),
+                truthBibleCoreRules: input.truthBible.coreRuleExploits.map(
+                  (r) => `${r.ruleName}: ${r.tacticalUse}`,
+                ),
+              }
+            : {}),
+        },
+        null,
+        2,
+      ),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    const newEntities: EntityRecord[] = [];
+    const newFacts: TemporalFactRecord[] = [];
+    const effCh = input.draft.effectiveFromChapter ?? 0;
+
+    // 1. Backfill loadouts for existing core characters
+    for (const bf of Array.isArray(parsed.loadoutBackfills)
+      ? parsed.loadoutBackfills
+      : []) {
+      const eid = String(bf?.entityId ?? "").trim();
+      if (!eid || !existingIds.has(eid) || !bf.loadout) continue;
+      newFacts.push({
+        id: `fact_loadout_${eid}`,
+        subjectId: eid,
+        predicate: "custom_facet:character_loadout",
+        value: bf.loadout as any,
+        validFromChapter: effCh,
+        validToChapter: null,
+        provenance: {
+          sourceChapter: effCh,
+          evidenceQuote: "立项初始门派特性、技能列表与随身物品配置",
+        },
+      });
+      if (bf.factionId && existingIds.has(bf.factionId)) {
+        newFacts.push({
+          id: `fact_belong_${eid}`,
+          subjectId: eid,
+          predicate: "belongs_to",
+          objectEntityId: bf.factionId,
+          value: bf.factionId,
+          validFromChapter: effCh,
+          validToChapter: null,
+          provenance: {
+            sourceChapter: effCh,
+            evidenceQuote: "立项阵营归属",
+          },
+        });
+      }
+    }
+
+    // 2. Register new ensemble characters + their loadout/vital/faction facts
+    let seq = existingChars.length + 1;
+    for (const nc of Array.isArray(parsed.newCharacters)
+      ? parsed.newCharacters
+      : []) {
+      const name = String(nc?.canonicalName ?? "").trim();
+      if (!name || existingNames.has(name)) continue;
+      let id = String(nc?.id ?? `char_roster_${seq}`)
+        .trim()
+        .replace(/[^a-zA-Z0-9_]/g, "_");
+      if (!id.startsWith("char_")) id = `char_${id}`;
+      while (existingIds.has(id)) {
+        id = `${id}_${seq++}`;
+      }
+      existingIds.add(id);
+      existingNames.add(name);
+      seq++;
+
+      const tier: EntityRecord["tier"] =
+        nc.tier === "major" || nc.tier === "supporting" || nc.tier === "minor"
+          ? nc.tier
+          : "supporting";
+
+      newEntities.push({
+        id,
+        type: "character",
+        canonicalName: name,
+        aliases: Array.isArray(nc.aliases) ? nc.aliases.map(String) : [],
+        tier,
+        lifecycle: "active",
+        briefCard: String(nc.briefCard ?? `${name}（江湖玩家）`).slice(0, 140),
+        firstSeenChapter: effCh,
+        lastSeenChapter: effCh,
+      });
+
+      newFacts.push({
+        id: `fact_alive_${id}`,
+        subjectId: id,
+        predicate: "exists_status",
+        value: "alive",
+        validFromChapter: effCh,
+        validToChapter: null,
+        provenance: {
+          sourceChapter: effCh,
+          evidenceQuote: "开局活跃玩家初始状态",
+        },
+      });
+
+      if (nc.loadout) {
+        newFacts.push({
+          id: `fact_loadout_${id}`,
+          subjectId: id,
+          predicate: "custom_facet:character_loadout",
+          value: nc.loadout as any,
+          validFromChapter: effCh,
+          validToChapter: null,
+          provenance: {
+            sourceChapter: effCh,
+            evidenceQuote: `${name} 初始门派特性、完整技能表与随身物品配置`,
+          },
+        });
+      }
+
+      if (nc.factionId && existingIds.has(nc.factionId)) {
+        newFacts.push({
+          id: `fact_belong_${id}`,
+          subjectId: id,
+          predicate: "belongs_to",
+          objectEntityId: nc.factionId,
+          value: nc.factionId,
+          validFromChapter: effCh,
+          validToChapter: null,
+          provenance: {
+            sourceChapter: effCh,
+            evidenceQuote: `${name} 所属势力`,
+          },
+        });
+      }
+    }
+
+    return { newEntities, newFacts };
+  }
+
   async runOutlineDryRunner(input: {
     draft: CrystallizedBlueprintDraft;
     template: GenreBeatTemplate;
+    targetArcs?: CrystallizedBlueprintDraft["arcPlans"];
+    startStoryTime?: StoryTimeCoordinate;
     repairViolations?: DryRunViolation[];
+    previousCardsSummary?: string;
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
   }): Promise<ChapterOutlineCard[]> {
-    const targetArcs = input.draft.arcPlans.slice(0, 2);
+    const targetArcs =
+      input.targetArcs && input.targetArcs.length > 0
+        ? input.targetArcs
+        : input.draft.arcPlans.slice(0, 2);
     const parsed = await this.runIsolatedStructuredJson<{ cards?: ChapterOutlineCard[] }>({
       role: "director",
       baseSystemPrompt: [
-        "你是超长篇小说大纲预演规划师。在不生成任何正文的前提下，将前两幕（Arc 1..2）展开为逐章 ChapterOutlineCard[] 轻量章卡，交由确定性检查器 OutlineDryRunChecker 质检。",
-        "【硬性预演指标（逐条对照，违反任意条都会被打回重排！）】",
-        "1. 覆盖全部 targetArcs 的每一章（例如第1章到第16章，连续无遗漏）。",
-        "2. 每一章的 plannedDeltas 必须包含至少 1 条 irreversibility 为 'irreversible' 或 'info_shift' 的具体 StateDeltaSpec！禁止任何章原地空转。",
-        "3. stageId 必须来自 stageCatalog，且同一 stageId 绝对禁止连续出现超过 2 章；两幕累计使用至少 4 个不同舞台。",
-        "4. signatureActionTags 对同一高辨识度动作（如 SIGN_AGREEMENT / THIRD_PARTY_INTRUSION / PUBLIC_CONFRONTATION / CONFESSION_OR_KISS）必须遵守 4~6 章冷却期，禁止相邻或隔章复用。",
-        "5. emotionTarget.intensity (1..5) 必须呈波浪起伏，严禁连续 3 章相同强度；每一幕必须至少有 1 章峰值 >=4。",
-        `6. 双主角互动占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}%，且绝不允许连续 > ${input.template.structuralRules.maxChaptersWithoutPrimaryDelta} 章没有核心关系/情感主轴 Delta。`,
+        "你是超长篇小说大纲俯瞰排片师（Outline Dry-Runner）。在不生成任何正文的前提下，将 targetArcs 展开为逐章 ChapterOutlineCard[]，统筹时间跨度、连续事件簇 vs 跳时间节点、平缓/高潮波形、开篇切入/收尾模式与剧情驱动的视角切换。",
+        "【硬性排片指标（逐条对照，违反任意条都会被打回重排！）】",
+        "1. 覆盖全部 targetArcs 的每一章，连续无遗漏。",
+        "2. 每一章的 plannedDeltas 必须包含至少 1 条 irreversibility 为 'irreversible' 或 'info_shift' 的具体 StateDeltaSpec！禁止原地空转。",
+        "3. **时间流与日历推进（严禁全部挤在几天里，更严禁跳步撞钩！）**：必须严格对齐每幕 `timeSpanBudget`（expectedStartDay..expectedEndDay），显式交替安排 `timeFlowMode`：`'continuous_cluster'`（同日/次日连续事件群）、`'routine_skip'`（+3~14天日常跃迁）、`'time_jump_montage'`（+数周/数月/数年大跨度跳步），并为每章计算准确的 `targetStoryTime`（`day`、`period`、`calendarHint`）。**硬铁律 A（跳步前章必须收口）**：凡第 N+1 章为 `routine_skip` / `time_jump_montage` 或跨越 >= 7 天时，第 N 章的 `endingMode` **严禁**设为 `dramatic_hook` 或 `unresolved_action`，必须设为 `quiet_cut` 或 `dialogue_cutoff` 在当章完结即时场景！**硬铁律 B（日历连续）**：相邻章/相邻幕的 `calendarHint` 月份跨度必须与 `day` 差值数量级一致（禁止仅隔 1~5 天却跳 2 个月以上）。",
+        "4. **打破八股：开篇与收尾形态必须多样化**：显式安排 `openingMode`（`mid_action` / `dialogue_cut_in` / `aftermath_cut` / `slice_of_life_detail`）与 `endingMode`（`quiet_cut` / `dialogue_cutoff` / `unresolved_action` / `dramatic_hook`）。**禁止连续 3 章用同一种开篇模式，也禁止连续 3 章都挂 dramatic_hook**（连续叙事的日常/过渡章应以 `quiet_cut` 或 `dialogue_cutoff` 自然收束）。",
+        "5. **剧情驱动的视角调度（`povConfig`）**：以主角视角为主（`main_lead`），在需要打破单一视角疲劳、交代对手阴谋或制造信息差缝隙时安排 `co_lead` 或 `parallel_cutaway`（如反派/配角的半段暗线，可搭配 `narrativeFraming`: `'half_revealed_clue'` 或 `'misdirection_framing'`，并标明 `surfacePresentation` 与真实底牌 `underlyingTruth`）。",
+        "6. **三层配角与群演站位**：标明推进本集变化的 `focusCastIds`（核心角色/配角 ID）和营造氛围的非持久 `ambientCast`（如 `[\"食堂打饭大叔\", \"起哄队友\"]`）。",
+        "7. stageId 必须来自 stageCatalog，同一 stageId 禁止连续出现超过 2 章；signatureActionTags 遵守 4~6 章冷却期；emotionTarget.intensity 呈波浪起伏（不能连平 3 章，每幕至少 1 个峰值 >=4）；" +
+          (input.template.templateId === "romance_v1"
+            ? `双主角互动占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}% 且绝不允许连续 > ${input.template.structuralRules.maxChaptersWithoutPrimaryDelta} 章无主轴情感推进。`
+            : `群像多方对手戏占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}%，轮换调度 20+ 名不同性格角色出场（严禁全程只写两三个人）；**每隔 2~3 章必须安排一场具体的小冲突或小规模交锋**（实战展示不同门派技能与物品）；全书必须穿插 **>= 2 处 misdirection_framing 或 half_revealed_clue 公平误导/线索章**（明确给出读者可见的 surfacePresentation 误导表象与线索，以及后台真实的 underlyingTruth），并在核心规则（如实体保护期）与巅峰决战节点推向高潮！`),
         input.repairViolations?.length
-          ? `\n【上一轮大纲预演违规清单（必须彻底修正！）】\n${input.repairViolations.map((v) => `- [${v.ruleId}] ${v.chapterNumber ? `Ch.${v.chapterNumber} ` : ""}${v.message}`).join("\n")}`
+          ? `\n【上一轮大纲预演违规清单（必须精准修正以下具体章节！）】\n${input.repairViolations.map((v) => `- [${v.ruleId}] ${v.chapterNumber ? `Ch.${v.chapterNumber} ` : ""}${v.message}`).join("\n")}${
+              input.previousCardsSummary
+                ? `\n【上一轮各章强度/开合快照（对照精准微调违规章，切勿改崩其他合规章！）】\n${input.previousCardsSummary}`
+                : ""
+            }`
           : "",
         "只输出合法 JSON：{ \"cards\": ChapterOutlineCard[] }，每张卡片严格包含以下字段：",
         JSON.stringify(
           {
             cards: [
               {
-                chapterNumber: 1,
-                arcId: "arc_1_1",
+                chapterNumber: targetArcs[0]?.chapterRange[0] ?? 1,
+                arcId: targetArcs[0]?.arcId ?? "arc_1_1",
                 workingTitle: "暂定章名",
                 stageId: "loc_xxx",
                 participantIds: ["char_lead_a", "char_lead_b"],
-                conflictType: "误解碰撞/甜蜜试探",
+                focusCastIds: ["char_lead_a", "char_lead_b"],
+                ambientCast: ["起哄的两名队友"],
+                conflictType: "日常斗嘴试探",
+                timeFlowMode: "routine_skip",
+                targetStoryTime: {
+                  day: input.startStoryTime?.day ?? targetArcs[0]?.timeSpanBudget?.expectedStartDay ?? 1,
+                  period: "下午",
+                  periodOrder: 4,
+                  label: "第1天·下午",
+                  calendarHint: "九月上旬·午后",
+                },
+                pacingRole: "buildup",
+                openingMode: "dialogue_cut_in",
+                endingMode: "quiet_cut",
+                povConfig: {
+                  povEntityId: "char_lead_a",
+                  povMode: "main_lead",
+                  reason: "紧贴主视角推进互动",
+                },
+                narrativeFraming: "straight",
                 plannedDeltas: [
                   {
                     id: "delta_ch1_1",
@@ -949,14 +2051,14 @@ export class IsolatedRoleAgentRunner {
                   },
                 ],
                 emotionTarget: {
-                  chapterNumber: 1,
+                  chapterNumber: targetArcs[0]?.chapterRange[0] ?? 1,
                   primaryEmotion: "一见钟情的心动雀跃",
                   intensity: 3,
                   readerPayoff: "读者情绪回报",
                 },
                 signatureActionTags: [],
                 motifLabelsUsed: [],
-                hookType: "悬念或心动钩子",
+                hookType: "生活余韵",
                 summary: "20~40字本章核心推进",
               },
             ],
@@ -969,11 +2071,28 @@ export class IsolatedRoleAgentRunner {
         .join("\n"),
       userPrompt: JSON.stringify(
         {
+          timeHorizon: input.draft.authorProfile.timeHorizon,
+          startStoryTime: input.startStoryTime,
           targetArcs,
+          characterEntities: input.draft.seedEntities
+            .filter((e) => e.type === "character")
+            .map((e) => ({
+              id: e.id,
+              name: e.canonicalName,
+              tier: e.tier,
+              briefCard: e.briefCard,
+            })),
           characterCards: input.draft.authorProfile.characterCards,
           stageCatalog: input.draft.authorProfile.stageCatalog,
           motifBudget: input.draft.authorProfile.motifBudget,
           templateStructuralRules: input.template.structuralRules,
+          ...(input.draft.truthBible ?? input.draft.bookRoadmap.truthBible
+            ? {
+                truthBible:
+                  input.draft.truthBible ?? input.draft.bookRoadmap.truthBible,
+                seedForeshadowing: input.draft.seedForeshadowing,
+              }
+            : {}),
         },
         null,
         2,
@@ -984,33 +2103,92 @@ export class IsolatedRoleAgentRunner {
 
     const rawCards = Array.isArray(parsed.cards) ? parsed.cards : [];
     const fallbackStage = input.draft.authorProfile.stageCatalog?.[0]?.entityId ?? "loc_1";
-    return rawCards.map((c: any, idx: number) => ({
-      chapterNumber: Number(c?.chapterNumber ?? idx + 1),
-      arcId: String(c?.arcId ?? targetArcs[0]?.arcId ?? "arc_1_1"),
-      workingTitle: String(c?.workingTitle ?? `第${c?.chapterNumber ?? idx + 1}章`),
-      stageId: String(c?.stageId ?? c?.locationId ?? fallbackStage),
-      participantIds: Array.isArray(c?.participantIds)
-        ? c.participantIds.map(String)
-        : Array.isArray(c?.participants)
-          ? c.participants.map(String)
+    const defaultStartDay =
+      input.startStoryTime?.day ??
+      targetArcs[0]?.timeSpanBudget?.expectedStartDay ??
+      1;
+    const defaultLead =
+      input.draft.authorProfile.characterCards?.[0]?.entityId ??
+      input.draft.seedEntities.find((e) => e.type === "character")?.id ??
+      "char_lead_a";
+
+    return rawCards.map((c: any, idx: number) => {
+      const chNum = Number(c?.chapterNumber ?? (targetArcs[0]?.chapterRange[0] ?? 1) + idx);
+      const rawDay = Number(c?.targetStoryTime?.day);
+      const day = Number.isFinite(rawDay) && rawDay >= 1 ? rawDay : defaultStartDay + idx * 3;
+      const period = String(c?.targetStoryTime?.period ?? "下午");
+      return {
+        chapterNumber: chNum,
+        arcId: String(c?.arcId ?? targetArcs[0]?.arcId ?? "arc_1_1"),
+        workingTitle: String(c?.workingTitle ?? `第${chNum}章`),
+        stageId: String(c?.stageId ?? c?.locationId ?? fallbackStage),
+        participantIds: Array.isArray(c?.participantIds)
+          ? c.participantIds.map(String)
+          : Array.isArray(c?.participants)
+            ? c.participants.map(String)
+            : [],
+        focusCastIds: Array.isArray(c?.focusCastIds)
+          ? c.focusCastIds.map(String)
+          : undefined,
+        ambientCast: Array.isArray(c?.ambientCast)
+          ? c.ambientCast.map(String)
+          : undefined,
+        conflictType: String(c?.conflictType ?? "日常情感互动"),
+        timeFlowMode: (c?.timeFlowMode as TimeFlowMode | undefined) ?? "routine_skip",
+        targetStoryTime: {
+          day,
+          period,
+          periodOrder:
+            typeof c?.targetStoryTime?.periodOrder === "number"
+              ? c.targetStoryTime.periodOrder
+              : inferStoryPeriodOrder({ day, period, label: period }),
+          label: String(c?.targetStoryTime?.label ?? `第${day}天·${period}`),
+          calendarHint: c?.targetStoryTime?.calendarHint
+            ? String(c.targetStoryTime.calendarHint)
+            : undefined,
+        },
+        pacingRole: (c?.pacingRole as ChapterPacingRole | undefined) ?? "buildup",
+        openingMode:
+          (c?.openingMode as ChapterOpeningMode | undefined) ??
+          (["dialogue_cut_in", "mid_action", "aftermath_cut", "slice_of_life_detail"][idx % 4] as ChapterOpeningMode),
+        endingMode:
+          (c?.endingMode as ChapterEndingMode | undefined) ??
+          (["quiet_cut", "dialogue_cutoff", "unresolved_action", "dramatic_hook"][idx % 4] as ChapterEndingMode),
+        povConfig: c?.povConfig?.povEntityId
+          ? {
+              povEntityId: String(c.povConfig.povEntityId),
+              povMode: (c.povConfig.povMode as ChapterPovConfig["povMode"]) ?? "main_lead",
+              reason: c.povConfig.reason ? String(c.povConfig.reason) : undefined,
+            }
+          : {
+              povEntityId: defaultLead,
+              povMode: "main_lead",
+            },
+        narrativeFraming:
+          (c?.narrativeFraming as NarrativeFramingMode | undefined) ?? "straight",
+        surfacePresentation: c?.surfacePresentation
+          ? String(c.surfacePresentation)
+          : undefined,
+        underlyingTruth: c?.underlyingTruth
+          ? String(c.underlyingTruth)
+          : undefined,
+        plannedDeltas: Array.isArray(c?.plannedDeltas) ? c.plannedDeltas : [],
+        emotionTarget: {
+          chapterNumber: Number(c?.emotionTarget?.chapterNumber ?? chNum),
+          primaryEmotion: String(c?.emotionTarget?.primaryEmotion ?? "情感递进"),
+          intensity: (Number(c?.emotionTarget?.intensity ?? 3) as 1 | 2 | 3 | 4 | 5),
+          readerPayoff: String(c?.emotionTarget?.readerPayoff ?? "心动拉扯"),
+        },
+        signatureActionTags: Array.isArray(c?.signatureActionTags)
+          ? c.signatureActionTags.map(String)
           : [],
-      conflictType: String(c?.conflictType ?? "日常情感互动"),
-      plannedDeltas: Array.isArray(c?.plannedDeltas) ? c.plannedDeltas : [],
-      emotionTarget: {
-        chapterNumber: Number(c?.emotionTarget?.chapterNumber ?? c?.chapterNumber ?? idx + 1),
-        primaryEmotion: String(c?.emotionTarget?.primaryEmotion ?? "情感递进"),
-        intensity: (Number(c?.emotionTarget?.intensity ?? 3) as 1 | 2 | 3 | 4 | 5),
-        readerPayoff: String(c?.emotionTarget?.readerPayoff ?? "心动拉扯"),
-      },
-      signatureActionTags: Array.isArray(c?.signatureActionTags)
-        ? c.signatureActionTags.map(String)
-        : [],
-      motifLabelsUsed: Array.isArray(c?.motifLabelsUsed)
-        ? c.motifLabelsUsed.map(String)
-        : [],
-      hookType: String(c?.hookType ?? "情绪钩子"),
-      summary: String(c?.summary ?? c?.workingTitle ?? "推进主线情感"),
-    }));
+        motifLabelsUsed: Array.isArray(c?.motifLabelsUsed)
+          ? c.motifLabelsUsed.map(String)
+          : [],
+        hookType: String(c?.hookType ?? "生活余韵"),
+        summary: String(c?.summary ?? c?.workingTitle ?? "推进主线情感"),
+      };
+    });
   }
 
   // ==========================================================================
@@ -1398,6 +2576,8 @@ export class IsolatedRoleAgentRunner {
     invariantsSection: string;
     activeIndexSection: string;
     userPrompt: string;
+    hostRepetitionGuard?: RepetitionGuardReport;
+    prePlannedCard?: ChapterOutlineCard;
     rejectionFeedback?: string;
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
@@ -1409,9 +2589,9 @@ export class IsolatedRoleAgentRunner {
     const parsed = await this.runIsolatedStructuredJson<Partial<ChapterBrief>>({
       role: "director",
       baseSystemPrompt: [
-        "你是超长篇小说单章总导演。根据常驻铁律、ActiveIndex、当前卷幕目标与 StateDelta 池、可用舞台目录、上一章结尾定格锚点与反套路冷却雷达，输出严格的 ChapterBrief JSON（只输出合法 JSON）。",
-        "注意：participantIds 与 currentLocationId/stageId 必须使用 ActiveIndex 或 StageCatalog 中已存在的实体 ID（如 char_xxx, loc_xxx）。",
-        "强制要求：1) plannedDeltas 必须至少包含 1 条非 elastic 的不可逆或信息差变化；2) 必须给出 emotionTarget（primaryEmotion, intensity 1..5, readerPayoff）；3) 严禁选择 repetitionGuard.forcedStageCandidates 之外的饱和舞台或 bannedActionTags 中的冷却动作！",
+        "你是超长篇小说单章『分镜导演』（Storyboarding Director）。大纲排片层已经统筹好时间跨度、节奏角色、视角与开合模式，你的核心职责是严格落实这些全局坐标，把本章拆解成 2~4 个可拍可演的具体分镜（Scenes/Shots），让写手直接“看图说话”。",
+        "注意：participantIds / focusCastIds 与 currentLocationId/stageId 必须使用 ActiveIndex 或 StageCatalog 中已存在的实体 ID（如 char_xxx, loc_xxx）；临时路人/群众只写进 scene.ambientCast 字符串数组（严禁自造实体 ID）。",
+        "强制要求：1) 严格遵循 Pre-Planned ChapterOutlineCard 中的 targetStoryTime（不得缩回当天或乱跳）、openingMode、endingMode 与 povConfig；2) 若 remainingDeltas 非空，plannedDeltas 至少认领 1 条非 elastic 变化（若 remainingDeltas 已空，则严禁重演已执行里程碑）；3) 每镜必须写出 shotEntryPoint（直接切入动作或台词，避免风景起手）、focusCastIds 与潜台词；4) 严禁选择 repetitionGuard.forcedStageCandidates 之外的饱和舞台或 bannedActionTags 中的冷却动作！",
         "JSON 结构模板如下：",
         JSON.stringify(
           {
@@ -1422,8 +2602,14 @@ export class IsolatedRoleAgentRunner {
               workingTitle: "本章拟定标题",
               targetWordRange: [2200, 2800],
               pacingGoal: "本章叙事节奏目标",
+              pacingRole: "buildup",
             },
             stageId: "loc_xxx",
+            povConfig: {
+              povEntityId: "char_lead_a",
+              povMode: "main_lead",
+              reason: "主视角推进",
+            },
             emotionTarget: {
               chapterNumber: input.targetChapterNumber,
               primaryEmotion: "暧昧试探与克制心动",
@@ -1440,13 +2626,23 @@ export class IsolatedRoleAgentRunner {
                 fromState: "wary_allies",
                 toState: "unspoken_awareness",
                 irreversibility: "irreversible",
-                costOrTrigger: "雨夜共困故障电梯中的意外坦白",
+                costOrTrigger: "共同应对意外情况时的下意识偏袒",
               },
             ],
             signatureActions: ["ACTION_TAG"],
             continuityAnchor: {
-              timeGap: "与上一章的时间跨度",
-              targetExitHook: "章末必须留下的悬念钩子",
+              timeGap: "与上一章的时间跨度说明",
+              timeFlowMode: "routine_skip",
+              targetStoryTime: {
+                day: 12,
+                period: "下午",
+                periodOrder: 4,
+                label: "第12天·下午",
+                calendarHint: "九月下旬·晴",
+              },
+              openingMode: "dialogue_cut_in",
+              endingMode: "quiet_cut",
+              targetExitHook: "章末收尾落点（非折点章请自然收束，不必强拉悬念）",
             },
             beats: {
               coreProblemToSolve: "本章解决或推进的核心冲突",
@@ -1455,6 +2651,11 @@ export class IsolatedRoleAgentRunner {
                   sceneIndex: 1,
                   locationId: "loc_xxx",
                   participantIds: ["char_xxx"],
+                  focusCastIds: ["char_xxx"],
+                  ambientCast: ["排练室旁观的两名同学"],
+                  shotEntryPoint: "直接从角色开口打断或具体动作切入",
+                  shotExitPoint: "本镜收在动作落定或半句潜台词上",
+                  narrativeFraming: "straight",
                   sceneGoal: "场景目标",
                   conflictAndTension: "冲突张力点",
                   weightRatio: 1.0,
@@ -1516,22 +2717,55 @@ export class IsolatedRoleAgentRunner {
       onStream: input.onStream,
     });
 
+    const card = input.prePlannedCard;
+    const hostRg = input.hostRepetitionGuard;
+    const mergeArr = (a?: string[], b?: string[]): string[] =>
+      Array.from(new Set([...(a ?? []), ...(b ?? [])]));
+
+    const rawTargetTime =
+      parsed.continuityAnchor?.targetStoryTime ?? card?.targetStoryTime;
+    const normalizedTargetTime = rawTargetTime
+      ? {
+          day: Number(rawTargetTime.day) || card?.targetStoryTime?.day || 1,
+          period: rawTargetTime.period ?? "下午",
+          periodOrder:
+            typeof rawTargetTime.periodOrder === "number"
+              ? rawTargetTime.periodOrder
+              : inferStoryPeriodOrder(rawTargetTime),
+          label:
+            rawTargetTime.label ||
+            `第${Number(rawTargetTime.day) || 1}天·${rawTargetTime.period ?? "下午"}`,
+          calendarHint:
+            rawTargetTime.calendarHint ?? card?.targetStoryTime?.calendarHint,
+        }
+      : undefined;
+
     return {
       chapterTarget: {
         chapterNumber:
           parsed.chapterTarget?.chapterNumber ?? input.targetChapterNumber,
         volumeNumber: parsed.chapterTarget?.volumeNumber ?? 1,
-        arcId: parsed.chapterTarget?.arcId ?? "arc_1_1",
-        workingTitle: parsed.chapterTarget?.workingTitle ?? "无题",
+        arcId: parsed.chapterTarget?.arcId ?? card?.arcId ?? "arc_1_1",
+        workingTitle:
+          parsed.chapterTarget?.workingTitle ?? card?.workingTitle ?? "无题",
         targetWordRange: parsed.chapterTarget?.targetWordRange ?? [2200, 2800],
         pacingGoal: parsed.chapterTarget?.pacingGoal ?? "稳步推进主线冲突",
+        pacingRole: parsed.chapterTarget?.pacingRole ?? card?.pacingRole,
       },
       continuityAnchor: {
         prevExitState: parsed.continuityAnchor?.prevExitState,
-        timeGap: parsed.continuityAnchor?.timeGap ?? "紧接上文",
+        timeGap: parsed.continuityAnchor?.timeGap ?? "按大纲时间坐标推进",
+        timeFlowMode:
+          parsed.continuityAnchor?.timeFlowMode ?? card?.timeFlowMode,
+        targetStoryTime: normalizedTargetTime,
+        openingMode: parsed.continuityAnchor?.openingMode ?? card?.openingMode,
+        endingMode: parsed.continuityAnchor?.endingMode ?? card?.endingMode,
         targetExitHook:
-          parsed.continuityAnchor?.targetExitHook ?? "章末悬念收束",
+          parsed.continuityAnchor?.targetExitHook ??
+          card?.hookType ??
+          "自然收束",
       },
+      povConfig: parsed.povConfig ?? card?.povConfig,
       beats: {
         coreProblemToSolve:
           parsed.beats?.coreProblemToSolve ?? "推进当前幕核心问题",
@@ -1542,6 +2776,29 @@ export class IsolatedRoleAgentRunner {
               participantIds: Array.isArray(s.participantIds)
                 ? s.participantIds
                 : [],
+              focusCastIds: Array.isArray(s.focusCastIds)
+                ? s.focusCastIds
+                : undefined,
+              ambientCast: Array.isArray(s.ambientCast)
+                ? s.ambientCast.map(String)
+                : idx === 0
+                  ? card?.ambientCast
+                  : undefined,
+              shotEntryPoint: s.shotEntryPoint
+                ? String(s.shotEntryPoint)
+                : undefined,
+              shotExitPoint: s.shotExitPoint
+                ? String(s.shotExitPoint)
+                : undefined,
+              narrativeFraming:
+                s.narrativeFraming ??
+                (idx === 0 ? card?.narrativeFraming : undefined),
+              surfacePresentation:
+                s.surfacePresentation ??
+                (idx === 0 ? card?.surfacePresentation : undefined),
+              underlyingTruth:
+                s.underlyingTruth ??
+                (idx === 0 ? card?.underlyingTruth : undefined),
               sceneGoal: s.sceneGoal ?? "",
               conflictAndTension: s.conflictAndTension ?? "",
               weightRatio: s.weightRatio ?? 1,
@@ -1562,12 +2819,17 @@ export class IsolatedRoleAgentRunner {
       },
       plannedDeltas: Array.isArray(parsed.plannedDeltas)
         ? (parsed.plannedDeltas as StateDeltaSpec[])
-        : undefined,
-      emotionTarget: parsed.emotionTarget as ChapterEmotionTarget | undefined,
-      stageId: parsed.stageId ?? parsed.activeStageMap?.currentLocationId,
+        : card?.plannedDeltas,
+      emotionTarget:
+        (parsed.emotionTarget as ChapterEmotionTarget | undefined) ??
+        card?.emotionTarget,
+      stageId:
+        parsed.stageId ??
+        parsed.activeStageMap?.currentLocationId ??
+        card?.stageId,
       signatureActions: Array.isArray(parsed.signatureActions)
         ? parsed.signatureActions
-        : undefined,
+        : card?.signatureActionTags,
       foreshadowingDirectives: {
         mustPlant: Array.isArray(parsed.foreshadowingDirectives?.mustPlant)
           ? parsed.foreshadowingDirectives.mustPlant
@@ -1583,7 +2845,8 @@ export class IsolatedRoleAgentRunner {
         ? parsed.epistemicBoundaries
         : [],
       activeStageMap: {
-        currentLocationId: parsed.activeStageMap?.currentLocationId ?? "",
+        currentLocationId:
+          parsed.activeStageMap?.currentLocationId ?? card?.stageId ?? "",
         locationName: parsed.activeStageMap?.locationName ?? "",
         connectedLocationIds: Array.isArray(
           parsed.activeStageMap?.connectedLocationIds,
@@ -1602,26 +2865,34 @@ export class IsolatedRoleAgentRunner {
           : [],
       },
       repetitionGuard: {
-        recentTropeTagsToAvoid: Array.isArray(
+        recentTropeTagsToAvoid: mergeArr(
+          hostRg?.recentTropeTagsToAvoid,
           parsed.repetitionGuard?.recentTropeTagsToAvoid,
-        )
-          ? parsed.repetitionGuard.recentTropeTagsToAvoid
-          : [],
-        recentOpeningPatternsToAvoid: Array.isArray(
+        ),
+        recentOpeningPatternsToAvoid: mergeArr(
+          hostRg?.recentOpeningPatternsToAvoid,
           parsed.repetitionGuard?.recentOpeningPatternsToAvoid,
-        )
-          ? parsed.repetitionGuard.recentOpeningPatternsToAvoid
-          : [],
-        recentEndingHooksToAvoid: Array.isArray(
+        ),
+        recentEndingHooksToAvoid: mergeArr(
+          hostRg?.recentEndingHooksToAvoid,
           parsed.repetitionGuard?.recentEndingHooksToAvoid,
-        )
-          ? parsed.repetitionGuard.recentEndingHooksToAvoid
-          : [],
-        overusedPhrasesToBan: Array.isArray(
+        ),
+        overusedPhrasesToBan: mergeArr(
+          hostRg?.overusedPhrasesToBan,
           parsed.repetitionGuard?.overusedPhrasesToBan,
-        )
-          ? parsed.repetitionGuard.overusedPhrasesToBan
-          : [],
+        ),
+        bannedActionTags: mergeArr(
+          hostRg?.bannedActionTags,
+          parsed.repetitionGuard?.bannedActionTags,
+        ),
+        forcedStageCandidates: mergeArr(
+          hostRg?.forcedStageCandidates,
+          parsed.repetitionGuard?.forcedStageCandidates,
+        ),
+        cooledMotifLabels: mergeArr(
+          hostRg?.cooledMotifLabels,
+          parsed.repetitionGuard?.cooledMotifLabels,
+        ),
       },
       mandatoryBridgeDirectives: parsed.mandatoryBridgeDirectives,
       scaleConstraintNotes: Array.isArray(parsed.scaleConstraintNotes)
@@ -1659,16 +2930,18 @@ export class IsolatedRoleAgentRunner {
           ].join("\n")
         : input.compiledContext.userPromptPayload;
 
+    const wordRange = input.brief.chapterTarget.targetWordRange;
+    const midWords = Math.round((wordRange[0] + wordRange[1]) / 2);
     const raw = await this.runIsolatedAgent({
       role: "writer",
       baseSystemPrompt: [
-        "你是顶尖长篇小说主笔作家。你处于完全隔离的纯净创作窗口中。",
+        "你是顶尖长篇小说主笔作家。你处于完全隔离的纯净创作窗口中，任务是对着导演给的『分镜备忘录』看图说话、把戏拍实。",
         "【执行准则】",
-        "1. 你的核心任务是写出情节抓人、文风沉浸的高质量正文。本章正文必须充分展开，目标篇幅 2200 ~ 2800 字（中心 2500 字）。多写人物具体的肢体动作、空间温度感官与对话交锋，严禁提纲式概括剧情！",
-        "2. 叙事呼吸与体感准则：用视觉、触觉、环境参照物传递空间与时间变化（不写尺子式的厘米/毫米测量与机械报时）；通过小动作、停顿、视线错位（Show）展现情绪与心动波澜，不靠旁白直接替角色下结论（Tell）。",
-        "3. 人物对话必须带各自声线与潜台词；严格遵守信息差红线，未知秘密的角色绝不能流露全知视角。",
-        "4. 经典样本探索：动笔前可调用 1 次 `explore_classic_samples` 工具，按任务包第三部分给出的小说路径与行号范围（或前后滑动行号/检索情感关键词）阅读真人名作切片体会节奏；如需核对设定最多调用 1 次 `lookup_entity` 或 `search_memory`；切勿连续多次调用工具。",
-        "5. 完成正文后调用 submit_draft 工具提交，或直接输出本章正文内容（包含标题）。",
+        `1. 篇幅控制：目标篇幅 ${wordRange[0]} ~ ${wordRange[1]} 字（中心约 ${midWords} 字）。靠鲜活对话交锋与具体动作撑足戏份，严禁提纲式概括，更严禁靠风景起手和长篇心理独白凑字数！`,
+        "2. 严格遵从分镜的开篇切入（openingMode）与收尾落点（endingMode）：不要求写景时直接用动作或台词切入；不要求强悬念时自然落笔收尾，禁止每章结尾硬拗升华口号。",
+        "3. 对话与潜台词准则：角色说话带各自声线与潜台词，用小动作和互动（Show）传递情绪，不靠旁白直接替角色下结论（Tell）；善用分镜中的群演/氛围角色营造现场感。",
+        "4. 信息差与误导隔离：严格遵守信息差红线；遇到写一半留一半或误导镜头（misdirection_framing）时，只按表象演出，绝不泄漏后台底牌。",
+        "5. 经典样本探索：动笔前可调用 1 次 `explore_classic_samples` 工具体会真人名作对白与呼吸节奏；如需核对设定最多调用 1 次 `lookup_entity` 或 `search_memory`；完成后调用 `submit_draft` 工具提交（或直接输出含标题正文）。",
       ].join("\n"),
       systemSections: input.compiledContext.systemSections,
       userPrompt,
@@ -1679,7 +2952,16 @@ export class IsolatedRoleAgentRunner {
     });
 
     const submitted = input.getSubmittedDraft();
+    const targetStoryTime = input.brief.continuityAnchor.targetStoryTime;
     if (submitted) {
+      if (
+        targetStoryTime &&
+        submitted.exitAnchor?.storyTime &&
+        input.brief.povConfig?.povMode !== "parallel_cutaway" &&
+        submitted.exitAnchor.storyTime.day < targetStoryTime.day
+      ) {
+        submitted.exitAnchor.storyTime = { ...targetStoryTime };
+      }
       return submitted;
     }
 
@@ -1709,19 +2991,22 @@ export class IsolatedRoleAgentRunner {
     }
     const content = parsed.content ?? raw;
     const prevStoryTime = input.brief.continuityAnchor.prevExitState?.storyTime;
-    const fallbackStoryTime = prevStoryTime
-      ? {
-          day: prevStoryTime.day,
-          period: prevStoryTime.period ?? "夜晚",
-          periodOrder: inferStoryPeriodOrder(prevStoryTime),
-          label: prevStoryTime.label || `第${prevStoryTime.day}天·${prevStoryTime.period ?? "夜晚"}`,
-        }
-      : {
-          day: 1,
-          period: "夜晚",
-          periodOrder: 6,
-          label: "第1天·夜晚",
-        };
+    const fallbackStoryTime = targetStoryTime
+      ? { ...targetStoryTime }
+      : prevStoryTime
+        ? {
+            day: prevStoryTime.day,
+            period: prevStoryTime.period ?? "夜晚",
+            periodOrder: inferStoryPeriodOrder(prevStoryTime),
+            label: prevStoryTime.label || `第${prevStoryTime.day}天·${prevStoryTime.period ?? "夜晚"}`,
+            calendarHint: prevStoryTime.calendarHint,
+          }
+        : {
+            day: 1,
+            period: "夜晚",
+            periodOrder: 6,
+            label: "第1天·夜晚",
+          };
     return {
       title: parsed.title ?? input.brief.chapterTarget.workingTitle,
       content,
@@ -1757,20 +3042,26 @@ export class IsolatedRoleAgentRunner {
     }
 
     const spansList = input.report.offendingSpans
-      .slice(0, 15)
+      .slice(0, 18)
       .map(
         (s, idx) =>
-          `[病灶 ${idx + 1}] 原文：“${s.originalText}” | 问题分类：${s.category} | 诊断：${s.diagnostic}`,
+          `[病灶 ${idx + 1}] 原文：“${s.originalText}” | 问题分类：${s.category} | 严重度：${s.severity} | 诊断：${s.diagnostic}`,
       )
       .join("\n");
 
     const parsed = await this.runIsolatedStructuredJson<Partial<StyleEditProposal>>({
       role: "styleEditor",
       baseSystemPrompt: [
-        "你是专注于消除小说'AI味'的资深文学总监。你的任务是对纯代码风格扫描器检测出的具体病灶句子进行手术刀式的局部精修。",
+        "你是专注于消除小说'AI味'与'描写用力过猛'的资深文学总监。你的任务是对纯代码风格扫描器检测出的具体病灶句子进行手术刀式的局部精修。",
         "【修文绝对铁律】",
         "1. 严禁整章重写！你必须且只能针对下面给出的 offendingSpans 违规句子输出局部替换补丁。",
-        "2. 坚决切除'仿佛/一丝/不禁/深吸一口气/嘴角微扬/赫然'等典型低劣套话；消除病态精确的毫米/厘米测量与钟点报时（改为体感、目测与动作）；改写'不是……而是……'转折自嗨与作者越位式说教。",
+        "2. 按病灶分类精准施治：",
+        "   - `meta_leak`（元话术泄露，如'本卷终/任务完成/注：'）：将 `revised` 设为 `\"\"`（空字符串）彻底切除！",
+        "   - `modifier_overload`（多重定语堆砌/语义冲突）：执行**定语剥壳**！砍掉连串的“……的……的”，每个名词最多留 1 个核心特征，大胆使用干净的裸名词和短句，严禁换一批更华丽的形容词凑数！",
+        "   - `intensifier_overload`（程度副词或日常戏动作过载）：直接删去多余的“极为/格外/无比/近乎”，把日常戏里过猛的“骤然/死死/猝然/重重/狠狠”降级为自然平实的动作动词。",
+        "   - `low_dialogue`（大段纯心理旁白导致对白干瘪）：把该段压缩并改写为 2~4 个灵动短对白回合夹杂具体小动作，潜台词藏在话锋与停顿里，绝不让角色直白宣讲心理活动。",
+        "   - `word_count_overflow`（字数超标注水）：将该段冗长铺陈瘦身压缩 40% 以上，只留推进剧情的关键动作与信息。",
+        "   - `cliche` / `pathological_number` / `preachy_narrator` / `structural_pacing`：切除高频套话、机械数字、说教总结与“窗外暮色+哲理感悟”收尾。",
         "3. 保持原句的核心情节推进、出场角色真实姓名与关键剧情道具绝对不变，替换必须与上下文语境无缝嵌合！",
         "4. 必须只输出合法 JSON，结构如下：",
         JSON.stringify(
@@ -1778,7 +3069,7 @@ export class IsolatedRoleAgentRunner {
             replacements: [
               {
                 original: "原违规句子片段（必须精确匹配草稿中存在的子串）",
-                revised: "修润后的自然文学化表达",
+                revised: "修润后的自然简洁表达（切除 meta_leak 时传空字符串 \"\"）",
                 reason: "修改依据说明",
               },
             ],
@@ -1789,7 +3080,7 @@ export class IsolatedRoleAgentRunner {
         ),
       ].join("\n"),
       systemSections: {
-        role_duty: "你只负责局部切除AI病灶，绝不重写整章！",
+        role_duty: "你只负责局部切除AI病灶与定语减负，绝不重写整章！",
       },
       userPrompt: [
         "# 当前待局部精修的小说草稿",
@@ -1823,6 +3114,9 @@ export class IsolatedRoleAgentRunner {
 
   async runAuditor(input: {
     invariantsSection: string;
+    activeIndexSection?: string;
+    prevChapterTail?: string;
+    styleQualityReport?: ProseQualityReport;
     brief: ChapterBrief;
     draft: ChapterDraftPayload;
     participatingEntitiesSummary: string;
@@ -1832,28 +3126,64 @@ export class IsolatedRoleAgentRunner {
     const parsed = await this.runIsolatedStructuredJson<Partial<AuditReport>>({
       role: "auditor",
       baseSystemPrompt: [
-        "你是负责把关长篇小说逻辑连续性的审校官。你的核心职责是防止设定穿帮与恶性崩坏。",
-        "【判决准则（极其重要）】",
-        "1. 优先通过原则：超长篇小说追求稳步推进。只要草稿没有出现：已死之人行动、直接违反铁律/战力天花板、严重人物出戏崩坏(OOC)、或在对话中严重剧透信息差秘密等致命硬伤，**同时确实落实了 brief.plannedDeltas 与核心情绪体验（未原地拖延空转）**，verdict 判定为 PASS！普通的文笔润色建议或轻微节奏快慢绝不可作为驳回理由。",
-        "2. 若存在硬性设定冲突，或本章完全违背 brief.plannedDeltas 原地空转（例如计划关系破冰/关键交锋却写成了重复前章对话毫无推进），才判定为 MINOR_REVISION，并在 violations 中指明修改点（severity 标为 major 或 blocker）。",
-        "3. 只有当正文彻底偏离大纲场景、写成完全无关内容时，才判定为 REJECT_STRUCTURAL。",
+        "你是负责把关长篇小说逻辑连续性、叙事节奏与可读性的客观审校官。严禁凭主观好感放水，必须采用【基准 7.0 证据扣分制 + 木桶封顶律】逐项核查！",
+        "【客观扣分与驳回硬准则（每条违规必须给出正文原文证据）】",
+        "1. 元话术泄露（Blocker，直接封顶 <= 6.0 并判 MINOR_REVISION）：正文若出现任何‘本卷终 / 全书完 / 任务完成 / 请继续指引 / （注：正文…）’等非小说旁白，category='hard_law', severity='blocker'。",
+        "2. 跨章跳步断层与设定硬伤（Blocker，-1.5）：核查正文时间流逝与 brief.continuityAnchor.targetStoryTime、prevChapterTail 是否自洽；若本章距离上章跨越数周/数月却硬接上章当晚未完动作（或已死之人行动、违背铁律、信息差剧透、把 misdirection_framing 底牌当众戳破、关键道具来历/年级与已知设定明显冲突），category='continuity' 或 'epistemic_leak', severity='blocker'。",
+        "3. 潜台词变辩论赛与 OOC（Major，-0.5）：若角色在吵架或拉扯中直接用排比句/分析腔把 brief 里的 unspokenSubtext 当面背出来（替作者剖析心理动机），判 MINOR_REVISION，category='ooc', severity='major'。",
+        "4. 反套路与高潮防复刻（Major/Blocker，-1.0）：对照 ActiveIndex 中的 recentDigests、recentResolvedProblems 与 repetitionGuard.bannedActionTags，若本章把已解决的矛盾、已演过的公共大场面（如全校广播喊话）或告白/求婚换皮重演，判 MINOR_REVISION 或 REJECT_STRUCTURAL！",
+        "5. 文风用力过猛与字数/对白失衡（Major，-0.3~-0.5）：对照 styleQualityReport，若仍残留严重多重定语堆砌/语义打架、全章对白干瘪（<18%）且大段说教、字数注水超出上限 35% 以上、或违背 openingMode/endingMode，判 MINOR_REVISION 并指出具体需返工段落。",
+        "6. 判决门槛：从 7.0 起按证据扣分（亮点有原文证据最多 +0.2），**只有 auditScore >= 6.5 且不存在任何 blocker/major 违规时，才能判 PASS**！",
+        "7. 严格枚举约束：verdict 仅限 'PASS' | 'MINOR_REVISION' | 'REJECT_STRUCTURAL'；每个 violation.severity 必须严格为 'blocker' | 'major' | 'minor'（严禁写 high/medium/low！）；violation.category 仅限 'continuity' | 'ooc' | 'epistemic_leak' | 'hard_law' | 'foreshadowing' | 'pacing_or_cliche' | 'scale_inflation'。",
         "必须只输出如下结构的 AuditReport JSON：",
         JSON.stringify(
           {
             verdict: "PASS",
-            summary: "审校总结（只要无设定硬冲突，默认 PASS）",
-            violations: [],
+            auditScore: 7.2,
+            ceilingCapApplied: "",
+            summary: "基于基准7.0证据扣分制核查后的客观结论",
+            violations: [
+              {
+                category: "continuity",
+                severity: "major",
+                locationHint: "精确引用原文片段或段落位置",
+                description: "客观问题描述",
+                fixInstruction: "具体可执行的局部修改指令",
+              },
+            ],
           },
           null,
           2,
         ),
+        "（无违规时 violations 输出空数组 []，ceilingCapApplied 留空字符串。）",
       ].join("\n"),
       systemSections: {
         invariants: input.invariantsSection,
+        ...(input.activeIndexSection ? { active_index: input.activeIndexSection } : {}),
       },
       userPrompt: JSON.stringify(
         {
           brief: input.brief,
+          prevChapterTail: input.prevChapterTail,
+          styleQualityReport: input.styleQualityReport
+            ? {
+                aiToneScore: input.styleQualityReport.aiToneScore,
+                dialogueRatio: input.styleQualityReport.dialogueRatio,
+                singleSentenceParagraphRatio:
+                  input.styleQualityReport.singleSentenceParagraphRatio,
+                modifierStackPerThousandWords:
+                  input.styleQualityReport.modifierStackPerThousandWords,
+                intensifierPerThousandWords:
+                  input.styleQualityReport.intensifierPerThousandWords,
+                melodramaVerbPerThousandWords:
+                  input.styleQualityReport.melodramaVerbPerThousandWords,
+                metaLeakHits: input.styleQualityReport.metaLeakHits,
+                wordCount: input.styleQualityReport.wordCount,
+                wordCountOverflowRatio:
+                  input.styleQualityReport.wordCountOverflowRatio,
+                offendingSpansCount: input.styleQualityReport.offendingSpans.length,
+              }
+            : undefined,
           participatingEntitiesSummary: input.participatingEntitiesSummary,
           draft: input.draft,
         },
@@ -1864,10 +3194,71 @@ export class IsolatedRoleAgentRunner {
       onStream: input.onStream,
     });
 
+    const normalizeSeverity = (
+      raw: unknown,
+    ): "blocker" | "major" | "minor" => {
+      const s = String(raw ?? "").trim().toLowerCase();
+      if (s === "blocker" || s === "critical" || s === "high" || s === "severe" || s === "error") {
+        return "blocker";
+      }
+      if (s === "major" || s === "medium" || s === "moderate" || s === "warn" || s === "warning") {
+        return "major";
+      }
+      return "minor";
+    };
+
+    const allowedCategories = new Set([
+      "continuity",
+      "ooc",
+      "epistemic_leak",
+      "hard_law",
+      "foreshadowing",
+      "pacing_or_cliche",
+      "scale_inflation",
+    ]);
+
+    const normalizedViolations = Array.isArray(parsed.violations)
+      ? parsed.violations.map((v: any) => ({
+          category: (allowedCategories.has(String(v?.category))
+            ? String(v.category)
+            : "continuity") as AuditReport["violations"][number]["category"],
+          severity: normalizeSeverity(v?.severity),
+          locationHint: String(v?.locationHint ?? "待核查段落"),
+          description: String(v?.description ?? "审校检出问题"),
+          fixInstruction: String(v?.fixInstruction ?? "按审校意见修订对应段落"),
+        }))
+      : [];
+
+    const rawVerdict = String(parsed.verdict ?? "PASS").trim().toUpperCase();
+    const verdict: AuditReport["verdict"] =
+      rawVerdict === "REJECT_STRUCTURAL"
+        ? "REJECT_STRUCTURAL"
+        : rawVerdict === "MINOR_REVISION"
+          ? "MINOR_REVISION"
+          : "PASS";
+
+    // Defensive synthesis: if verdict is non-PASS but model omitted violations array, ensure revision has concrete feedback
+    if (verdict !== "PASS" && normalizedViolations.length === 0) {
+      normalizedViolations.push({
+        category: "continuity",
+        severity: verdict === "REJECT_STRUCTURAL" ? "blocker" : "major",
+        locationHint: "全章",
+        description: parsed.summary ?? "审校未通过，请按摘要修订",
+        fixInstruction: parsed.summary ?? "逐项排查并修复审校摘要中指出的问题",
+      });
+    }
+
     return {
-      verdict: parsed.verdict ?? "PASS",
-      summary: parsed.summary ?? "审校通过",
-      violations: Array.isArray(parsed.violations) ? parsed.violations : [],
+      verdict,
+      summary: parsed.summary ?? (verdict === "PASS" ? "审校通过" : "审校未通过"),
+      violations: normalizedViolations,
+      auditScore:
+        typeof parsed.auditScore === "number" && Number.isFinite(parsed.auditScore)
+          ? Math.max(0, Math.min(10, Math.round(parsed.auditScore * 100) / 100))
+          : undefined,
+      ceilingCapApplied: parsed.ceilingCapApplied
+        ? String(parsed.ceilingCapApplied)
+        : undefined,
     };
   }
 
@@ -1881,6 +3272,7 @@ export class IsolatedRoleAgentRunner {
     existingEntitiesSummary: string;
     facetRegistry: FacetDefinition[];
     activeForeshadowingSummary: string;
+    verifierFeedback?: string;
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
   }): Promise<ChapterMemoryProposal> {
@@ -1891,11 +3283,13 @@ export class IsolatedRoleAgentRunner {
         "你是超长篇小说时序状态与记忆抽取器。从已通过审校的本章终稿中抽取 ChapterMemoryProposal JSON（只输出合法 JSON）。",
         "铁律：",
         "1. 所有 factTransitions 与 foreshadowingUpdates 必须附带真实的原文引用 evidenceQuote（严禁留空）。",
-        "2. factTransitions 中的 predicate 严格限制为 7 个通用谓词（'exists_status' | 'located_at' | 'belongs_to' | 'controls_or_holds' | 'relation' | 'knows' | 'personality_phase'）或已注册的 'custom_facet:<facetKey>'，严禁自造 holds_item / status / signed_by 等非标谓词！",
-        "3. newEntities 只允许注册跨章节长期复用的新角色（type='character'）、新舞台地点（type='location'，ID以 loc_ 开头）、新组织（type='faction'，ID以 org_ 开头）或核心关键信物（type='artifact'，ID以 item_ 开头）；一次性普通纸质回执/传真/临时协议严禁注册进 newEntities！",
-        "4. chapterDigest 必须同时填写剧情推进（oneLineHook / resolvedProblems）与情感双轴（relationshipShift：本章双主角关系/心动/防线发生了什么变化；emotionalResidue：章末留给下一章的情绪余温与距离）。",
-        "5. 对照 userPrompt 中的 foreshadowingDirectives（mustPlant / mustHint / mustPayOff），凡在本章正文中已落地的伏笔，必须在 foreshadowingUpdates 中逐条输出对应的 'plant' | 'hint' | 'pay_off' 记录！",
-        "6. 如果某个 custom_facet:<facetKey> 要求 requireCausalEvent: true，则必须在 timelineEvents 中同步记录一条包含该 subjectId 且 facetTargetKeys 包含该 facetKey 的因果事件，且 custom_facet 的 value 必须严格取自该 facet 的 orderedValues（不得跨多级跳变或超出本卷上限）。",
+        "2. factTransitions 中的 predicate 严格限制为 8 个通用谓词（'exists_status' | 'located_at' | 'belongs_to' | 'controls_or_holds' | 'relation' | 'knows' | 'belief' | 'personality_phase'）或已注册的 'custom_facet:<facetKey>'，严禁自造非标谓词！",
+        "3. **反误导铁律**：遇到分镜标注为 misdirection_framing / half_revealed_clue 或反派撒谎/烟雾弹时，**绝对禁止把表面误导写入客观 factTransitions**！角色误信的假象只能记作 predicate='belief'，悬疑烟雾弹请在 foreshadowingUpdates 中标明 isMisdirection: true 及真实底牌 underlyingTruth。",
+        "4. **群演零污染铁律**：newEntities 只允许注册跨章节长期复用的核心新角色（type='character'）、新舞台地点（loc_）、新组织（org_）或核心关键信物（item_）；分镜中的 ambientCast 临时群演/路人以及一次性纸质回执/传真严禁注册进 newEntities！",
+        "5. chapterDigest 必须同时填写剧情推进（oneLineHook / resolvedProblems）与情感双轴（relationshipShift / emotionalResidue）。",
+        "6. 对照 userPrompt 中的 foreshadowingDirectives（mustPlant / mustHint / mustPayOff），凡在本章正文中已落地的伏笔，必须在 foreshadowingUpdates 中逐条输出对应的 'plant' | 'hint' | 'pay_off' 记录！",
+        "7. 如果某个 custom_facet:<facetKey> 要求 requireCausalEvent: true，则必须在 timelineEvents 中同步记录一条包含该 subjectId 且 facetTargetKeys 包含该 facetKey 的因果事件，且 custom_facet 的 value 必须严格取自该 facet 的 orderedValues（双主角关系轴如 intimacy 发生推进时，请同步更新双方实体或保持一致）。",
+        "8. 若输入中包含 `verifierFeedback`（确定性校验驳回反馈），说明上次抽取的字段/步长或引用有误：请严格对照反馈中的当前有效值域与最大允许步长调整 `factTransitions` / `timelineEvents` / `evidenceQuote`。",
         "JSON 结构模板如下：",
         JSON.stringify(
           {
@@ -1983,12 +3377,22 @@ export class IsolatedRoleAgentRunner {
           chapterTarget: input.brief.chapterTarget,
           plannedDeltas: input.brief.plannedDeltas ?? [],
           emotionTarget: input.brief.emotionTarget,
+          povConfig: input.brief.povConfig,
+          targetStoryTime: input.brief.continuityAnchor.targetStoryTime,
+          sceneFramings: input.brief.beats.scenes.map((s) => ({
+            sceneIndex: s.sceneIndex,
+            ambientCast: s.ambientCast,
+            narrativeFraming: s.narrativeFraming,
+            surfacePresentation: s.surfacePresentation,
+            underlyingTruth: s.underlyingTruth,
+          })),
           foreshadowingDirectives: input.brief.foreshadowingDirectives,
           prevExitState: input.brief.continuityAnchor.prevExitState,
           draft: input.draft,
           existingEntitiesSummary: input.existingEntitiesSummary,
           facetRegistry: input.facetRegistry,
           activeForeshadowingSummary: input.activeForeshadowingSummary,
+          ...(input.verifierFeedback ? { verifierFeedback: input.verifierFeedback } : {}),
         },
         null,
         2,
@@ -2001,10 +3405,25 @@ export class IsolatedRoleAgentRunner {
       input.facetRegistry.map((f) => [f.facetKey, f]),
     );
 
-    // Ensure storyTime in exitAnchor never regresses behind prevExitState due to LLM omission
+    // Enforce storyTime monotonicity & targetStoryTime floor from Director/Outline
     const rawExitAnchor = parsed.exitAnchor ?? input.draft.exitAnchor;
     const prevTime = input.brief.continuityAnchor.prevExitState?.storyTime;
-    if (prevTime && rawExitAnchor.storyTime) {
+    const targetTime = input.brief.continuityAnchor.targetStoryTime;
+    const isParallel = input.brief.povConfig?.povMode === "parallel_cutaway";
+
+    if (targetTime && rawExitAnchor.storyTime && !isParallel) {
+      if (rawExitAnchor.storyTime.day < targetTime.day) {
+        rawExitAnchor.storyTime.day = targetTime.day;
+        rawExitAnchor.storyTime.period = targetTime.period ?? rawExitAnchor.storyTime.period;
+        rawExitAnchor.storyTime.periodOrder =
+          targetTime.periodOrder ?? inferStoryPeriodOrder(targetTime);
+        rawExitAnchor.storyTime.label = targetTime.label;
+      }
+      if (!rawExitAnchor.storyTime.calendarHint && targetTime.calendarHint) {
+        rawExitAnchor.storyTime.calendarHint = targetTime.calendarHint;
+      }
+    }
+    if (prevTime && rawExitAnchor.storyTime && !isParallel) {
       if (rawExitAnchor.storyTime.day < prevTime.day) {
         rawExitAnchor.storyTime.day = prevTime.day;
       }
@@ -2018,6 +3437,10 @@ export class IsolatedRoleAgentRunner {
         }
       }
     }
+
+    const ambientNames = new Set(
+      input.brief.beats.scenes.flatMap((s) => s.ambientCast ?? []).map((n) => n.trim()),
+    );
 
     // Backfill foreshadowingUpdates from brief.foreshadowingDirectives if Extractor omitted them
     const rawFsUpdates = (
@@ -2131,7 +3554,11 @@ export class IsolatedRoleAgentRunner {
             briefCard: (e["briefCard"] as string | undefined) ?? canonicalName,
           };
         })
-        .filter((e) => !isDisposablePaperArtifactName(e.id, e.canonicalName)),
+        .filter(
+          (e) =>
+            !isDisposablePaperArtifactName(e.id, e.canonicalName) &&
+            !ambientNames.has(e.canonicalName.trim()),
+        ),
       lifecycleUpdates: (Array.isArray(parsed.lifecycleUpdates)
         ? parsed.lifecycleUpdates
         : []

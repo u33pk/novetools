@@ -17,6 +17,7 @@ import type {
   WikiPageRecord,
 } from "./memory.js";
 import type {
+  BlueprintDepthMode,
   BlueprintRunMode,
   BlueprintRunRecord,
   BlueprintRunStage,
@@ -144,6 +145,7 @@ export interface BlueprintControllerFacade {
     triggerSource: BlueprintTriggerSource;
     initialInput?: string;
     interactionMode?: GenesisInteractionMode;
+    blueprintDepth?: BlueprintDepthMode;
     creativeLiberty?: CreativeLibertyLevel;
     templateId?: string;
   }): Promise<BlueprintRunRecord>;
@@ -151,6 +153,7 @@ export interface BlueprintControllerFacade {
     runId: string,
     pitchId: string,
     feedback?: string,
+    depthOverride?: "light" | "writers_room",
   ): Promise<BlueprintRunRecord>;
   reviseSampleProse(
     runId: string,

@@ -300,9 +300,114 @@ export interface GenreBeatTemplate {
 - `src/outline/cooldown-tracker.ts`：动作冷却、舞台轮换与 `MotifBudget` 计算器
 
 ### 8.5 量化验收基线（30 章言情回归测试目标）
-以此前失败的《谈判桌下的风平浪静》（30 章综合 `4.67/10`）作为对照基准，v2 架构在 `autopilot_test` 默认全自动流程下的刚性验收指标为：
+以此前失败的《谈判桌下的风平浪静》（30 章综合 `4.67/10`）与《盛夏栀子信》（30 章综合 `5.33/10`）作为对照基准，v2/v3 架构在 `autopilot_test`（含 `SimulatedAuthorAgent` 全流程模拟讨论）下的刚性验收指标为：
 - 单幕平均章数：`6 ~ 10` 章（彻底消除 20 章单幕）；
-- 不可逆 `StateDelta` 覆盖率：`100%` 章节有实质推进（无连续 2 章关系零推进）；
-- 前 30 章独立物理舞台数：`>= 6` 个，单舞台连续不超 `2` 章；
-- 单一核心动作（如签协议/反派推门）30 章累计出现 `<= 4` 次，且间隔均满足冷却期；
+- 时间跨度真实性：30 章校园言情不再出现“11天求婚”式塌缩，严格遵循立项确立的跨学期/半年~一年以上 `TimeHorizonSpec`，`targetStoryTime` 与正文叙述 100% 对齐；
+- 角色生态与多人场景：开书具备 `3~4` 核心角色 + `>=4` 常驻生活圈配角，多人场景使用 `focusCast` + 非持久 `ambientCast`，实体库零群演污染；
+- 章节形态与文风去 AI 味：告别“风景起手 + 大量心理 + 强迫式升华钩子”八股，对白占比稳定落在 `StyleDNA` 区间（`>= 28%`），`STYLE_EDITING` 有效介入，0 误导写入客观事实；
+- 不可逆 `StateDelta` 覆盖率：`100%` 章节有实质推进（无连续 2 章关系零推进，无已完结 Delta 重演）；
 - 独立 3 视角 Subagent 盲评加权总分目标：`>= 7.5 / 10`（心动度 `>= 7.0`、去循环/起伏度 `>= 7.5`）。
+
+---
+
+## 9. v3 架构升级：俯瞰定时间与节奏、分镜导演、三层配角、误导隔离与无人值守模拟讨论
+
+针对 30 章实测复盘暴露出的**时间轴塌缩（11天求婚）、3人孤岛、每章风景+心理+升华钩子套路、14章后无预演裸奔、以及无人值守模式缺乏真实协商能力**，确立以下升级铁律：
+
+### 9.1 全书时间总盘子与幕级时间预算（Time Horizon）
+1. **立项期定盘（题材无关）**：
+   - `AuthorProfile` 与 `BookRoadmap` 必须包含 `timeHorizon: { totalValue, unit: "days" | "months" | "years" | "centuries" | "millennia", startCalendarLabel, rationale, source }`。
+   - 若用户未明确指定跨度（例如修真未写多少年、言情未写几年），由 `IdeationAgent` 在生成 3 组提案时按题材常理主动提案（如校园言情 10~18 个月、修真数千年），并经用户或 `SimulatedAuthorAgent` 讨论确认后写死。
+2. **卷/幕分级预算与 `targetStoryTime` 透传**：
+   - `VolumePlan` 与 `ArcPlan` 必须声明 `timeSpanBudget: { expectedStartDay, expectedEndDay, startCalendarLabel, endCalendarLabel }`。
+   - 故事内时间坐标 `StoryTimeCoordinate` 扩展 `calendarHint?: string`，并在 `ChapterOutlineCard` 与 `ChapterBrief` 中直接携带结构化 `targetStoryTime`，由宿主层硬同步至 `Writer` 与 `Extractor`，杜绝“时间跨度写在文本里、数据库还停在当天”的撕裂。
+
+### 9.2 俯瞰排片（Arc / Rolling Dry-Run）与分镜导演（Director）彻底分工
+只有具备全局视角的**大纲/幕级排片层**才能决定全书时间流与节奏波形；单章 `Director` 必须退位为**分镜导演（Storyboarding）**：
+
+| 决策项 | 唯一决策者 | 具体产出字段 |
+| :--- | :--- | :--- |
+| **连续事件簇 vs 跳时间节点** | 俯瞰大纲 / 滚动 `OutlineDryRun` | `timeFlowMode`: `"continuous_cluster"`（同日/次日连续事件群）\| `"routine_skip"`（+数天至两周日常留白）\| `"time_jump_montage"`（+数周/数月/数年大跨度跳步）+ 精确 `targetStoryTime` |
+| **平缓 / 蓄势 / 高潮 / 余韵波形** | 俯瞰大纲 / 滚动 `OutlineDryRun` | `pacingRole`: `"daily_breather"` \| `"buildup"` \| `"climax_cluster"` \| `"aftermath"` |
+| **开篇切入与收尾形态（破八股）** | 俯瞰大纲 + 冷却账本 | `openingMode`: `"mid_action"` \| `"dialogue_cut_in"` \| `"aftermath_cut"` \| `"slice_of_life_detail"`；`endingMode`: `"quiet_cut"` \| `"dialogue_cutoff"` \| `"unresolved_action"` \| `"dramatic_hook"`（强钩子仅限折点/幕末，禁止每章强上） |
+| **剧情驱动的视角切换** | 俯瞰大纲（非机械每 N 章） | `povConfig`: `{ povEntityId, povMode: "main_lead" | "co_lead" | "parallel_cutaway", reason }`（在埋设阴谋、制造信息差或打破单视角审美疲劳时按剧情缝隙插入） |
+| **单章拆场与拆分镜** | 单章 `Director` | 严格服从章卡的时间、视角与开合模式，将本章拆为 2~4 个具体分镜（起止画面、`focusCast` vs `ambientCast`、台词潜台词、信息差红线） |
+| **对着分镜“看图说话”** | `Writer` | 照分镜把画面、动作与对话拍活，不再自编时间跨度、不再风景起手、不靠大段心理总结注水 |
+
+### 9.3 非群像剧的三层人物生态与零污染群演
+1. **L1 角色门禁升级**：开书至少包含 `3~4` 名核心人物（完整 `CharacterDeepCard` + 长篇 `Wiki`）与 **`>= 4` 名常驻生活圈配角**（`supporting` / `minor`，例如室友、队友、导师、对手跟班，仅建轻量定位卡与一句话声线）。
+2. **写手上下文分级披露**：`ContextCompiler` 对 `supporting`/`minor` 配角仅渲染 1~2 行轻量信息，不展开心理档案与长篇 Wiki，保证多人同框时主角焦点不散、Token 不爆。
+3. **非持久场景群演（`ambientCast`）**：分镜允许声明本场临时路人/群众（如“食堂打饭阿姨、起哄的体院替补、答辩评审组”），写手据此写出热闹环境氛围，但 **`Extractor` 严禁将临时群演注册进 `entities` 与 `wiki_pages`**。
+
+### 9.4 他视角缝隙与“可误导、绝不把误导当事实”的记忆隔离
+1. **分镜级 `narrativeFraming` 契约**：允许大纲/导演在阴谋线或缝隙插叙中标注 `"half_revealed_clue"`（反派半段对话、写一半留一半）或 `"misdirection_framing"`（表面带误导性的烟雾弹），并要求同时记录：
+   - `surfacePresentation`：正文里真正演给读者看的半句话或误导表象；
+   - `underlyingTruth`：后台真实的客观底牌。
+2. **记忆抽取与编译防自骗**：
+   - `Extractor` 严禁将反派谎言、未证实谣言或故意误导的半句话写入客观 `temporal_facts`；这类信息只允许记为特定角色的 `belief`（主观误判）或带 `isMisdirection: true` + `underlyingTruth` 的 `foreshadowing` 条目；
+   - `ContextCompiler` 注入前文背景时，明确区隔客观事实与烟雾弹，防止后续写手把误导当成既定事实继续写作。
+3. **平行视角时间校验放行**：`CanonVerifier` 在 `povMode === "parallel_cutaway"` 时，允许章节故事时间在受控窗口内与上一章重叠（同一天更早时段），不误判为 `STORY_TIME_REGRESSION`。
+
+### 9.5 滚动 `OutlineDryRun` 与“时间预算偏离 → 自动进变轨讨论状态机”
+1. **第 3 幕起滚动排片**：每当章节推进即将跨入尚未预演的新幕（如从第 2 幕进第 3 幕，或 1000 章长篇的任意后续幕）前，宿主自动结合最新 `ActiveIndex`、上幕 `ArcSummary` 与剩余卷时间预算，触发一次该幕的 **`OutlineDryRun`** 排片并校验，彻底消除第 14 章以后的无纲裸奔。
+2. **偏离不静默顺延，强制触发 `amendment` 重审讨论**：
+   - 当滚动排片前或单章提交后，系统检测到实际消耗 `storyTime` 或剧情节奏与原定 `VolumePlan.timeSpanBudget` 偏离超过阈值（如某事件拖成数月导致后续时间兜不住，或提前耗尽全卷时间预算）时，**严禁悄悄修改目标时间顺延**；
+   - 立即将书级状态置为 `BLUEPRINT_LOCKED`，拉起 `blueprint_runs(mode: "amendment", triggerSource: "time_budget_drift")`，携带时间偏差诊断报告进入设定讨论与重审节点，显式裁决：**调整后续大纲时间跨度/节拍（`revise_proposal`）**、**插桥段过渡追平（`diegetic_bridge`）**，还是**受控回滚重写（`controlled_rewind_or_retcon`）**。
+
+### 9.6 无人值守模式（`autopilot_test`）：`SimulatedAuthorAgent` 全真模拟讨论
+为真实检验无人值守模式在复杂长篇中的决策质量与上限，**废除 `autopilot_test` 下的硬编码自动选第一项与自动盲签**：
+- 新增隔离角色 **`SimulatedAuthorAgent`（模拟作者代理）**，专门在 `autopilot_test` 模式下扮演挑剔且有审美坚持的人类作者：
+  1. **立项阶段**：审阅 3 组提案，质疑不合理的 `TimeHorizonSpec` 或单薄的配角圈，与 `IdeationAgent` 进行 1~2 轮真实协商后提出具体调整意见并选定提案；
+  2. **样章试笔阶段**：从读者手感出发审读样章（挑出过度风景描写、心理说教或冷感工业糖精），给出具体返修意见；
+  3. **中途变轨/时间偏离/冲突节点**：在 `IDEATING` / `RESOLVING_CONFLICT` 阶段接收前文事实、时间偏差或冲突报告，与系统协商后自主拍板“改大纲 / 圆谎过渡 / 回滚重写”；
+  4. **Pre-flight 签字**：核验白皮书所有门禁与 `author_given` 保真度后再批准落库。
+- 全程协商对话完整写入 `blueprint_runs.dialogueHistory`，用于客观评估无人值守模式的真实能力。
+
+---
+
+## 10. v4 跳步接缝防撕裂、日历连续性与全卷大场面去重
+
+针对 30 章 v3 实测中暴露的跨跳步吞悬念（Ch.21→22、Ch.26→27）、跨幕日历断层（Day 450 十一月 → Day 451 次年三月）、同卷重复大场面（两次全校广播喊话）及 `ActiveIndex` 漏第二主角/超预算问题，补充以下硬约束：
+
+1. **跳步前章强制收口（`TIME_JUMP_UNCLOSED_PREV_HOOK`）**：在 `checkOutlineDryRun` 中，只要第 `N+1` 章为 `routine_skip` / `time_jump_montage` 或跨越 `>= 7` 天（且非 `parallel_cutaway`），第 `N` 章的 `endingMode` 严禁为 `dramatic_hook` 或 `unresolved_action`，必须在当章内自然收口（`quiet_cut` / `dialogue_cutoff`）。
+2. **大跳步上下文去尾段隔离**：当第 `N` 章与第 `N-1` 章跨越 `>= 7` 天（或 `time_jump_montage`）且非平行视角时，`ContextCompiler` 不再把上章末 700 字原文作为“开头接点”注入写手窗口，改为注入《时间跨越过渡说明》，彻底阻断写手把数月后的新场景错写成上一晚动作的续拍。
+3. **日历与天数连续性门禁（`CALENDAR_DAY_DISCONTINUITY`）**：`evaluateGenesisSlotGate` 与 `checkOutlineDryRun` 同步核验相邻幕与相邻章的 `calendarHint` 月份跨度与 `day` 差值是否数量级自洽（拦截仅隔 1~5 天却跨 2 个月以上的断层）。
+4. **全卷大场面台账与静态硬事实锁**：`computeRuntimeOutlineGuards` 回溯当前卷全部 `ChapterDigest` 识别标志性公共大场面并施加全卷冷却；立项阶段要求把核心人物基准周期锚点与关键信物唯一出处钉入 `seedFacts` / `briefCard`；`ActiveIndexBuilder` 汇总全部 `protagonist` 并在超 `2500 tokens` 时多级裁剪直至严格达标。
+
+---
+
+## 11. v4.5 复杂立项：确定性复杂度分诊与多 Agent 对抗编剧室（Adversarial Writers' Room）
+
+针对多势力阴谋、公平误导推理、强世界规则博弈（如 1 小时尸体保护期）及 `>= 12~20+` 人带完整技能/物品/门派配置的复杂题材，单轮对话立项极易产出“降智阴谋、误导一眼穿帮或线索不公平可推、扩员人物与主线两张皮”的缺陷。系统引入**复杂度自适应分诊 + 4 岗隔离对抗编剧室**：
+
+### 11.1 谁来判定“轻立项”还是“重立项”？（两级判定 + 可覆盖）
+判定发生在 **`PROPOSING_PITCHES` 提案生成之后**（而非仅靠用户输入的第一句话）：
+1. **第一级：纯代码确定性分诊（`src/outline/complexity-triage.ts` -> `evaluateBlueprintComplexity`）**
+   - **任一硬触发**或**任意两项软信号**即自动推荐 `writers_room`，否则走现有 `light` 快路径：
+     - 硬触发：显式要求群像规模 `>= 12` 人；存在多方阴谋叠加公平误导/推理/凶杀需求；存在强规则博弈机制或全员完整技能/物品/门派配置需求；
+     - 软信号：目标体量 `>= 100` 章；`>= 2` 方显式势力对抗；多视角/群像/平行暗线结构。
+2. **第二级：人类作者 / `SimulatedAuthorAgent` 显式覆盖权**
+   - `startRun({ blueprintDepth: "auto" | "light" | "writers_room" })` 与 `selectPitch(..., depthOverride)` 允许人类或模拟作者随时手动升档或降档。
+
+### 11.2 4 岗信息隔离编剧室流程（单写者 + 最多 2 轮硬收敛）
+```text
+选定 Pitch + 复杂度判定 == "writers_room"
+  ▼
+[WRITERS_ROOM] (Round 1..2, 硬上限 2 轮)
+  1. 总架构师 Showrunner（唯一写者）产出/修订《机制与真相圣经 TruthBibleRecord》
+     (coreRuleExploits + sides 双/多方阴谋链 + misdirectionPlan + fairClueLedger + castRoleSlots)
+  2. 三路并行、信息隔离专项质询（只读挑刺，无改稿权）：
+     - 势力军师 Agent（按 sides 分别独立代入各方立场，专挑己方/敌方降智硬伤与反制招）
+     - 盲测侦探 Agent（两步真隔离：Step A 严禁看底牌，仅看公开规则/明面诉求/可见物证做盲推；
+       Step B 对照真相圣经客观判定：① 误导生效 misdirectionWorked；② 排除第一印象后公平反推覆盖率 >= 60%）
+  3. 收敛条件：盲测侦探双条件通过 (fairPlayPassed) 且 红蓝军师 0 个 blockerFlaws -> 提前收敛；
+     否则由 Showrunner 单写者修订（最多 2 轮，防群聊发散）
+  4. 作者 / SimulatedAuthor 审阅定版《真相圣经》拍板
+  ▼
+[EXPANDING_LAYERS + 按 castRoleSlots 批量扩员 20+ 人完整 loadout] ──► SlotGate ──► SampleProse ──► DryRun
+```
+
+### 11.3 严格隔离铁律（绝不污染写手窗口）
+- 定稿的 `TruthBibleRecord` 随 `BookRoadmap` 落盘 SQLite，**仅向 `OutlineDryRun` 与单章 `Director` 开放**，用于统筹线索投放、误导镜头与势力博弈；
+- **`ContextCompiler.compileWriterContext` 严禁将整份 `TruthBible` 注入 `Writer` 窗口**！写手只看当章分镜的 `surfacePresentation` / `underlyingTruth` 边界与当章出场角色（含配角）的完整 `custom_facet:character_loadout` 配置；
+- 新增通用群像/武侠/智斗节拍模板 **`general_ensemble_v1`**（`src/outline/templates/general-ensemble-v1.ts`），并支持由 `inferTemplateIdFromSeed` 按种子自动路由，确保底层内核与立项流水线全面题材无关。

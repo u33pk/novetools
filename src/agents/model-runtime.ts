@@ -173,14 +173,21 @@ export class NovelModelRuntime {
     const providerCfg = this.config.providers[profile.provider];
     const found = this.models.getModel(profile.provider, profile.modelId);
 
+    const isGeminiModel = /gemini/i.test(profile.modelId);
+    const defaultContextWindow = isGeminiModel ? 1048576 : 262144;
+    const defaultMaxTokens = 131072;
+
     if (found) {
-      if (providerCfg?.baseUrl && providerCfg.baseUrl.trim().length > 0) {
-        return {
-          ...found,
-          baseUrl: providerCfg.baseUrl.trim(),
-        };
-      }
-      return found;
+      const upgradedMaxTokens =
+        profile.maxTokens ??
+        Math.max(found.maxTokens ?? 0, defaultMaxTokens);
+      return {
+        ...found,
+        ...(providerCfg?.baseUrl && providerCfg.baseUrl.trim().length > 0
+          ? { baseUrl: providerCfg.baseUrl.trim() }
+          : {}),
+        maxTokens: upgradedMaxTokens,
+      };
     }
 
     const apiKind =
@@ -203,8 +210,8 @@ export class NovelModelRuntime {
       reasoning: profile.thinkingLevel !== "off",
       input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 128000,
-      maxTokens: profile.maxTokens ?? 16384,
+      contextWindow: defaultContextWindow,
+      maxTokens: profile.maxTokens ?? defaultMaxTokens,
     };
   }
 
@@ -254,17 +261,23 @@ export class NovelModelRuntime {
         });
       }
 
+      const sanitizedSampling = sanitizeSamplingParamsForModel(
+        reqModel.id,
+        profile.temperature,
+        profile.samplingParams as Record<string, unknown> | undefined,
+      );
+
       const mergedOptions: SimpleStreamOptions = {
         maxRetries: 4,
         timeoutMs: 300000,
         ...options,
         sessionId: effectiveSessionId,
         ...(mergedHeaders ? { headers: mergedHeaders } : {}),
-        ...(profile.temperature !== undefined
-          ? { temperature: profile.temperature }
+        ...(sanitizedSampling.temperature !== undefined
+          ? { temperature: sanitizedSampling.temperature }
           : {}),
-        ...(profile.samplingParams !== undefined
-          ? { samplingParams: profile.samplingParams }
+        ...(sanitizedSampling.samplingParams !== undefined
+          ? { samplingParams: sanitizedSampling.samplingParams }
           : {}),
         ...(profile.maxTokens !== undefined
           ? { maxTokens: profile.maxTokens }
@@ -285,4 +298,37 @@ export class NovelModelRuntime {
       getApiKey: (providerId: string) => this.resolveApiKey(providerId),
     };
   }
+}
+
+export function modelIgnoresSamplingParams(modelId: string): boolean {
+  return /gemini-(?:3\.8|4)/i.test(modelId);
+}
+
+export function sanitizeSamplingParamsForModel(
+  modelId: string,
+  temperature: number | undefined,
+  samplingParams: Record<string, unknown> | undefined,
+): {
+  temperature?: number;
+  samplingParams?: Record<string, unknown>;
+} {
+  if (!modelIgnoresSamplingParams(modelId)) {
+    return {
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(samplingParams !== undefined ? { samplingParams } : {}),
+    };
+  }
+  const filtered: Record<string, unknown> = {};
+  if (samplingParams) {
+    for (const [k, v] of Object.entries(samplingParams)) {
+      const lower = k.toLowerCase();
+      if (lower === "temperature" || lower === "top_p" || lower === "top_k") {
+        continue;
+      }
+      filtered[k] = v;
+    }
+  }
+  return {
+    ...(Object.keys(filtered).length > 0 ? { samplingParams: filtered } : {}),
+  };
 }

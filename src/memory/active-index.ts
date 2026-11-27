@@ -126,52 +126,95 @@ export class ActiveIndexBuilder {
     const arcRemaining = Math.max(0, arcRange[1] - targetCh);
     const arcProgressText = `当前幕 ${currentArcId}${currentArc?.title ? `《${currentArc.title}》` : ""} [${arcRange[0]}..${arcRange[1]}章]：即将撰写本幕第 ${arcStep}/${arcSpan} 章（距出幕收束还剩 ${arcRemaining} 章 | 出幕目标：${currentArc?.exitGoal ?? "完成阶段转折"}）`;
 
+    const authorProfile = this.store.getAuthorProfile();
+    const bookRoadmap = this.store.getBookRoadmap();
+    const horizon = authorProfile?.timeHorizon ?? bookRoadmap?.timeHorizon;
+    const arcTimeBudget = currentArc?.timeSpanBudget;
+    const volTimeBudget = matchedVolumePlan?.timeSpanBudget;
+    const currentDay = lastChapterRecord?.storyTime?.day ?? 1;
+    const timeBudgetParts: string[] = [];
+    if (horizon) {
+      timeBudgetParts.push(
+        `全书跨度=${horizon.totalValue}${horizon.unit}(约${horizon.estimatedTotalDays}天, 起点:${horizon.startCalendarLabel})`,
+      );
+    }
+    if (volTimeBudget) {
+      timeBudgetParts.push(
+        `本卷时间=[Day ${volTimeBudget.expectedStartDay}..${volTimeBudget.expectedEndDay} / ${volTimeBudget.startCalendarLabel}->${volTimeBudget.endCalendarLabel}]`,
+      );
+    }
+    if (arcTimeBudget) {
+      timeBudgetParts.push(
+        `本幕时间=[Day ${arcTimeBudget.expectedStartDay}..${arcTimeBudget.expectedEndDay} / ${arcTimeBudget.startCalendarLabel}->${arcTimeBudget.endCalendarLabel}]`,
+      );
+    }
+    timeBudgetParts.push(
+      `当前故事日历=第${currentDay}天${lastChapterRecord?.storyTime?.calendarHint ? `(${lastChapterRecord.storyTime.calendarHint})` : ""}`,
+    );
+    const timeBudgetText = timeBudgetParts.join(" | ");
+
     const remainingDeltas = (currentArc?.requiredDeltas ?? []).filter(
       (d) => !completedDeltaIds.has(d.id),
     );
 
-    // Protagonist location & current state summary
+    // Protagonist(s) location & current state summary (include ALL protagonists, e.g. dual leads)
     const allEntities = this.store.listEntities();
-    const protagonist = allEntities.find((e) => e.tier === "protagonist");
+    const protagonists = allEntities.filter(
+      (e) => e.tier === "protagonist" && e.lifecycle === "active",
+    );
+    const primaryProtagonist = protagonists[0] ?? allEntities.find((e) => e.tier === "protagonist");
     let protagonistLocationId = lastChapterRecord?.exitAnchor.locationId;
     let protagonistStateSummary = "待登场 / 初始状态";
 
-    if (protagonist) {
-      const pFacts = this.store.listTemporalFacts({
-        subjectId: protagonist.id,
-        atChapter: latestCh,
-      });
-      const locFact = pFacts.find((f) => f.predicate === "located_at");
-      if (locFact?.objectEntityId) {
-        protagonistLocationId = locFact.objectEntityId;
-      } else if (typeof locFact?.value === "string") {
-        protagonistLocationId = locFact.value;
+    if (protagonists.length > 0) {
+      const summaries: string[] = [];
+      for (const p of protagonists.slice(0, 3)) {
+        const pFacts = this.store.listTemporalFacts({
+          subjectId: p.id,
+          atChapter: latestCh,
+        });
+        if (p.id === primaryProtagonist?.id) {
+          const locFact = pFacts.find((f) => f.predicate === "located_at");
+          if (locFact?.objectEntityId) {
+            protagonistLocationId = locFact.objectEntityId;
+          } else if (typeof locFact?.value === "string") {
+            protagonistLocationId = locFact.value;
+          }
+        }
+        const stateParts = pFacts.slice(0, 6).map((f) => {
+          const valStr = f.objectEntityId
+            ? `${f.objectEntityId}(${JSON.stringify(f.value)})`
+            : JSON.stringify(f.value);
+          return `${f.predicate}=${valStr}`;
+        });
+        summaries.push(
+          stateParts.length > 0
+            ? `${p.canonicalName}: ${stateParts.join(", ")}`
+            : `${p.canonicalName}: ${p.briefCard.slice(0, 60)}`,
+        );
       }
-      const stateParts = pFacts.map((f) => {
-        const valStr = f.objectEntityId
-          ? `${f.objectEntityId}(${JSON.stringify(f.value)})`
-          : JSON.stringify(f.value);
-        return `${f.predicate}=${valStr}`;
-      });
-      protagonistStateSummary =
-        stateParts.length > 0
-          ? `${protagonist.canonicalName}: ${stateParts.join(", ")}`
-          : `${protagonist.canonicalName}: ${protagonist.briefCard}`;
+      protagonistStateSummary = summaries.join(" || ");
     }
 
-    // Recent 4 ChapterDigests + last 6 chapters resolvedProblems blacklist
+    // Recent 4 ChapterDigests + last 6 chapters resolvedProblems blacklist (deduped & capped)
     const recentSixDigests =
       latestCh > 0
         ? this.store.listChapterDigests([Math.max(1, latestCh - 5), latestCh])
         : [];
     const allDigests = recentSixDigests.slice(-4);
-    const recentResolvedProblems = Array.from(
-      new Set(
-        recentSixDigests.flatMap((d) =>
-          (d.resolvedProblems ?? []).map((p) => `[Ch.${d.chapterNumber}已解决] ${p}`),
-        ),
-      ),
-    ).slice(-10);
+    const seenResolvedNorm = new Set<string>();
+    const recentResolvedProblems: string[] = [];
+    for (const d of recentSixDigests) {
+      for (const p of d.resolvedProblems ?? []) {
+        const clean = p.trim();
+        if (!clean) continue;
+        const normKey = clean.slice(0, 14);
+        if (seenResolvedNorm.has(normKey)) continue;
+        seenResolvedNorm.add(normKey);
+        recentResolvedProblems.push(`[Ch.${d.chapterNumber}已解决] ${clean.slice(0, 48)}`);
+      }
+    }
+    const cappedResolvedProblems = recentResolvedProblems.slice(-6);
 
     // Active entities only (Active forgetting: dormant/resolved/deceased are excluded; deprioritize disposable artifacts)
     const activeCandidates = allEntities
@@ -196,7 +239,7 @@ export class ActiveIndexBuilder {
         if (aInRegion !== bInRegion) return aInRegion - bInRegion;
         return b.lastSeenChapter - a.lastSeenChapter;
       })
-      .slice(0, 22);
+      .slice(0, 28);
 
     // Open / Hinted foreshadowing only
     const openForeshadowing = this.store
@@ -219,9 +262,10 @@ export class ActiveIndexBuilder {
       currentArcGoal,
       volumeProgressText,
       arcProgressText,
+      timeBudgetText,
       completedDeltaIds: Array.from(completedDeltaIds),
       remainingDeltas,
-      recentResolvedProblems,
+      recentResolvedProblems: cappedResolvedProblems,
       storyTime: lastChapterRecord?.storyTime,
       protagonistLocationId,
       protagonistStateSummary,
@@ -239,23 +283,43 @@ export class ActiveIndexBuilder {
         priority: f.priority,
         status: f.status,
         plantedChapter: f.plantedChapter,
-        plantedSummary: f.plantedSummary,
+        plantedSummary: f.isMisdirection
+          ? `${f.plantedSummary} [表面误导线索${f.underlyingTruth ? `·后台真实底牌: ${f.underlyingTruth}` : ""}]`
+          : f.plantedSummary,
       })),
       scaleAlerts,
       tokenEstimate: 0,
     };
 
-    // Enforce token cap by trimming lower-priority items if needed
-    while (
-      estimateTokens(JSON.stringify(snapshot)) >
-        this.budgets.activeIndexMaxTokens &&
-      (snapshot.activeEntities.length > 5 ||
-        snapshot.activeForeshadowing.length > 4)
-    ) {
+    // Enforce hard token cap by progressively trimming lower-priority sections until <= activeIndexMaxTokens
+    const maxTokens = this.budgets.activeIndexMaxTokens;
+    let guardSteps = 0;
+    while (estimateTokens(JSON.stringify(snapshot)) > maxTokens && guardSteps < 40) {
+      guardSteps += 1;
       if (snapshot.activeEntities.length > 8) {
         snapshot.activeEntities.pop();
       } else if (snapshot.activeForeshadowing.length > 4) {
         snapshot.activeForeshadowing.pop();
+      } else if ((snapshot.recentResolvedProblems?.length ?? 0) > 3) {
+        snapshot.recentResolvedProblems!.shift();
+      } else if (snapshot.recentDigests.length > 2) {
+        snapshot.recentDigests.shift();
+      } else if ((snapshot.remainingDeltas?.length ?? 0) > 4) {
+        snapshot.remainingDeltas!.pop();
+      } else if (snapshot.activeEntities.some((e) => e.briefCard.length > 48)) {
+        for (const e of snapshot.activeEntities) {
+          if (e.briefCard.length > 48) {
+            e.briefCard = `${e.briefCard.slice(0, 45)}…`;
+          }
+        }
+      } else if (snapshot.activeForeshadowing.some((f) => f.plantedSummary.length > 60)) {
+        for (const f of snapshot.activeForeshadowing) {
+          if (f.plantedSummary.length > 60) {
+            f.plantedSummary = `${f.plantedSummary.slice(0, 57)}…`;
+          }
+        }
+      } else if (snapshot.recentDigests.length > 1) {
+        snapshot.recentDigests.shift();
       } else {
         break;
       }

@@ -91,6 +91,8 @@ export function initializeSqliteSchema(db: DatabaseSync): void {
       expected_payoff_min_chapter INTEGER,
       expected_payoff_max_chapter INTEGER,
       expected_arc_hint TEXT,
+      is_misdirection INTEGER NOT NULL DEFAULT 0,
+      underlying_truth TEXT,
       status TEXT NOT NULL,
       priority TEXT NOT NULL,
       updates_json TEXT NOT NULL

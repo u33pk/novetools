@@ -15,9 +15,13 @@
 直接让写手填写复杂世界观表单会导致敷衍或流于套路。v2 采用**全提案制优先（Proposal-First）+ 确定性槽位补全**，同时保留 `guided` 多轮追问模式：
 
 1. **默认工作流（`proposal_first` / `autopilot_test`）**：
-   - 作者只需提供任意粗细的种子（哪怕只有一句话或题材关键词），`IdeationAgent` 立即产出 **3 组差异化提案（Pitch A/B/C，附推荐项）**，选定后由 `CrystallizerAgent` 自动展开 L0~L4 全套设定与默认题材节拍（首包 `romance_v1`）。
-   - **允许 LLM 自由发挥并显式溯源**：所有条目必须标注 `ProvenanceTag`（`author_given` | `agent_proposed` | `agent_embellished` | `template_default`）。`author_given` 为不可侵犯硬约束；`agent_embellished` 允许模型在 `creativeLiberty = "expansive"` 下主动丰富人物反差、过往渊源、配角关系网与多场景细节，并在 Pre-flight 白皮书中分栏展示供一键采纳或局部替换。
-   - **测试流程基准**：自动化测试默认走 `autopilot_test`（自动选推荐提案并自动过审确认，但**严禁跳过** `GenesisSlotGate`、`SAMPLING_PROSE` 与 `DRY_RUNNING_OUTLINE` 三道硬门禁）。
+   - 作者只需提供任意粗细的种子（哪怕只有一句话或题材关键词），`IdeationAgent` 立即产出 **3 组差异化提案（Pitch A/B/C，附推荐项及各自确立的全书时间跨度总盘子 `TimeHorizonSpec`）**，选定后由 `CrystallizerAgent` 自动展开 L0~L4 全套设定与默认题材节拍（首包 `romance_v1`）。
+   - **允许 LLM 自由发挥并显式溯源**：所有条目必须标注 `ProvenanceTag`（`author_given` | `agent_proposed` | `agent_embellished` | `template_default`）。`author_given` 为不可侵犯硬约束；`agent_embellished` 允许模型在 `creativeLiberty = "expansive"` 下主动丰富人物反差、过往渊源、生活圈配角生态与多场景细节，并在 Pre-flight 白皮书中分栏展示供一键采纳或局部替换。
+   - **无人值守模式（`autopilot_test`）的模拟作者讨论铁律**：**严禁在无人值守模式下用硬编码直接跳过讨论或盲选默认项**！凡是需要作者参与讨论或拍板的节点，系统必须启动独立隔离的 **`SimulatedAuthorAgent`（模拟作者代理）**：
+     - 在 `PROPOSING_PITCHES` / `IDEATING` 阶段，由 `SimulatedAuthorAgent` 审视 3 组提案、时间跨度是否符合常识、配角生态是否单薄，与 `IdeationAgent` 进行多轮模拟讨论并提出补充/调整指令后拍板选定提案；
+     - 在 `SAMPLING_PROSE` 阶段，由 `SimulatedAuthorAgent` 以挑剔人类读者的视角审读试笔样章手感（是否太冷、是否满纸风景/心理说教），给出反馈直至达标；
+     - 在 `RESOLVING_CONFLICT`（含时间预算偏离触发的 `amendment`）与 `PREFLIGHT_REVIEW` 阶段，同样由 `SimulatedAuthorAgent` 主持协商并作出三选一裁决与最终签字，完整留痕 `dialogueHistory`，以此真实检验无人值守模式的决策与自愈上限。
+   - 无论哪种模式，**严禁跳过** `GenesisSlotGate`、`SAMPLING_PROSE` 与 `DRY_RUNNING_OUTLINE` 三道硬门禁。
 2. **四个必挖与必检维度**：
    - **找“醋”与读者契约（`ReaderPromise`）**：核心情绪回报、1~3 个高光名场面、读者追更的核心驱动力。
    - **找“雷”并正向配对（`Taboo + PositiveDirective`）**：每条负向禁区必须配对一条正面替代写法，防止大模型因禁令过多而僵死不敢推动剧情。
@@ -34,11 +38,11 @@
    - 压缩剥离修辞与具体意象，只留可被 `Auditor` 逐条核对的硬法则、尺度标尺（`scale_anchors`）、主角底线与纯语法层 `StyleDNA`。
 2. **核心机制 → 动态 `facet_registry`（含尺度治理与题材节拍）**
    - 自动注册题材节拍模板所需的 `requiredFacetSeeds`（如 `romance_v1` 的 `intimacy` / `trust` / `romantic_tension` / `emotional_guard`）以及自定义题材机制 Facet，并同时结晶 `scaleGovernance`。
-3. **灵感构想 → “远粗近细”宏观路线图（`StateDelta` 驱动）**
-   - **`book_roadmap` & `NarrativeSpine`（远粗）**：全书母题、终局意向与基于 `GenreBeatTemplate` 百分比区间的阶段骨架，**严禁在开书前写死几百章后的细纲**。
-   - **`volume_plans` / `arc_plans`（近细）**：当前即将开写的卷（Vol 1）与幕（Arc 1..2）必须声明入/出幕状态快照、`requiredDeltas`、`emotionCurve` 与 `stageRotation`（>=6 舞台目录）；幕长由变化量反推且上限 `<= 12` 章。
-4. **基线实体、多维舞台与种子伏笔**
-   - `genesis` 模式下，至少 4 名具名角色、>=6 个物理舞台、`MotifBudget` 与种子伏笔写入 `valid_from_chapter = 0`；
+3. **灵感构想 → “远粗近细”宏观路线图（`TimeHorizon` + `StateDelta` 驱动）**
+   - **`book_roadmap` & `NarrativeSpine`（远粗）**：全书母题、终局意向、**全书故事时间总盘子（`TimeHorizonSpec`，由作者指定或按题材常理提案确认）** 与基于 `GenreBeatTemplate` 百分比区间的阶段骨架，**严禁在开书前写死几百章后的细纲**。
+   - **`volume_plans` / `arc_plans`（近细）**：当前即将开写的卷（Vol 1）与幕（Arc 1..2）必须声明入/出幕状态快照、**`timeSpanBudget`（时间跨度与起止日历坐标）**、`requiredDeltas`、`emotionCurve` 与 `stageRotation`（>=6 舞台目录）；幕长由变化量反推且上限 `<= 12` 章。
+4. **基线实体、三层角色生态与种子伏笔**
+   - `genesis` 模式下，核心角色（3~4 人深度卡）+ **常驻生活圈生态配角（`>= 4` 名轻量 `supporting`/`minor` 角色）**、>=6 个物理舞台、`MotifBudget` 与种子伏笔写入 `valid_from_chapter = 0`；
    - `amendment` 模式下，新增设定与实体以 `effective_from_chapter = N + 1` 生效。
 
 ---
@@ -48,42 +52,42 @@
 本阶段不是外置辅助脚本，而是**纳入系统核心状态机进行硬性管控**：
 
 ```text
-[INIT] (mode: "genesis" | "amendment", interactionMode: "proposal_first" | "autopilot_test" | "guided", baseChapter: 0 | N)
+[INIT] (mode: "genesis" | "amendment", triggerSource: "author" | "editor" | "escalated_human" | "time_budget_drift", interactionMode: "proposal_first" | "autopilot_test" | "guided", baseChapter: 0 | N)
    │
    ├── guided ──────────────────► [IDEATING] (多轮深度追问 -> AuthorIntentDelta)
    │                                  │
-   └── proposal_first / autopilot ──► [PROPOSING_PITCHES] (产出 3 组差异化提案 + 推荐项 -> 选定/混合)
+   └── proposal_first / autopilot ──► [PROPOSING_PITCHES] (产出 3 组差异化提案 + 时间跨度方案 -> 选定/SimulatedAuthor 协商调整)
                                           │
                                           ▼
-                                      [EXPANDING_LAYERS] (生成 L0~L4 + StyleDNA + MotifBudget + agent_embellished 发挥)
+                                      [EXPANDING_LAYERS] (生成 L0~L4 + TimeHorizon + 三层人物生态 + StyleDNA + MotifBudget)
                                           │
                                           ▼
                                       [SLOT_GATING] ★ 确定性 GenesisSlotGate 硬检验（不足自动补全回流）
                                           │
                                           ▼
-                                      [SAMPLING_PROSE] ★ 试写 800~1200 字高光样章 + 风格/去AI味校准
+                                      [SAMPLING_PROSE] ★ 试写 800~1200 字高光样章 + 风格/SimulatedAuthor 审读校准
                                           │
                                           ▼
-                                      [DRY_RUNNING_OUTLINE] ★ 展开近端 2 幕章卡 + OutlineDryRunChecker 硬检（不通过打回重排）
+                                      [DRY_RUNNING_OUTLINE] ★ 展开近端幕章卡（含时间跳步/连续簇/节奏波形/视角插叙）+ OutlineDryRunChecker 硬检
                                           │
                                           ▼
                                       [CRYSTALLIZING] (编译正式结构化草案)
                                           │
                                           ▼
-[REAUDITING_CANON] ★ 强制必经门禁（amendment 核对 1..N Canon 与 observedDeltas 轨迹；genesis 核对内部自洽）
+[REAUDITING_CANON] ★ 强制必经门禁（amendment 核对 1..N Canon、时间预算偏差与 observedDeltas；genesis 核对内部自洽）
    │
    ├── COMPATIBLE / SOFT_NOTES ──────────────────────────► [PREFLIGHT_REVIEW]
    │                                                              ▲
-   └── HARD_CONFLICT (列出精确冲突章节、冲突事实与影响半径)        │
+   └── HARD_CONFLICT (列出精确冲突章节、时间偏差、冲突事实与影响半径) │
             │                                                     │
             ▼                                                     │
-      [RESOLVING_CONFLICT] (人工三选一裁决)                        │
-            ├── 1. revise_proposal (修改新想法/编辑折中方案) ──────► 回流 [IDEATING]/[EXPANDING_LAYERS]
-            ├── 2. diegetic_bridge (不改 1..N，在 N+1+ 编排合理圆谎桥段) ──┘
+      [RESOLVING_CONFLICT] (人类或 SimulatedAuthor 三选一协商裁决)   │
+            ├── 1. revise_proposal (调整大纲跨度/重排后续节拍) ─────► 回流 [IDEATING]/[EXPANDING_LAYERS]
+            ├── 2. diegetic_bridge (不改 1..N，在 N+1+ 编排圆谎/过渡桥段) ──┘
             └── 3. controlled_rewind_or_retcon (受控回滚至 K-1 章 / 显式重写队列)
                      │
                      ▼
-             [PREFLIGHT_REVIEW] (分栏白皮书：author_given vs agent_embellished + 影响半径；autopilot_test 自动签字)
+             [PREFLIGHT_REVIEW] (分栏白皮书：author_given vs agent_embellished + 影响半径；autopilot_test 由 SimulatedAuthor 核验签字)
                      │
                      ▼
              [COMMITTING_BLUEPRINT] (单个 ACID 事务落库 + 失效旧 chapter_runs + Outbox 投影)
@@ -100,10 +104,12 @@
 
 ## 5. 中途重入的三大硬性保护机制
 
-### 5.1 全局互锁：创作让位于蓝图变更
+### 5.1 全局互锁：创作让位于蓝图变更（含时间跨度/节奏偏离自动触发）
 - 一旦存在未终结（非 `COMMITTED` / `ABORTED`）的 `blueprint_run`（`amendment` 模式）：
   - 若当前有正在跑的 `chapter_runs`，通过 `AbortSignal` 安全暂停在最近检查点；
   - 书级调度器进入 `BLUEPRINT_LOCKED`，**禁止启动或推进任何新章的 `DRAFTING` / `COMMITTING`**，直到本次设定变更完成或显式取消。
+- **时间预算/滚动排片偏离自动拉起重入**：
+  - 当进入新幕前的滚动排片（Rolling `OutlineDryRun`）或单章落库后，系统检测到**实际故事时间消耗与 `VolumePlan.timeSpanBudget` 严重偏离**（例如剩余章数已兜不住剩余时间跨度、或某事件耗时远超预设导致后续幕前提失效），**严禁静默顺延**，必须自动置为 `BLUEPRINT_LOCKED` 并拉起 `blueprint_runs(mode: "amendment", triggerSource: "time_budget_drift")`，进入讨论设定/变轨重审节点（`IDEATING` / `RESOLVING_CONFLICT`），决定重写、圆谎还是修改后续大纲。
 
 ### 5.2 前文冲突重审（`REAUDITING_CANON`）
 由 `CanonReAuditor` 联合确定性校验器对拟议变更做三层扫描：

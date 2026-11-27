@@ -2,25 +2,33 @@ import { randomUUID } from "node:crypto";
 import type { IsolatedRoleAgentRunner } from "../agents/index.js";
 import type { ContextCompiler } from "../context/index.js";
 import type {
+  BlueprintDepthMode,
   BlueprintRunMode,
   BlueprintRunRecord,
   BlueprintRunStage,
   BlueprintTriggerSource,
   CanonConflictReport,
+  ComplexityTriageReport,
   ConflictResolutionChoice,
   CreativeLibertyLevel,
   CrystallizedBlueprintDraft,
   DryRunViolation,
   GenesisInteractionMode,
   GenesisPitchOption,
+  GenreBeatTemplate,
   NoveConfig,
+  TruthBibleRecord,
+  WritersRoomCritiqueReport,
 } from "../domain/index.js";
 import type { DerivedEmbeddingIndexer } from "../embedding/index.js";
 import type { MemoryService } from "../memory/index.js";
 import {
   checkOutlineDryRun,
+  evaluateBlueprintComplexity,
   evaluateGenesisSlotGate,
+  extractRequestedMinCast,
   getGenreBeatTemplate,
+  inferTemplateIdFromSeed,
   sizeAndSplitArcs,
 } from "../outline/index.js";
 import { ProseStyleScanner } from "../quality/index.js";
@@ -84,6 +92,7 @@ export class BlueprintStateMachine {
       triggerSource: BlueprintTriggerSource;
       initialInput?: string;
       interactionMode?: GenesisInteractionMode;
+      blueprintDepth?: BlueprintDepthMode;
       creativeLiberty?: CreativeLibertyLevel;
       templateId?: string;
     },
@@ -115,6 +124,9 @@ export class BlueprintStateMachine {
 
     const templateId =
       options.templateId ??
+      (options.initialInput
+        ? inferTemplateIdFromSeed(options.initialInput)
+        : undefined) ??
       this.config.genesis?.defaultTemplateId ??
       "romance_v1";
 
@@ -123,6 +135,7 @@ export class BlueprintStateMachine {
       runId: `bp_${now}_${randomUUID().slice(0, 8)}`,
       mode: options.mode,
       interactionMode,
+      blueprintDepth: options.blueprintDepth ?? "auto",
       creativeLiberty,
       templateId,
       baseChapter,
@@ -161,18 +174,82 @@ export class BlueprintStateMachine {
         });
         run.pitchOptions = generated.pitches;
         run.intentDelta = generated.intentDelta;
+        const recommendedPitch =
+          generated.pitches.find((p) => p.recommended) ?? generated.pitches[0];
+        const initialTriage = evaluateBlueprintComplexity({
+          seedInput,
+          selectedPitch: recommendedPitch,
+          intentDelta: generated.intentDelta,
+          templateId,
+        });
+        run.complexityTriage = initialTriage;
         this.store.saveBlueprintRun(run);
 
         if (interactionMode === "autopilot_test") {
-          const recPitch =
-            generated.pitches.find((p) => p.recommended) ?? generated.pitches[0];
-          if (!recPitch) {
-            throw new Error("全自动立项未生成有效提案选项");
-          }
-          await this.selectPitch(run.runId, recPitch.pitchId, undefined, signal);
-          const refreshed = this.requireRun(run.runId);
-          if (refreshed.stage === "PREFLIGHT_REVIEW") {
-            return await this.approveAndCommit(run.runId);
+          // Unattended mode: invoke isolated SimulatedAuthorAgent to genuinely review pitches,
+          // critique time horizon & cast ecology, and verify/override blueprint depth.
+          const simReview = await this.roleRunner.runSimulatedAuthorPitchReview({
+            seedInput,
+            pitches: generated.pitches,
+            template,
+            triage: initialTriage,
+            round: 1,
+            signal,
+            onStream: this.emitStream(run.runId),
+          });
+          run.dialogueHistory.push({
+            role: "author",
+            content: `[模拟作者讨论] ${simReview.dialogueSummary} | 深度档位=${simReview.depthOverride ?? initialTriage.recommendedDepth} | 调整要求：${simReview.adjustmentFeedback}`,
+            timestamp: Date.now(),
+          });
+          run.simulatedAuthorNotes = [
+            ...(run.simulatedAuthorNotes ?? []),
+            `立项协商: ${simReview.dialogueSummary} (深度=${simReview.depthOverride ?? initialTriage.recommendedDepth}; ${simReview.adjustmentFeedback})`,
+          ];
+          this.store.saveBlueprintRun(run);
+
+          await this.selectPitch(
+            run.runId,
+            simReview.selectedPitchId,
+            simReview.adjustmentFeedback,
+            simReview.depthOverride,
+            signal,
+          );
+          let refreshed = this.requireRun(run.runId);
+          if (refreshed.stage === "PREFLIGHT_REVIEW" && refreshed.crystallizedDraft) {
+            const preflight =
+              await this.roleRunner.runSimulatedAuthorPreflightReview({
+                draft: refreshed.crystallizedDraft,
+                slotGateReport: refreshed.slotGateReport,
+                dryRunReport: refreshed.dryRunReport,
+                sampleProse: refreshed.sampleProse,
+                signal,
+                onStream: this.emitStream(run.runId),
+              });
+            refreshed.simulatedAuthorNotes = [
+              ...(refreshed.simulatedAuthorNotes ?? []),
+              ...preflight.notes.map((n) => `Pre-flight核验: ${n}`),
+            ];
+            refreshed.dialogueHistory.push({
+              role: "author",
+              content: `[模拟作者 Pre-flight 核验] approved=${preflight.approved} | ${preflight.notes.join("；")}`,
+              timestamp: Date.now(),
+            });
+            this.store.saveBlueprintRun(refreshed);
+
+            if (!preflight.approved) {
+              await this.selectPitch(
+                run.runId,
+                simReview.selectedPitchId,
+                `[Pre-flight 打回重修] ${preflight.notes.join("；")}`,
+                simReview.depthOverride,
+                signal,
+              );
+              refreshed = this.requireRun(run.runId);
+            }
+            if (refreshed.stage === "PREFLIGHT_REVIEW") {
+              return await this.approveAndCommit(run.runId);
+            }
           }
           return refreshed;
         }
@@ -212,6 +289,7 @@ export class BlueprintStateMachine {
     runId: string,
     pitchId: string,
     feedback?: string,
+    depthOverride?: "light" | "writers_room",
     signal?: AbortSignal,
   ): Promise<BlueprintRunRecord> {
     const run = this.requireRun(runId);
@@ -244,6 +322,35 @@ export class BlueprintStateMachine {
       const seedInput = run.dialogueHistory[0]?.content ?? chosen.logline;
       const liberty = run.creativeLiberty ?? "expansive";
 
+      // 0. Deterministic Complexity Triage + Explicit Override -> Optional Adversarial Writers' Room (max 2 rounds)
+      const triage = evaluateBlueprintComplexity({
+        seedInput,
+        selectedPitch: chosen,
+        intentDelta: run.intentDelta,
+        templateId: template.templateId,
+      });
+      const resolvedDepth: "light" | "writers_room" =
+        depthOverride ??
+        (run.blueprintDepth === "light" || run.blueprintDepth === "writers_room"
+          ? run.blueprintDepth
+          : triage.recommendedDepth);
+      run.complexityTriage = triage;
+      run.resolvedDepth = resolvedDepth;
+      this.store.saveBlueprintRun(run);
+
+      let truthBible: TruthBibleRecord | undefined = run.truthBible;
+      if (resolvedDepth === "writers_room" && !truthBible) {
+        truthBible = await this.runWritersRoomPipeline(
+          run,
+          chosen,
+          template,
+          triage,
+          seedInput,
+          feedback,
+          signal,
+        );
+      }
+
       // 1. EXPANDING_LAYERS + SLOT_GATING (with up to 2 deterministic repair retries)
       let draft: CrystallizedBlueprintDraft | undefined;
       let repairFeedback: string[] | undefined;
@@ -269,6 +376,7 @@ export class BlueprintStateMachine {
           dialogueHistory: run.dialogueHistory,
           existingConstitution: this.store.getConstitution(),
           existingFacets: this.store.getFacetRegistry(),
+          truthBible,
           slotRepairFeedback: repairFeedback,
           signal,
           onStream: this.emitStream(run.runId),
@@ -279,10 +387,53 @@ export class BlueprintStateMachine {
           maxChaptersPerArc,
         });
 
+        // Ensemble cast roster & structured loadout expansion (e.g. >= 20 named players with full skills/items/sect traits)
+        const requestedMinCast = Math.max(
+          extractRequestedMinCast(seedInput),
+          triage.requestedMinCast,
+        );
+        const requiresLoadoutFacet =
+          template.templateId === "general_ensemble_v1" ||
+          /技能列表|物品列表|门派特性|完整配置/.test(seedInput);
+        if (requestedMinCast > 6 || requiresLoadoutFacet) {
+          let batchIdx = 1;
+          while (batchIdx <= 4) {
+            const currentChars = draft.seedEntities.filter(
+              (e) => e.type === "character",
+            );
+            const hasLoadoutSet = new Set(
+              draft.seedFacts
+                .filter((f) => f.predicate === "custom_facet:character_loadout")
+                .map((f) => f.subjectId),
+            );
+            const missingLoadout = requiresLoadoutFacet
+              ? currentChars.filter((c) => !hasLoadoutSet.has(c.id))
+              : [];
+            const deficit = Math.max(0, requestedMinCast - currentChars.length);
+            if (deficit === 0 && missingLoadout.length === 0) {
+              break;
+            }
+            const expanded = await this.roleRunner.runCastRosterExpander({
+              seedInput,
+              draft,
+              neededNewCount: Math.min(7, deficit),
+              existingCharactersMissingLoadout: missingLoadout.slice(0, 7),
+              truthBible,
+              batchIndex: batchIdx,
+              signal,
+              onStream: this.emitStream(run.runId),
+            });
+            draft.seedEntities = [...draft.seedEntities, ...expanded.newEntities];
+            draft.seedFacts = [...draft.seedFacts, ...expanded.newFacts];
+            batchIdx += 1;
+          }
+        }
+
         this.transitionStage(run, "SLOT_GATING");
         const gateReport = evaluateGenesisSlotGate(draft, {
           templateId: template.templateId,
           maxChaptersPerArc,
+          minCastCount: requestedMinCast,
         });
         run.crystallizedDraft = draft;
         run.slotGateReport = gateReport;
@@ -389,6 +540,29 @@ export class BlueprintStateMachine {
         cooledMotifs: draft.authorProfile.motifBudget?.map((m) => m.label),
       });
 
+      let simSampleApproved = true;
+      let simSampleFeedback = "";
+      if (run.interactionMode === "autopilot_test") {
+        const simReview = await this.roleRunner.runSimulatedAuthorSampleReview({
+          seedInput: run.dialogueHistory[0]?.content ?? draft.bookRoadmap.coreTheme,
+          sample: {
+            sceneTitle: sample.sceneTitle,
+            content: sample.content,
+            aiToneScore: report.aiToneScore,
+            dialogueRatio: report.dialogueRatio,
+          },
+          styleDna: draft.authorProfile.styleDna,
+          signal,
+          onStream: this.emitStream(run.runId),
+        });
+        simSampleApproved = simReview.approved;
+        simSampleFeedback = simReview.feedback;
+        run.simulatedAuthorNotes = [
+          ...(run.simulatedAuthorNotes ?? []),
+          `样章第${round}轮审读: approved=${simSampleApproved} (${simSampleFeedback})`,
+        ];
+      }
+
       run.sampleProse = {
         sceneTitle: sample.sceneTitle,
         content: sample.content,
@@ -397,20 +571,173 @@ export class BlueprintStateMachine {
         dialogueRatio: report.dialogueRatio,
         styleSummary: report.summary,
         revisionRound: round,
-        approved: report.aiToneScore <= 35,
-        authorFeedback,
+        approved: report.aiToneScore <= 25 && simSampleApproved,
+        authorFeedback: simSampleFeedback || authorFeedback,
       };
       this.store.saveBlueprintRun(run);
 
-      if (report.aiToneScore <= 35) {
+      if (report.aiToneScore <= 25 && simSampleApproved) {
         break;
       }
-      currentFeedback = `请消除以下样章中的 AI 腔调病灶并提升自然对话张力：${report.offendingSpans
+      const spanHints = report.offendingSpans
         .slice(0, 6)
         .map((s) => s.originalText)
-        .join("、")}`;
+        .join("、");
+      currentFeedback = [
+        spanHints ? `消除AI病灶(${spanHints})` : "",
+        simSampleFeedback ? `模拟作者意见: ${simSampleFeedback}` : "",
+      ]
+        .filter(Boolean)
+        .join("；");
       round += 1;
     }
+  }
+
+  /**
+   * Multi-agent Adversarial Writers' Room (max 2 rounds, strict isolation, single-writer Showrunner).
+   * Step 1: Showrunner writes TruthBible (rules exploits + multi-side conspiracies + misdirection + fair clues + cast slots)
+   * Step 2: Parallel isolated Faction Red-Teamers + Strictly-Blind Detective (NO spoilers!)
+   * Step 3: Showrunner single-writer revision (converges early if fairPlayPassed && 0 blockerFlaws, hard cap = 2 rounds)
+   * Step 4: SimulatedAuthor sign-off in autopilot_test
+   */
+  private async runWritersRoomPipeline(
+    run: BlueprintRunRecord,
+    selectedPitch: GenesisPitchOption,
+    template: GenreBeatTemplate,
+    triage: ComplexityTriageReport,
+    seedInput: string,
+    authorFeedback?: string,
+    signal?: AbortSignal,
+  ): Promise<TruthBibleRecord> {
+    this.transitionStage(run, "WRITERS_ROOM");
+    const reports: WritersRoomCritiqueReport[] = [...(run.writersRoomReports ?? [])];
+    let truthBible: TruthBibleRecord | undefined;
+    let lastCritique: WritersRoomCritiqueReport | undefined;
+
+    for (let round = 1; round <= 2; round++) {
+      truthBible = await this.roleRunner.runShowrunnerTruthBible({
+        seedInput,
+        selectedPitch,
+        template,
+        requestedMinCast: triage.requestedMinCast,
+        authorFeedback,
+        previousTruthBible: truthBible,
+        critiqueReport: lastCritique,
+        version: round,
+        signal,
+        onStream: this.emitStream(run.runId),
+      });
+      run.truthBible = truthBible;
+      this.store.saveBlueprintRun(run);
+
+      // Parallel isolated reviews: up to 2-3 Faction Red-Teamers + Strictly-Blind Detective
+      const sidesToTest = truthBible.sides.slice(0, 3);
+      const [sideCritiques, blindDetective] = await Promise.all([
+        Promise.all(
+          sidesToTest.map((side) =>
+            this.roleRunner.runFactionRedTeamer({
+              seedInput,
+              side,
+              truthBible: truthBible!,
+              round,
+              signal,
+              onStream: this.emitStream(run.runId),
+            }),
+          ),
+        ),
+        this.roleRunner.runBlindDetectiveAudit({
+          seedInput,
+          truthBible,
+          round,
+          signal,
+          onStream: this.emitStream(run.runId),
+        }),
+      ]);
+
+      const blockerCount = sideCritiques.reduce(
+        (sum, c) => sum + c.blockerFlaws.length,
+        0,
+      );
+      const converged = blindDetective.fairPlayPassed && blockerCount === 0;
+      const roundReport: WritersRoomCritiqueReport = {
+        round,
+        sideCritiques,
+        blindDetective,
+        converged,
+      };
+      reports.push(roundReport);
+      lastCritique = roundReport;
+      run.writersRoomReports = reports;
+      run.dialogueHistory.push({
+        role: "agent",
+        content: `[编剧室第${round}轮对抗] 红蓝军师硬伤=${blockerCount}处 | 盲测侦探: 误导生效=${blindDetective.misdirectionWorked}, 公平反推=${Math.round(blindDetective.deductionCoverageRatio * 100)}%, 通过=${blindDetective.fairPlayPassed} (${blindDetective.summary})`,
+        timestamp: Date.now(),
+      });
+      this.store.saveBlueprintRun(run);
+
+      if (converged) {
+        break;
+      }
+      // If round 2 still didn't converge, do one final Showrunner synthesis incorporating Round 2 feedback without adding a 3rd critique loop
+      if (round === 2) {
+        truthBible = await this.roleRunner.runShowrunnerTruthBible({
+          seedInput,
+          selectedPitch,
+          template,
+          requestedMinCast: triage.requestedMinCast,
+          authorFeedback,
+          previousTruthBible: truthBible,
+          critiqueReport: lastCritique,
+          version: 3,
+          signal,
+          onStream: this.emitStream(run.runId),
+        });
+        run.truthBible = truthBible;
+        this.store.saveBlueprintRun(run);
+      }
+    }
+
+    if (!truthBible) {
+      throw new Error("编剧室未产出 TruthBibleRecord");
+    }
+
+    // Stage 4: SimulatedAuthor sign-off in autopilot_test (max 1 light polish)
+    if (run.interactionMode === "autopilot_test") {
+      const review = await this.roleRunner.runSimulatedAuthorTruthBibleReview({
+        seedInput,
+        truthBible,
+        critiqueReports: reports,
+        signal,
+        onStream: this.emitStream(run.runId),
+      });
+      run.simulatedAuthorNotes = [
+        ...(run.simulatedAuthorNotes ?? []),
+        `编剧室真相圣经拍板: approved=${review.approved} (${review.feedback})`,
+      ];
+      run.dialogueHistory.push({
+        role: "author",
+        content: `[模拟作者审阅真相圣经] approved=${review.approved} | ${review.feedback}`,
+        timestamp: Date.now(),
+      });
+      if (!review.approved && review.feedback) {
+        truthBible = await this.roleRunner.runShowrunnerTruthBible({
+          seedInput,
+          selectedPitch,
+          template,
+          requestedMinCast: triage.requestedMinCast,
+          authorFeedback: `[模拟作者定稿修订意见] ${review.feedback}`,
+          previousTruthBible: truthBible,
+          critiqueReport: lastCritique,
+          version: truthBible.version + 1,
+          signal,
+          onStream: this.emitStream(run.runId),
+        });
+        run.truthBible = truthBible;
+      }
+      this.store.saveBlueprintRun(run);
+    }
+
+    return truthBible;
   }
 
   private async runDryOutlineGate(
@@ -426,6 +753,7 @@ export class BlueprintStateMachine {
       .map((c) => c.entityId);
 
     let repairViolations: DryRunViolation[] | undefined;
+    let previousCardsSummary: string | undefined;
 
     for (let attempt = 1; attempt <= 3; attempt++) {
       this.transitionStage(run, "DRY_RUNNING_OUTLINE");
@@ -433,6 +761,7 @@ export class BlueprintStateMachine {
         draft,
         template,
         repairViolations,
+        previousCardsSummary,
         signal,
         onStream: this.emitStream(run.runId),
       });
@@ -456,6 +785,12 @@ export class BlueprintStateMachine {
       if (repairViolations.length === 0) {
         repairViolations = report.violations;
       }
+      previousCardsSummary = cards
+        .map(
+          (c) =>
+            `Ch.${c.chapterNumber}: int=${c.emotionTarget?.intensity ?? "?"}, role=${c.pacingRole ?? "?"}, stage=${c.stageId}, day=${c.targetStoryTime?.day ?? "?"}, open=${c.openingMode ?? "?"}, end=${c.endingMode ?? "?"}`,
+        )
+        .join(" | ");
       if (attempt === 3) {
         throw new Error(
           `大纲预演门禁连续 3 轮未通过：${repairViolations.map((v) => v.message).join("；")}`,
@@ -539,7 +874,7 @@ export class BlueprintStateMachine {
     ) {
       const rec =
         run.pitchOptions.find((p) => p.recommended) ?? run.pitchOptions[0]!;
-      return await this.selectPitch(runId, rec.pitchId, undefined, signal);
+      return await this.selectPitch(runId, rec.pitchId, undefined, undefined, signal);
     }
 
     try {
@@ -556,6 +891,45 @@ export class BlueprintStateMachine {
       });
 
       const maxChaptersPerArc = this.config.genesis?.maxChaptersPerArc ?? 12;
+      if (run.mode === "amendment") {
+        const existingProfile = this.store.getAuthorProfile();
+        if (existingProfile) {
+          draft.authorProfile = {
+            ...existingProfile,
+            ...draft.authorProfile,
+            timeHorizon:
+              draft.authorProfile.timeHorizon ?? existingProfile.timeHorizon,
+            characterCards:
+              draft.authorProfile.characterCards?.length
+                ? draft.authorProfile.characterCards
+                : existingProfile.characterCards,
+            stageCatalog:
+              draft.authorProfile.stageCatalog?.length
+                ? draft.authorProfile.stageCatalog
+                : existingProfile.stageCatalog,
+            motifBudget:
+              draft.authorProfile.motifBudget?.length
+                ? draft.authorProfile.motifBudget
+                : existingProfile.motifBudget,
+            styleDna: draft.authorProfile.styleDna ?? existingProfile.styleDna,
+            readerContract:
+              draft.authorProfile.readerContract ?? existingProfile.readerContract,
+            templateId:
+              draft.authorProfile.templateId ?? existingProfile.templateId,
+          };
+        }
+        if (draft.volumePlans.length === 0) {
+          draft.volumePlans = this.store.getVolumePlans();
+        }
+        if (draft.arcPlans.length === 0) {
+          draft.arcPlans = this.store.getArcPlans();
+        }
+        if (!draft.bookRoadmap.timeHorizon) {
+          draft.bookRoadmap.timeHorizon =
+            draft.authorProfile.timeHorizon ??
+            this.store.getBookRoadmap()?.timeHorizon;
+        }
+      }
       draft.arcPlans = sizeAndSplitArcs(draft.arcPlans, {
         maxChaptersPerArc,
       });
@@ -632,6 +1006,45 @@ export class BlueprintStateMachine {
 
     if (!conflictReport.compatible) {
       this.transitionStage(run, "RESOLVING_CONFLICT");
+
+      if (run.interactionMode === "autopilot_test") {
+        const activeIndexText =
+          this.contextCompiler.renderActiveIndexSection(run.baseChapter).text;
+        const simDecision =
+          await this.roleRunner.runSimulatedAuthorConflictResolution({
+            mode: run.mode,
+            reason:
+              run.triggerSource === "time_budget_drift"
+                ? "故事时间跨度或节奏偏离原定预算"
+                : "蓝图变更与前文存在硬冲突",
+            conflictReport,
+            activeIndexText,
+            baseChapter: run.baseChapter,
+            signal,
+            onStream: this.emitStream(run.runId),
+          });
+        run.dialogueHistory.push({
+          role: "author",
+          content: `[模拟作者冲突裁决] strategy=${simDecision.choice.strategy} | ${simDecision.rationale}`,
+          timestamp: Date.now(),
+        });
+        run.simulatedAuthorNotes = [
+          ...(run.simulatedAuthorNotes ?? []),
+          `冲突裁决(${simDecision.choice.strategy}): ${simDecision.rationale}`,
+        ];
+        this.store.saveBlueprintRun(run);
+
+        const resolved = await this.resolveConflict(
+          run.runId,
+          simDecision.choice,
+          signal,
+        );
+        if (resolved.stage === "PREFLIGHT_REVIEW") {
+          return await this.approveAndCommit(run.runId);
+        }
+        return resolved;
+      }
+
       this.eventBus.emit({
         type: "gate.human_required",
         runKind: "blueprint",
@@ -781,6 +1194,119 @@ export class BlueprintStateMachine {
     });
 
     return committed;
+  }
+
+  /**
+   * Triggered automatically when rolling chapter execution detects severe time-budget
+   * or schedule drift (`time_budget_drift`). Locks chapter generation and enters
+   * `amendment` ideation/conflict resolution (simulated by SimulatedAuthorAgent in autopilot_test).
+   */
+  async handleTimeBudgetDrift(options: {
+    driftReason: string;
+    chapterNumber: number;
+    interactionMode: GenesisInteractionMode;
+    signal?: AbortSignal;
+  }): Promise<BlueprintRunRecord> {
+    const run = await this.startRun(
+      {
+        mode: "amendment",
+        triggerSource: "time_budget_drift",
+        initialInput: `[时间跨度与节奏偏离预警 @ 第${options.chapterNumber}章] ${options.driftReason}。请评估是否需要调整后续幕时间预算与节拍、插入过渡桥段追平时间，或回滚重写最近章节。`,
+        interactionMode: options.interactionMode,
+      },
+      options.signal,
+    );
+
+    if (options.interactionMode === "autopilot_test") {
+      const activeIndexText = this.contextCompiler.renderActiveIndexSection(
+        options.chapterNumber,
+      ).text;
+      const simDecision =
+        await this.roleRunner.runSimulatedAuthorConflictResolution({
+          mode: "amendment",
+          reason: options.driftReason,
+          timeDriftReason: options.driftReason,
+          activeIndexText,
+          baseChapter: options.chapterNumber,
+          signal: options.signal,
+          onStream: this.emitStream(run.runId),
+        });
+      run.dialogueHistory.push({
+        role: "author",
+        content: `[模拟作者时间漂移讨论] strategy=${simDecision.choice.strategy} | ${simDecision.rationale}`,
+        timestamp: Date.now(),
+      });
+      run.simulatedAuthorNotes = [
+        ...(run.simulatedAuthorNotes ?? []),
+        `时间偏离裁决(${simDecision.choice.strategy}): ${simDecision.rationale}`,
+      ];
+      this.store.saveBlueprintRun(run);
+
+      if (simDecision.choice.strategy === "diegetic_bridge") {
+        run.pendingDiegeticBridge = simDecision.choice.bridgeDirective;
+        this.store.saveBlueprintRun(run);
+        // Apply diegetic bridge directly without wiping existing roadmap
+        const currentProfile = this.store.getAuthorProfile();
+        const currentConstitution = this.store.getConstitution();
+        const currentRoadmap = this.store.getBookRoadmap();
+        if (currentProfile && currentConstitution && currentRoadmap) {
+          run.crystallizedDraft = {
+            effectiveFromChapter: options.chapterNumber + 1,
+            authorProfile: currentProfile,
+            constitution: currentConstitution,
+            facetRegistry: this.store.getFacetRegistry(),
+            bookRoadmap: currentRoadmap,
+            volumePlans: this.store.getVolumePlans(),
+            arcPlans: this.store.getArcPlans(),
+            seedEntities: [],
+            seedFacts: [],
+            seedForeshadowing: [],
+            seedWikiPages: [],
+          };
+          this.transitionStage(run, "PREFLIGHT_REVIEW");
+          return await this.approveAndCommit(run.runId);
+        }
+      } else if (simDecision.choice.strategy === "controlled_rewind_or_retcon") {
+        const currentProfile = this.store.getAuthorProfile();
+        const currentConstitution = this.store.getConstitution();
+        const currentRoadmap = this.store.getBookRoadmap();
+        if (currentProfile && currentConstitution && currentRoadmap) {
+          run.resolutionChoice = simDecision.choice;
+          run.crystallizedDraft = {
+            effectiveFromChapter: simDecision.choice.rewindToChapter + 1,
+            authorProfile: currentProfile,
+            constitution: currentConstitution,
+            facetRegistry: this.store.getFacetRegistry(),
+            bookRoadmap: currentRoadmap,
+            volumePlans: this.store.getVolumePlans(),
+            arcPlans: this.store.getArcPlans(),
+            seedEntities: [],
+            seedFacts: [],
+            seedForeshadowing: [],
+            seedWikiPages: [],
+          };
+          this.transitionStage(run, "PREFLIGHT_REVIEW");
+          return await this.approveAndCommit(run.runId);
+        }
+      }
+
+      // Default: revise_proposal -> re-crystallize and audit
+      await this.submitDialogueTurn(
+        run.runId,
+        simDecision.choice.strategy === "revise_proposal"
+          ? simDecision.choice.authorFeedback
+          : options.driftReason,
+        "author",
+        options.signal,
+      );
+      const afterCryst = await this.crystallizeAndAudit(run.runId, options.signal);
+      if (afterCryst.stage === "PREFLIGHT_REVIEW") {
+        return await this.approveAndCommit(afterCryst.runId);
+      }
+      return afterCryst;
+    }
+
+    return run;
   }
 
   abortRun(runId: string): BlueprintRunRecord {

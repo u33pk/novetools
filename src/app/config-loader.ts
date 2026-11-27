@@ -68,6 +68,13 @@ export const DEFAULT_NOVE_CONFIG: NoveConfig = {
       temperature: 0.75,
       cacheRetention: "short",
     },
+    simulatedAuthor: {
+      provider: "anthropic",
+      modelId: "claude-sonnet-4-6",
+      thinkingLevel: "medium",
+      temperature: 0.55,
+      cacheRetention: "none",
+    },
     crystallizer: {
       provider: "anthropic",
       modelId: "claude-sonnet-4-6",
@@ -211,6 +218,15 @@ export function loadOrInitNoveConfig(options?: {
               ...raw.roles.writer,
               thinkingLevel: "low" as const,
               temperature: 0.3,
+            },
+          }
+        : {}),
+      ...(raw.roles?.ideation && !raw.roles?.simulatedAuthor
+        ? {
+            simulatedAuthor: {
+              ...raw.roles.ideation,
+              thinkingLevel: "medium" as const,
+              temperature: 0.55,
             },
           }
         : {}),

@@ -31,11 +31,13 @@ export function evaluateGenesisSlotGate(
   options?: {
     templateId?: string;
     maxChaptersPerArc?: number;
+    minCastCount?: number;
   },
 ): GenesisSlotGateReport {
   const checks: GenesisSlotCheckItem[] = [];
   const profile = draft.authorProfile;
   const maxChaptersPerArc = options?.maxChaptersPerArc ?? 12;
+  const minCastCount = Math.max(6, options?.minCastCount ?? 6);
 
   // 1. Reader contract (L0)
   const contract = profile.readerContract;
@@ -73,7 +75,7 @@ export function evaluateGenesisSlotGate(
       : `存在 ${tabooCount} 条禁区但缺少正向替代指令 (tabooDirectivePairs)`,
   });
 
-  // 3. Cast depth (L1: >=4 named characters with want/fear/misbelief/voiceSample)
+  // 3. Cast depth & social-circle ecology (L1: >=3 core deep cards + >=6 named characters total including supporting/minor social circle)
   const charEntities = draft.seedEntities.filter((e) => e.type === "character");
   const deepCards = profile.characterCards ?? [];
   const validDeepCards = deepCards.filter(
@@ -88,14 +90,14 @@ export function evaluateGenesisSlotGate(
     charEntities.some((e) => e.tier === "protagonist") ||
     validDeepCards.some((c) => c.roleType === "protagonist");
   const castPassed =
-    hasProtagonist && charEntities.length >= 4 && validDeepCards.length >= 4;
+    hasProtagonist && charEntities.length >= minCastCount && validDeepCards.length >= 3;
   checks.push({
     slotId: "cast_depth",
-    label: "立体角色阵容 (L1 >=4人)",
+    label: `三层角色生态与阵容规模 (L1 >=${minCastCount}人)`,
     passed: castPassed,
     detail: castPassed
-      ? `共 ${charEntities.length} 名具名角色，${validDeepCards.length} 张完整欲望/恐惧/误区/声线卡`
-      : `当前角色实体 ${charEntities.length} 名、完整深度卡 ${validDeepCards.length} 张、含主角=${hasProtagonist}（要求 >=4 且含主角）`,
+      ? `共 ${charEntities.length} 名具名角色（含 ${validDeepCards.length} 张核心深度卡及常驻配角/势力成员）`
+      : `当前角色实体 ${charEntities.length} 名、完整深度卡 ${validDeepCards.length} 张、含主角=${hasProtagonist}（要求 >=${minCastCount} 名角色且 >=3 张核心深度卡）`,
   });
 
   // 4. Relationship graph
@@ -156,8 +158,77 @@ export function evaluateGenesisSlotGate(
       : `缺失模板 Facet [${missingTemplateFacets.join(", ")}] 或第 1 卷脊柱节拍`,
   });
 
-  // 7. Arc 1..2 StateDelta budgets & span <= maxChaptersPerArc
+function parseArcCalendarMonth(label?: string): number | undefined {
+  if (!label) return undefined;
+  const num = /(\d{1,2})\s*月/.exec(label);
+  if (num) {
+    const m = Number(num[1]);
+    if (m >= 1 && m <= 12) return m;
+  }
+  const map: Record<string, number> = {
+    正: 1,
+    一: 1,
+    二: 2,
+    三: 3,
+    四: 4,
+    五: 5,
+    六: 6,
+    七: 7,
+    八: 8,
+    九: 9,
+    十: 10,
+    十一: 11,
+    十二: 12,
+    腊: 12,
+  };
+  const cn = /(十二|十一|[正一二三四五六七八九十腊])月/.exec(label);
+  return cn && cn[1] ? map[cn[1]] : undefined;
+}
+
+  // 7. Arc 1..2 StateDelta budgets, timeSpanBudget & span <= maxChaptersPerArc
   const firstTwoArcs = draft.arcPlans.slice(0, 2);
+  const timeHorizon = profile.timeHorizon ?? draft.bookRoadmap.timeHorizon;
+  const hasTimeHorizon = Boolean(
+    timeHorizon &&
+      timeHorizon.estimatedTotalDays >= 1 &&
+      timeHorizon.startCalendarLabel?.trim(),
+  );
+  const arcsHaveTimeBudget = firstTwoArcs.every(
+    (arc) =>
+      Boolean(arc.timeSpanBudget) &&
+      arc.timeSpanBudget!.expectedEndDay >= arc.timeSpanBudget!.expectedStartDay &&
+      Boolean(arc.timeSpanBudget!.startCalendarLabel?.trim()),
+  );
+  let calendarDiscontinuityError = "";
+  for (let i = 1; i < draft.arcPlans.length; i++) {
+    const prevArc = draft.arcPlans[i - 1]!;
+    const currArc = draft.arcPlans[i]!;
+    if (!prevArc.timeSpanBudget || !currArc.timeSpanBudget) continue;
+    const dayGap =
+      currArc.timeSpanBudget.expectedStartDay -
+      prevArc.timeSpanBudget.expectedEndDay;
+    const pm = parseArcCalendarMonth(prevArc.timeSpanBudget.endCalendarLabel);
+    const cm = parseArcCalendarMonth(currArc.timeSpanBudget.startCalendarLabel);
+    if (pm !== undefined && cm !== undefined) {
+      const mGap = cm >= pm ? cm - pm : cm - pm + 12;
+      if (dayGap <= 5 && mGap >= 2 && mGap <= 10) {
+        calendarDiscontinuityError = `${prevArc.arcId}(Day ${prevArc.timeSpanBudget.expectedEndDay}/${prevArc.timeSpanBudget.endCalendarLabel}) -> ${currArc.arcId}(Day ${currArc.timeSpanBudget.expectedStartDay}/${currArc.timeSpanBudget.startCalendarLabel}) 仅隔 ${dayGap} 天却跳了 ${mGap} 个月`;
+        break;
+      }
+    }
+  }
+  checks.push({
+    slotId: "time_horizon_budget",
+    label: "全书时间总盘子与幕级时间预算",
+    passed: hasTimeHorizon && arcsHaveTimeBudget && !calendarDiscontinuityError,
+    detail:
+      calendarDiscontinuityError
+        ? `跨幕日历断层：${calendarDiscontinuityError}`
+        : hasTimeHorizon && arcsHaveTimeBudget
+          ? `全书跨度=${timeHorizon!.totalValue}${timeHorizon!.unit}（约 ${timeHorizon!.estimatedTotalDays} 天，起点 ${timeHorizon!.startCalendarLabel}），前两幕均已定时间预算且日历连续`
+          : `缺少全书 TimeHorizonSpec（estimatedTotalDays/startCalendarLabel）或前两幕缺少 timeSpanBudget`,
+  });
+
   const arcsValid =
     firstTwoArcs.length >= 2 &&
     firstTwoArcs.every((arc) => {

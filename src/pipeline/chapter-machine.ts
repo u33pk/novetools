@@ -12,6 +12,11 @@ import type {
 } from "../domain/index.js";
 import type { DerivedEmbeddingIndexer } from "../embedding/index.js";
 import type { MemoryService } from "../memory/index.js";
+import {
+  checkOutlineDryRun,
+  evaluateTimeBudgetDrift,
+  getGenreBeatTemplate,
+} from "../outline/index.js";
 import type {
   NovelSqliteStore,
   OutboxProjector,
@@ -26,10 +31,13 @@ import {
   createToolOutputGuardrailHook,
   createWriterReadOnlyTools,
 } from "../tools/index.js";
-import { ProseStyleScanner } from "../quality/index.js";
+import { detectMetaLeaks, ProseStyleScanner } from "../quality/index.js";
+import type { BlueprintStateMachine } from "./blueprint-machine.js";
 import type { EngineEventBus } from "./event-bus.js";
 
 export class ChapterStateMachine {
+  private readonly triggeredDriftForArcs = new Set<string>();
+
   constructor(
     private readonly store: NovelSqliteStore,
     private readonly memory: MemoryService,
@@ -39,6 +47,7 @@ export class ChapterStateMachine {
     private readonly embeddingIndexer: DerivedEmbeddingIndexer,
     private readonly eventBus: EngineEventBus,
     private readonly config: NoveConfig,
+    private readonly blueprintMachine?: BlueprintStateMachine,
   ) {}
 
   private readonly styleScanner = new ProseStyleScanner();
@@ -207,6 +216,7 @@ export class ChapterStateMachine {
     signal?: AbortSignal,
   ): Promise<ChapterRunRecord> {
     let rejectionFeedbackForDirector: string | undefined;
+    let extractorFeedbackFromVerifier: string | undefined;
     const exploredSamplesInRun = new Set<string>();
 
     try {
@@ -218,6 +228,29 @@ export class ChapterStateMachine {
           case "CREATED":
           case "PLANNING_BEAT": {
             this.transitionStage(run, "PLANNING_BEAT");
+            await this.ensureRollingOutlineCard(run.chapterNumber, signal, run.runId);
+            const prePlannedCard = this.store.getOutlineChapterCard(
+              run.chapterNumber,
+            );
+            const prevChNum = run.chapterNumber - 1;
+            const prevChForGuard =
+              prevChNum > 0 ? this.memory.getChapter(prevChNum) : undefined;
+            const hostRepetitionGuard =
+              this.contextCompiler.repetitionAnalyzer.computeRepetitionGuard({
+                targetChapterNumber: run.chapterNumber,
+                recentDigests: this.memory.listChapterDigests([
+                  Math.max(1, run.chapterNumber - 8),
+                  prevChNum,
+                ]),
+                recentChapters: this.memory.store.getRecentChapters(
+                  6,
+                  prevChNum,
+                ),
+                constitution: this.memory.getConstitution(),
+                stageCatalog: this.memory.getAuthorProfile()?.stageCatalog,
+                motifBudget: this.memory.getAuthorProfile()?.motifBudget,
+              });
+
             const directorInput = this.contextCompiler.compileDirectorInput(
               run.chapterNumber,
             );
@@ -226,6 +259,8 @@ export class ChapterStateMachine {
               invariantsSection: directorInput.invariantsSection,
               activeIndexSection: directorInput.activeIndexSection,
               userPrompt: directorInput.userPrompt,
+              hostRepetitionGuard,
+              prePlannedCard,
               rejectionFeedback: rejectionFeedbackForDirector,
               signal,
               onStream: (delta) => this.emitStreamDelta(run.runId, delta),
@@ -233,14 +268,18 @@ export class ChapterStateMachine {
             rejectionFeedbackForDirector = undefined;
 
             // 1. Force host hydration of prevExitState for Ch.2+ so Writer & Extractor never lose continuity or storyTime
-            if (run.chapterNumber > 1) {
-              const prevCh = this.memory.getChapter(run.chapterNumber - 1);
-              if (prevCh?.exitAnchor) {
-                brief.continuityAnchor.prevExitState = prevCh.exitAnchor;
-              }
+            if (prevChForGuard?.exitAnchor) {
+              brief.continuityAnchor.prevExitState = prevChForGuard.exitAnchor;
+            }
+            if (
+              prePlannedCard?.targetStoryTime &&
+              !brief.continuityAnchor.targetStoryTime
+            ) {
+              brief.continuityAnchor.targetStoryTime =
+                prePlannedCard.targetStoryTime;
             }
 
-            // 2. Sanitize scene.participantIds to exclude factions/locations/artifacts
+            // 2. Sanitize scene.participantIds and focusCastIds to exclude factions/locations/artifacts
             for (const scene of brief.beats.scenes) {
               scene.participantIds = scene.participantIds.filter((pid) => {
                 const existing = this.store.getEntityById(pid);
@@ -251,6 +290,17 @@ export class ChapterStateMachine {
                 );
                 return inferredType === "character";
               });
+              if (scene.focusCastIds) {
+                scene.focusCastIds = scene.focusCastIds.filter((pid) => {
+                  const existing = this.store.getEntityById(pid);
+                  const inferredType = inferCanonicalEntityType(
+                    pid,
+                    existing?.canonicalName ?? pid,
+                    existing?.type,
+                  );
+                  return inferredType === "character";
+                });
+              }
             }
 
             run.brief = brief;
@@ -330,11 +380,26 @@ export class ChapterStateMachine {
 
             const customCliches = this.memory.getConstitution()?.taboos ?? [];
             const cooledMotifs = run.brief?.repetitionGuard?.cooledMotifLabels ?? [];
+            const recentOpenings = this.store
+              .getRecentChapters(2, run.chapterNumber - 1)
+              .map((c) => {
+                const firstBody = c.content
+                  .split(/\n+/)
+                  .map((p) => p.trim())
+                  .find((p) => p.length > 0 && !p.startsWith("#") && !/^第.+章/.test(p));
+                return firstBody ?? "";
+              })
+              .filter(Boolean);
             const qualityReport = this.styleScanner.scan(run.draft.content, {
               customCliches,
               cooledMotifs,
               targetGenre:
                 this.memory.getConstitution()?.styleGuide.join(" ") ?? "",
+              expectedOpeningMode: run.brief?.continuityAnchor?.openingMode,
+              expectedEndingMode: run.brief?.continuityAnchor?.endingMode,
+              pacingRole: run.brief?.chapterTarget?.pacingRole,
+              targetWordRange: run.brief?.chapterTarget?.targetWordRange,
+              recentOpeningSnippets: recentOpenings,
             });
             run.styleQualityReport = qualityReport;
             if (run.initialAiToneScore === undefined) {
@@ -343,10 +408,13 @@ export class ChapterStateMachine {
 
             const maxStyleRounds = 2;
             const currentRound = run.styleEditRound ?? 0;
+            const hasMajorOrBlockerSpan = qualityReport.offendingSpans.some(
+              (s) => s.severity === "blocker" || s.severity === "major",
+            );
 
             if (
-              qualityReport.aiToneScore > 28 &&
               qualityReport.offendingSpans.length > 0 &&
+              (qualityReport.aiToneScore > 15 || hasMajorOrBlockerSpan) &&
               currentRound < maxStyleRounds
             ) {
               this.transitionStage(run, "STYLE_EDITING");
@@ -376,7 +444,7 @@ export class ChapterStateMachine {
             for (const rep of proposal.replacements) {
               if (
                 rep.original &&
-                rep.revised &&
+                typeof rep.revised === "string" &&
                 revisedContent.includes(rep.original)
               ) {
                 revisedContent = revisedContent.replaceAll(
@@ -386,6 +454,8 @@ export class ChapterStateMachine {
                 appliedList.push(rep);
               }
             }
+            // Strip excessive blank lines left after deleting meta-leak lines
+            revisedContent = revisedContent.replace(/\n{3,}/g, "\n\n").trim();
             run.styleReplacements = appliedList;
 
             run.draft = {
@@ -405,6 +475,17 @@ export class ChapterStateMachine {
             }
             const invariantsSection =
               this.contextCompiler.renderPinnedInvariantsSection();
+            const activeIndexSection =
+              this.contextCompiler.renderActiveIndexSection(
+                run.chapterNumber - 1,
+              ).text;
+            const prevCh =
+              run.chapterNumber > 1
+                ? this.memory.getChapter(run.chapterNumber - 1)
+                : undefined;
+            const prevChapterTail = prevCh
+              ? prevCh.content.slice(-700).trim()
+              : undefined;
             const participatingEntitiesSummary = this.summarizeParticipatingEntities(
               run.brief.beats.scenes.flatMap((s) => s.participantIds),
               run.chapterNumber - 1,
@@ -412,6 +493,9 @@ export class ChapterStateMachine {
 
             const auditReport = await this.roleRunner.runAuditor({
               invariantsSection,
+              activeIndexSection,
+              prevChapterTail,
+              styleQualityReport: run.styleQualityReport,
               brief: run.brief,
               draft: run.draft,
               participatingEntitiesSummary,
@@ -426,13 +510,14 @@ export class ChapterStateMachine {
               (v) => v.severity === "blocker" || v.severity === "major",
             );
 
-            if (auditReport.verdict === "PASS" || !hasActionableHardViolations) {
+            // Never silently pass when verdict !== "PASS" (prevents non-standard severities from slipping through)
+            if (auditReport.verdict === "PASS" && !hasActionableHardViolations) {
               this.transitionStage(run, "EXTRACTING_DELTA");
               break;
             }
 
             if (
-              auditReport.verdict === "MINOR_REVISION" &&
+              auditReport.verdict !== "REJECT_STRUCTURAL" &&
               run.revisionCount < this.config.budgets.maxRevisionsPerChapter
             ) {
               run.revisionCount += 1;
@@ -479,12 +564,16 @@ export class ChapterStateMachine {
               .map((f) => `[${f.id}] ${f.title} (${f.status}): ${f.plantedSummary}`)
               .join("\n");
 
+            const verifierFeedback = extractorFeedbackFromVerifier;
+            extractorFeedbackFromVerifier = undefined;
+
             const proposal = await this.roleRunner.runExtractor({
               brief: run.brief,
               draft: run.draft,
               existingEntitiesSummary,
               facetRegistry: this.store.getFacetRegistry(),
               activeForeshadowingSummary,
+              verifierFeedback,
               signal,
               onStream: (delta) => this.emitStreamDelta(run.runId, delta),
             });
@@ -534,9 +623,57 @@ export class ChapterStateMachine {
               break;
             }
 
+            // Distinguish Extractor bookkeeping/step-mismatch issues from real prose/canon violations:
+            // if the draft already passed Auditing and issues are purely extraction/bookkeeping-level,
+            // give Extractor up to 2 targeted self-repair attempts before ever touching the approved prose.
+            const extractOnlyCodes = new Set([
+              "FACET_STEP_OVERFLOW",
+              "FACET_TYPE_INVALID",
+              "FACET_MISSING_CAUSAL_EVENT",
+              "MISSING_EVIDENCE_QUOTE",
+              "UNKNOWN_ENTITY",
+              "DELTA_MISSED",
+            ]);
+            const isExtractOnlyFailure =
+              verification.issues.length > 0 &&
+              verification.issues.every((iss) => extractOnlyCodes.has(iss.code));
+
+            if (
+              isExtractOnlyFailure &&
+              run.auditReport?.verdict === "PASS" &&
+              (run.extractRepairCount ?? 0) < 2
+            ) {
+              run.extractRepairCount = (run.extractRepairCount ?? 0) + 1;
+              const subjectIds = Array.from(
+                new Set(
+                  verification.issues
+                    .map((i) => i.subjectId)
+                    .filter((id): id is string => Boolean(id)),
+                ),
+              );
+              const currentFactsNote =
+                subjectIds.length > 0
+                  ? this.summarizeParticipatingEntities(
+                      subjectIds,
+                      run.chapterNumber - 1,
+                    )
+                  : "";
+              extractorFeedbackFromVerifier = [
+                `第 ${run.extractRepairCount} 次抽取修正要求：本章正文已通过审校，请仅修正记忆抽取映射（勿虚构引用）：`,
+                ...verification.issues.map((i) => `- [${i.code}] ${i.message}`),
+                ...(currentFactsNote
+                  ? ["涉事实体当前库内生效状态：", currentFactsNote]
+                  : []),
+              ].join("\n");
+              run.memoryProposal = undefined;
+              this.transitionStage(run, "EXTRACTING_DELTA");
+              break;
+            }
+
             // Hard canon conflict detected by deterministic verifier!
             if (run.revisionCount < this.config.budgets.maxRevisionsPerChapter) {
               run.revisionCount += 1;
+              run.extractRepairCount = 0;
               const verifierViolations: AuditViolation[] =
                 verification.issues.map((iss) => ({
                   category:
@@ -560,6 +697,21 @@ export class ChapterStateMachine {
               break;
             }
 
+            if (run.replanCount < this.config.budgets.maxReplansPerChapter) {
+              run.replanCount += 1;
+              run.revisionCount = 0;
+              rejectionFeedbackForDirector = `确定性硬校验拦截，请调整本章分镜或 plannedDeltas 幅度：${verification.issues
+                .map((i) => `[${i.code}] ${i.message}`)
+                .join("；")}`;
+              run.brief = undefined;
+              run.compiledContext = undefined;
+              run.draft = undefined;
+              run.auditReport = undefined;
+              run.memoryProposal = undefined;
+              this.transitionStage(run, "PLANNING_BEAT");
+              break;
+            }
+
             this.enterNeedsHumanGate(
               run,
               `确定性硬校验未通过且达到最大自动修订次数：${verification.issues
@@ -572,6 +724,37 @@ export class ChapterStateMachine {
           case "COMMITTING": {
             if (!run.draft || !run.memoryProposal) {
               throw new Error(`第 ${run.chapterNumber} 章缺少待提交的 draft 或 memoryProposal`);
+            }
+            // Hard deterministic pre-commit guard: meta-text leaks must NEVER enter committed canon
+            const preCommitLeaks = detectMetaLeaks(run.draft.content);
+            if (preCommitLeaks.length > 0) {
+              if (run.revisionCount < this.config.budgets.maxRevisionsPerChapter) {
+                run.revisionCount += 1;
+                run.auditReport = {
+                  verdict: "MINOR_REVISION",
+                  summary: `入库前确定性闸门拦截到 ${preCommitLeaks.length} 处元话术泄露，退回修订`,
+                  violations: preCommitLeaks.map((hit) => ({
+                    category: "hard_law",
+                    severity: "blocker",
+                    locationHint: hit.text.slice(0, 40),
+                    description: hit.diagnostic,
+                    fixInstruction: `彻底删除正文中的非小说元话术“${hit.text}”`,
+                  })),
+                };
+                this.transitionStage(run, "REVISING");
+                break;
+              }
+              // Last-resort deterministic sanitization if revision budget is already exhausted
+              let sanitized = run.draft.content;
+              for (const hit of preCommitLeaks) {
+                sanitized = sanitized.replaceAll(hit.text, "");
+              }
+              sanitized = sanitized.replace(/\n{3,}/g, "\n\n").trim();
+              run.draft = {
+                ...run.draft,
+                content: sanitized,
+                wordCount: sanitized.length,
+              };
             }
             const committedExitAnchor =
               run.memoryProposal.exitAnchor ?? run.draft.exitAnchor;
@@ -620,6 +803,15 @@ export class ChapterStateMachine {
                 });
               },
             });
+
+            // Evaluate time-budget drift after commit; if severely drifted, escalate to blueprint amendment
+            await this.checkAndEscalateTimeDrift(
+              run.chapterNumber,
+              run.volumeNumber,
+              run.arcId,
+              committedExitAnchor.storyTime,
+              signal,
+            );
 
             return committed;
           }
@@ -867,6 +1059,118 @@ export class ChapterStateMachine {
       textDelta: delta.textDelta,
       toolName: delta.toolName,
       timestamp: Date.now(),
+    });
+  }
+
+  private async ensureRollingOutlineCard(
+    chapterNumber: number,
+    signal?: AbortSignal,
+    runId?: string,
+  ): Promise<void> {
+    if (this.store.getOutlineChapterCard(chapterNumber)) {
+      return;
+    }
+    const arcPlans = this.store.getArcPlans();
+    const targetArc = arcPlans.find(
+      (a) =>
+        chapterNumber >= a.chapterRange[0] && chapterNumber <= a.chapterRange[1],
+    );
+    if (!targetArc) return;
+
+    const authorProfile = this.memory.getAuthorProfile();
+    const constitution = this.memory.getConstitution();
+    const bookRoadmap = this.memory.getBookRoadmap();
+    if (!authorProfile || !constitution || !bookRoadmap) return;
+
+    const template = getGenreBeatTemplate(
+      authorProfile.templateId ?? bookRoadmap.templateId,
+    );
+    const prevChapter =
+      chapterNumber > 1 ? this.memory.getChapter(chapterNumber - 1) : undefined;
+    const draftSnapshot = {
+      effectiveFromChapter: chapterNumber,
+      authorProfile,
+      constitution,
+      facetRegistry: this.store.getFacetRegistry(),
+      bookRoadmap,
+      volumePlans: this.store.getVolumePlans(),
+      arcPlans,
+      seedEntities: this.store.listEntities(),
+      seedFacts: [],
+      seedForeshadowing: this.store
+        .listForeshadowing()
+        .filter((f) => f.status === "open" || f.status === "hinted"),
+      seedWikiPages: [],
+    };
+    const leadIds = (authorProfile.characterCards ?? [])
+      .filter((c) => c.roleType === "protagonist" || c.roleType === "love_interest")
+      .map((c) => c.entityId);
+
+    let repairViolations;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const cards = await this.roleRunner.runOutlineDryRunner({
+        draft: draftSnapshot,
+        template,
+        targetArcs: [targetArc],
+        startStoryTime: prevChapter?.exitAnchor.storyTime,
+        repairViolations,
+        signal,
+        onStream: runId ? (delta) => this.emitStreamDelta(runId, delta) : undefined,
+      });
+      const report = checkOutlineDryRun(cards, [targetArc], template, {
+        maxConsecutiveSameStage:
+          this.config.genesis?.maxConsecutiveSameStage ?? 2,
+        motifBudget: authorProfile.motifBudget,
+        leadEntityIds: leadIds,
+      });
+      this.store.upsertOutlineChapterCards(cards, chapterNumber - 1);
+      if (report.passed || attempt === 2) {
+        return;
+      }
+      repairViolations = report.violations.filter((v) => v.severity === "blocker");
+    }
+  }
+
+  private async checkAndEscalateTimeDrift(
+    chapterNumber: number,
+    volumeNumber: number,
+    arcId: string,
+    storyTime: ChapterRecord["storyTime"],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.blueprintMachine || this.triggeredDriftForArcs.has(arcId)) {
+      return;
+    }
+    const authorProfile = this.memory.getAuthorProfile();
+    const volumePlan = this.store
+      .getVolumePlans()
+      .find((v) => v.volumeNumber === volumeNumber);
+    const arcPlan = this.store
+      .getArcPlans(volumeNumber)
+      .find((a) => a.arcId === arcId);
+    const isArcBoundary =
+      arcPlan !== undefined && chapterNumber >= arcPlan.chapterRange[1];
+
+    const drift = evaluateTimeBudgetDrift({
+      currentChapter: chapterNumber,
+      storyTime,
+      timeHorizon: authorProfile?.timeHorizon,
+      volumePlan,
+      arcPlan,
+      isArcBoundary,
+    });
+    if (!drift.drifted || drift.severity !== "hard_drift") {
+      return;
+    }
+
+    this.triggeredDriftForArcs.add(arcId);
+    const interactionMode =
+      this.config.genesis?.defaultInteractionMode ?? "proposal_first";
+    await this.blueprintMachine.handleTimeBudgetDrift({
+      driftReason: drift.reason,
+      chapterNumber,
+      interactionMode,
+      signal,
     });
   }
 

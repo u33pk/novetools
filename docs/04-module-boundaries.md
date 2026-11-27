@@ -9,13 +9,13 @@
 ```text
 src/
 ├── domain/        # 纯类型契约：五层记忆结构、StateDelta、AuthorProfile/Roadmap、FacetRegistry、ChapterBrief、状态机枚举（零外部依赖）
-├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包（含 romance_v1）、GenesisSlotGate、ArcSizer、DryRunChecker、动作/舞台/意象冷却
+├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包（含 romance_v1）、GenesisSlotGate、ArcSizer、TimeBudget/Drift 校验、DryRunChecker（含时间流/视角/开合形态）、动作/舞台/意象冷却
 ├── storage/       # SQLite WAL 持久化、迁移、Staging 表（含 blueprint_runs/canon_snapshots）、ACID 单写者提交、Outbox 文件投影
 ├── embedding/     # EmbeddingProvider 抽象（本地/云端）、Tier A/B 向量检索与异步增量重建器
-├── memory/        # 时序事实查询/窗口开关、伏笔账本查询、硬冲突校验器（Verifier，含 Planned vs Observed Delta 对账）、受控回滚计算、ActiveIndex 生成
-├── context/       # ContextCompiler：跨章/跨阶段按 Token 预算编译干净上下文、动作/意象冷却与作家备忘录渲染
-├── tools/         # 受控只读工具集（lookup_entity / search_memory / read_chapter_excerpt）及截断护栏
-├── agents/        # 基于 @earendil-works/pi-agent-core 与 pi-ai 封装的隔离角色（Ideation/Crystallizer/CanonReAuditor/Director/Writer/Auditor/Extractor/Dreamer）
+├── memory/        # 时序事实查询/窗口开关、伏笔账本查询、硬冲突校验器（Verifier，含 Planned vs Observed Delta 对账与平行视角时间交叠校验）、受控回滚计算、ActiveIndex 生成
+├── context/       # ContextCompiler：跨章/跨阶段按 Token 预算编译干净上下文、角色分级披露、动作/意象冷却与作家分镜备忘录渲染
+├── tools/         # 受控只读工具集（lookup_entity / search_memory / read_chapter_excerpt / explore_classic_samples）及截断护栏
+├── agents/        # 基于 @earendil-works/pi-agent-core 与 pi-ai 封装的隔离角色（Ideation/SimulatedAuthor/Crystallizer/CanonReAuditor/Director/Writer/StyleEditor/Auditor/Extractor/Dreamer）
 ├── pipeline/      # 书级互锁调度、Blueprint（立项/中途修订）状态机、单章有限状态机、Dreaming 调度器、AbortSignal 断点续跑
 └── app/           # 核心宿主门面（NovelEngineHost，预留 Electron IPC 对接契约）、CLI 入口、配置加载（前期不含任何 GUI 代码）
 ```

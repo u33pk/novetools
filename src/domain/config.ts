@@ -13,6 +13,7 @@ export type DomainCacheRetention = "none" | "short" | "long";
 
 export type AgentRoleName =
   | "ideation"
+  | "simulatedAuthor"
   | "crystallizer"
   | "canonReAuditor"
   | "director"

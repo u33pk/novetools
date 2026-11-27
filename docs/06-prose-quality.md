@@ -44,11 +44,13 @@
 
 | 维度 | 指标项 | 理想真人区间 | AI典型异常值 | 权重 |
 | :--- | :--- | :--- | :--- | :--- |
-| **词汇口癖** | `clichePerThousandWords` (每千字AI套话数) | `< 2.0` | `> 6.0` | 30% |
-| **病态精确** | `pathologicalNumberCount` (无关精确数字次数) | `0 ~ 1` | `> 4` | 20% |
-| **语法句式** | `bannedPatternHits` (转折自嗨/说教句/三排比) | `0 ~ 1` | `> 5` | 25% |
-| **句长离散** | `sentenceLengthStdDev` (句长标准差) | `> 12.0` | `< 7.0` (过分单一) | 15% |
-| **段落结构** | `singleSentenceParagraphRatio` (单句成段率) | `10% ~ 25%` | `> 45%` (严重碎行) | 10% |
+| **词汇口癖** | `clichePerThousandWords` (每千字AI套话数) | `< 1.5` | `> 4.0`（含“下意识/微不可察/喉结滚动/仿佛/在这一刻拉开帷幕”） | 30% |
+| **病态精确** | `pathologicalNumberCount` (无关精确数字次数) | `0 ~ 1` | `> 3` | 15% |
+| **语法句式** | `bannedPatternHits` (转折自嗨/说教句/三排比/对称破折号尾句) | `0 ~ 1` | `> 4` | 20% |
+| **对白密度** | `dialogueRatio` (引号内对白字数占比) | `>= 25%`（言情/日常参考 `StyleDNA`） | `< 18%`（退化为旁白心理堆砌） | 15% |
+| **句长与段式** | `sentenceLengthStdDev` + `singleSentenceParagraphRatio` | 标准差 `> 10.0`、单句段 `10% ~ 35%` | 标准差 `< 7.0` 或单句段 `> 48%`（严重碎行） | 20% |
+
+> **开篇/结尾同质化硬拦截**：严禁写手备忘录每章在顶部垫付静态感官词条诱发“风景起手”，并禁止普通连续叙事章在章末使用升华感叹式伪钩子；`ContextCompiler` 严格按导演分镜的 `openingMode` 与 `endingMode` 渲染任务单。
 
 ### 3.2 病灶句子定位协议（`OffendingSpan`）
 度量器不仅给出总分，还精准计算出每个违规片段在正文中的物理偏移与严重程度：
@@ -88,21 +90,23 @@ export interface OffendingSpan {
 在单章有限状态机中无缝接入，保持单写者与 ACID 事务铁律：
 
 ```text
-[DRAFTING] (写手生成初稿)
+[DRAFTING] (写手对着分镜备忘“看图说话”生成初稿)
    │
    ▼
-[STYLE_SCANNING] (纯代码度量器计算 aiToneScore 与 offendingSpans)
-   ├── aiToneScore <= 30 ──────────────────────────────────────────┐
-   │                                                               │ (合格)
-   └── aiToneScore > 30 && styleEditRounds < 2                     │
-            │                                                      │
-            ▼                                                      │
-      [STYLE_EDITING] (styleEditor 角色输出局部替换补丁 JSON)         │
-            │                                                      │
-            ├── 宿主纯代码精准替换 + 实体/道具防篡改校验              │
-            └── 重新进入 [STYLE_SCANNING]                          │
-                                                                   ▼
-                                                             [AUDITING] (进入逻辑与铁律审校)
+[STYLE_SCANNING] (纯代码度量器计算 aiToneScore、对白比与 offendingSpans)
+   ├── offendingSpans === 0 && aiToneScore <= 15 && 对白比达标 ─────────┐
+   │                                                                   │ (合格)
+   ├── (offendingSpans.length > 0 || aiToneScore > 15) && rounds < 2  │
+   │        │                                                          │
+   │        ▼                                                          │
+   │  [STYLE_EDITING] (styleEditor 角色输出局部替换补丁 JSON)             │
+   │        │                                                          │
+   │        ├── 宿主纯代码精准替换 + 实体/道具防篡改校验                  │
+   │        └── 重新进入 [STYLE_SCANNING]                              │
+   │                                                                   │
+   └── 对白比严重偏低（如 < 15%）或风景/心理注水严重 ─────────────────► [AUDITING] (触发 MINOR_REVISION 回炉加戏)
+                                                                       ▼
+                                                                 [AUDITING] (核查分镜切入/收尾、时间常识与铁律)
 ```
 
 **局部替换补丁契约**：
@@ -141,5 +145,23 @@ export interface OffendingSpan {
 1. **从用户人工对账中学习**：
    - 用户在导出的 `.nove/exports/chapters/*.md` 中手动润色删改时，系统在重导时比对 diff。
    - 被用户反复删除的词汇与句型，自动加入本书特定的 `bookCustomCliches` 词库。
-2. **卷级 Dreaming 巡检**：
-   - 跨卷离线整理时，统计全卷的 n-gram 高频词，发现新的口癖词汇后向作者提出《文风禁忌扩充提案》，经确认后固化进 `constitution.taboos`。
+2. **卷级 Dreaming 巡检与野生道具自动冷却（v4）**：
+   - 跨章运行时冷却器（`src/outline/cooldown-tracker.ts`）对近 5 章正文执行题材无关 n-gram 统计，凡未登记在 `MotifBudget` 却连续 3 章或近 5 章出现 ≥4 章的具体名词短语（排除角色名与地名），自动加入 `cooledMotifLabels` 强制冷却，根治野生道具跨卷霸屏。
+   - 跨卷离线整理时，进一步汇总高频口癖与句法偏航，向作者提出《文风禁忌扩充提案》。
+
+---
+
+## 8. v4 句法减负（治“用力过猛”）与三层客观审核体系
+
+针对禁用基础套话后 LLM 容易转入“多重定语堆砌、程度副词过载、日常动作核爆化、高思考字数注水”的次级 AI 味，以及外部多路盲评出现主观光环极化（9.1 vs 4.36）的问题，新增以下工程防线：
+
+1. **纯代码句法减负扫描（`src/quality/style-metrics.ts` & `lexicon.ts`）**：
+   - `meta_leak`（`blocker`）：零容忍拦截“本卷终/任务完成/请继续指引/注：”等非正文元话术。
+   - `modifier_overload`：拦截叙述层单分句连用 `>= 2` 个 `的` 的多重定语链、超过 14 字的超长前置定语及语义冲突修饰（如“隐约……极为显眼”）。
+   - `intensifier_overload`：卡控 `极为/格外/无比/近乎` 千字密度（上限 2.0/千字），并在非高潮章卡控 `骤然/猝然/猛地/死死/重重/狠狠` 密度（上限 3.5/千字）。
+   - `low_dialogue` & `word_count_overflow`：对白占比 < 24% 时标红最多 3 段最长纯心理旁白；字数超 `targetWordRange[1] * 1.2` 时标红注水段交由 `StyleEditor` 定向瘦身。
+   - 潜台词防辩论赛：`ContextCompiler` 明确将 `unspokenSubtext` 标注为“角色绝不可说出口的心底念头”，禁止角色用排比分析腔当面念出动机。
+2. **三层客观评分引擎（`src/quality/book-evaluator.ts`）**：
+   - **Layer 1 确定性硬指标底座（40%）**：纯代码统计定语/副词密度、对白率、字数溢出率、开合雷同率、野生道具霸屏、跳步撞钩、日历断层与元话术泄露。
+   - **Layer 2 证据锚定扣分制 Rubric（60%）**：流水线 `Auditor` 与外部多路评审统一从基准 **7.0 分**起算，无 `[章号 + 原文引用]` 不得加减分，单章正向加分封顶 `+0.2`。
+   - **Layer 3 木桶封顶律（Hard Ceiling Caps）**：存在元话术泄露或大跳步撞钩断层总分硬封顶 `<= 6.0`；全书定语/程度副词过载或暮色总结收尾 > 50% 硬封顶 `<= 6.2`。

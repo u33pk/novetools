@@ -53,8 +53,14 @@ export const UNIVERSAL_AI_CLICHES = [
   "毫无疑问",
   "悄然拉开序幕",
   "悄然发生着改变",
+  "拉开帷幕",
+  "盛大开场",
+  "大步启程",
 
-  // 现代职场/冷感装腔式 AI 拟态高频词（De-AI 2.0）
+  // 现代职场/冷感装腔式 & 言情高频 AI 拟态词（De-AI 2.1）
+  "下意识",
+  "仿佛",
+  "微不可察",
   "微不可察地",
   "微不可见地",
   "居高临下地看",
@@ -66,11 +72,113 @@ export const UNIVERSAL_AI_CLICHES = [
   "下颌线紧绷",
   "下颌线微微收紧",
   "喉结微微滚动",
+  "喉结剧烈地滚了滚",
+  "喉结滚了滚",
   "声线低沉",
   "波澜不惊",
   "无懈可击的弧度",
   "恰到好处的疏离",
+
+  // 次级 AI 代偿口癖（v4：替换旧词后高频冒出的变体）
+  "骨节泛白",
+  "骨节发白",
+  "骨节泛青",
+  "骨节惨白",
+  "不由分说",
+  "喉头微动",
+  "指尖微颤",
+  "眼尾泛红",
+  "眸色深沉",
 ];
+
+/**
+ * Words that are acceptable once or twice per chapter, but become an AI tell when spammed.
+ */
+export const FREQUENCY_CAPPED_CLICHES: Array<{
+  phrase: string;
+  maxPerChapter: number;
+}> = [
+  { phrase: "整个人", maxPerChapter: 2 },
+  { phrase: "一瞬间", maxPerChapter: 2 },
+  { phrase: "下唇", maxPerChapter: 2 },
+  { phrase: "硬生生", maxPerChapter: 1 },
+  { phrase: "沉甸甸", maxPerChapter: 1 },
+];
+
+/**
+ * Over-used intensifiers ("用力过猛" degree adverbs).
+ */
+export const INTENSIFIER_WORDS = [
+  "极为",
+  "极其",
+  "格外",
+  "无比",
+  "分外",
+  "近乎",
+  "彻彻底底",
+  "异常地",
+];
+
+/**
+ * Melodramatic high-intensity verbs/adverbs that turn mundane scenes into thriller clichés.
+ */
+export const MELODRAMA_VERBS = [
+  "骤然",
+  "猝然",
+  "猛地",
+  "死死",
+  "重重",
+  "狠狠",
+  "轰然",
+  "蓦地",
+  "猛然",
+];
+
+/**
+ * Hard meta-text leak patterns that must NEVER enter committed canon prose.
+ */
+export const META_LEAK_RULES: Array<{
+  name: string;
+  regex: RegExp;
+  diagnostic: string;
+}> = [
+  {
+    name: "volume_or_book_end_meta",
+    regex: /(?:^|\n)\s*(?:第[零一二三四五六七八九十百千\d]+卷完|本卷终|全书完|正文完|本章完)[。！!.\s]*(?:\n|$)/g,
+    diagnostic: "正文泄露AI章节/卷末元标记（本卷终/第X卷完），严禁出现在小说正文中",
+  },
+  {
+    name: "assistant_task_prompt_meta",
+    regex: /(?:本次闭环|任务完成|请继续指引|请指示|如需继续|需要我继续|以上为第\d+章|以下为自然落笔|（注：正文|【注：正文|字数统计[:：])/g,
+    diagnostic: "正文泄露AI助手交互元话术或自我注释，必须彻底切除",
+  },
+];
+
+export interface MetaLeakHit {
+  start: number;
+  end: number;
+  text: string;
+  ruleName: string;
+  diagnostic: string;
+}
+
+export function detectMetaLeaks(prose: string): MetaLeakHit[] {
+  const hits: MetaLeakHit[] = [];
+  for (const rule of META_LEAK_RULES) {
+    const regex = new RegExp(rule.regex.source, rule.regex.flags);
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(prose)) !== null) {
+      hits.push({
+        start: m.index,
+        end: m.index + m[0].length,
+        text: m[0].trim(),
+        ruleName: rule.name,
+        diagnostic: rule.diagnostic,
+      });
+    }
+  }
+  return hits;
+}
 
 export interface PatternRule {
   name: string;
@@ -78,7 +186,8 @@ export interface PatternRule {
     | "cliche"
     | "pathological_number"
     | "preachy_narrator"
-    | "repetitive_syntax";
+    | "repetitive_syntax"
+    | "modifier_overload";
   regex: RegExp;
   severity: "blocker" | "major" | "minor";
   diagnostic: string;
@@ -109,9 +218,30 @@ export const SYNTACTIC_PATTERN_RULES: PatternRule[] = [
   {
     name: "elevated_sentence_ending",
     category: "preachy_narrator",
-    regex: /(?:这注定|这无疑|这一刻，命运)[^\n。！？]{4,30}(?:。|！)/g,
+    regex: /(?:这注定|这无疑|这一刻，命运|在这一刻[^\n。！？]{0,20}(?:拉开|盛大|帷幕|启程))[^\n。！？]{0,35}(?:。|！)/g,
     severity: "major",
-    diagnostic: "句末突兀拔高或命运自白，带有典型的机器说明文腔调",
+    diagnostic: "句末突兀拔高或命运自白，带有典型的机器说明文或强行升华腔调",
+  },
+  {
+    name: "melodrama_body_tic",
+    category: "cliche",
+    regex: /(?:喉结[^\n。！？]{0,8}滚|下颌线[^\n。！？]{0,8}(?:紧绷|收紧)|指节[^\n。！？]{0,6}泛白|骨节[^\n。！？]{0,6}(?:泛白|发白|泛青|惨白))/g,
+    severity: "major",
+    diagnostic: "高频言情机械生理反应套话（喉结滚动/下颌线/指节或骨节泛白），请改用具体动作或语言交锋",
+  },
+  {
+    name: "contradictory_modifier_stack",
+    category: "modifier_overload",
+    regex: /(?:隐约[^\n，。！？]{0,8}(?:极为显眼|格外醒目|十分清晰)|突兀而(?:极|格外)?自然地)/g,
+    severity: "major",
+    diagnostic: "多重修饰语堆叠导致语义打架（如'隐约...极为显眼'或'突兀而极自然'），请做减法只保留一个准确修饰",
+  },
+  {
+    name: "symmetric_dash_wrapup",
+    category: "repetitive_syntax",
+    regex: /——[^\n。！？]{8,35}(?:。|！)\s*$/gm,
+    severity: "minor",
+    diagnostic: "段尾破折号总结式解说句，易产生 AI 腔对称感",
   },
 ];
 

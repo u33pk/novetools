@@ -112,6 +112,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
       this.embeddingIndexer,
       this.eventBus,
       this.config,
+      this.blueprintMachine,
     );
     this.dreamingMachine = new DreamingStateMachine(
       this.store,
@@ -318,9 +319,15 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
           this.blueprintMachine.startRun(options, signal),
         );
       },
-      selectPitch: async (runId, pitchId, feedback) =>
+      selectPitch: async (runId, pitchId, feedback, depthOverride) =>
         await this.runWithManagedAbort((signal) =>
-          this.blueprintMachine.selectPitch(runId, pitchId, feedback, signal),
+          this.blueprintMachine.selectPitch(
+            runId,
+            pitchId,
+            feedback,
+            depthOverride,
+            signal,
+          ),
         ),
       reviseSampleProse: async (runId, feedback) =>
         await this.runWithManagedAbort((signal) =>

@@ -200,15 +200,15 @@ export const ROMANCE_V1_TEMPLATE: GenreBeatTemplate = {
         intensityRange: [4, 5],
         readerPayoff: "读者清晰感受到‘他/她动心了’——体温、停顿、脱口而出的关切",
       },
-      stageHint: "有温度对比或身体距离骤近的场景（雨夜同撑一把伞、停电、照顾高烧、避险护住）",
-      antiPatterns: ["只靠‘心底微动’一笔带过", "立刻用冷静公事敷衍掉全部情绪余韵"],
+      stageHint: "日常协作或突发并肩的场景（共享空间、临时救急、意外落单共处，避免机械复刻暴雨同伞/医院发烧）",
+      antiPatterns: ["只靠‘心底微动’一笔带过", "立刻用冷静公事敷衍掉全部情绪余韵", "套用生病送医或雨夜撑伞等廉价工业糖精"],
     },
     {
       beatId: "vulnerability_glimpse",
       orderIndex: 6,
-      name: "卸甲时刻与伤疤显影",
+      name: "卸甲时刻与真实面显影",
       relativeWindow: [0.38, 0.46],
-      narrativePurpose: "一方看见另一方强硬外壳下不为人知的旧伤或现实代价",
+      narrativePurpose: "一方看见另一方强硬或阳光外壳下不为人知的压力、执念或软肋",
       requiredDeltaPatterns: [
         {
           dimension: "facet",
@@ -220,10 +220,10 @@ export const ROMANCE_V1_TEMPLATE: GenreBeatTemplate = {
       emotionTarget: {
         primaryEmotion: "心疼与克制的温柔",
         intensityRange: [3, 4],
-        readerPayoff: "从‘互相提防的对手’转化为‘只有我懂你的不易’",
+        readerPayoff: "从‘互相试探’转化为‘只有我懂你的不易’",
       },
-      stageHint: "私人空间或携带过往记忆的地点（公寓厨房、医院走廊、老房子）",
-      antiPatterns: ["拿对方家人病危费用当谈判筹码做冷血威胁（违背心动基调）"],
+      stageHint: "偏私密或带有生活印记的空间（深夜书房、空教室、厨房、天台或老街小店）",
+      antiPatterns: ["动辄动用伤病手术/病危筹码等过重苦情"],
     },
     {
       beatId: "midpoint_crossing",
