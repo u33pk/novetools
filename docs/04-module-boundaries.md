@@ -10,15 +10,15 @@
 src/
 ├── domain/        # 纯类型契约：五层记忆结构、StateDelta、三轨契约、AuthorProfile/Roadmap、FacetRegistry、ChapterBrief、配置与 IPC 契约（零外部依赖）
 ├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包（romance_v1 / general_ensemble_v1）、ComplexityTriage、GenesisSlotGate、ArcSizer、TimeBudget/Drift、DryRunChecker、动作/舞台/意象冷却
-├── storage/       # SQLite WAL 持久化、迁移、Staging 表（含 blueprint_runs/canon_snapshots）、ACID 单写者提交、Outbox 文件投影
+├── storage/       # SQLite WAL 持久化（sqlite-store）、纯函数规范化（entity-normalizer）、跨表 ACID 提交协调器（commit-coordinator）、Outbox 文件投影
 ├── embedding/     # EmbeddingProvider 抽象（本地/云端）、Tier A/B 向量检索与异步增量重建器
 ├── decision/      # 可插拔 System One 非自回归决策层（标准 /v1/systemone 协议，兼容 OpenCode Go jev-1.14 / 自托管 laya）
-├── memory/        # 时序事实查询/窗口开关、伏笔 6 阶账本、硬冲突校验器（Verifier，含小时/分钟单调与余波豁免）、受控回滚、ActiveIndex（三轨快照）生成
+├── memory/        # 时序事实查询/窗口开关、两级伏笔账本（LongArcVault + ActiveArc）、硬冲突校验器（Verifier，含确定性时辰换算与余波豁免）、受控回滚、ActiveIndex（三轨快照）生成
 ├── quality/       # 2015 前经典样文库（exemplar-bank）、词表（lexicon）、纯代码扫描器（style-metrics）、安全局部修文阀（safe-style-patch）与三层客观评测引擎（book-evaluator）
-├── context/       # ContextCompiler：跨章/跨阶段按 Token 预算编译干净上下文、三轨导演输入、角色分级披露、冷却统计与作家分镜备忘录渲染
+├── context/       # ContextCompiler（数据组装）+ memo-renderer（零 DB 依赖纯渲染层）+ RepetitionGuard（含招牌口癖自动冷却）
 ├── tools/         # 受控只读工具集（lookup_entity / search_memory / read_chapter_excerpt / explore_classic_samples）及截断护栏
-├── agents/        # 基于 @earendil-works/pi-agent-core 与 pi-ai 封装的 10 大隔离角色（含对抗编剧室与 CharacterChoiceSimulation）
-├── pipeline/      # 书级互锁调度、Blueprint（立项/编剧室/中途修订）状态机、单章有限状态机、Dreaming 调度器、AbortSignal 断点续跑
+├── agents/        # AgentRuntimeInvoker 隔离内核 + roles/ 按职责拆分的 5 大角色家族模块 + IsolatedRoleAgentRunner 薄门面
+├── pipeline/      # Blueprint 状态机（含分形跨卷立项）、单章状态机（chapter-machine + chapter-helpers 辅助职责）、Dreaming 调度器、AbortSignal 断点续跑
 ├── app/           # 核心宿主门面（NovelEngineHost）、多书工作空间管理器（BookWorkspaceManager）、配置加载
 └── gui/           # Electron 主进程、Preload 安全桥、本地 Web 调试服务、统一 JSON-RPC 路由与“哑光暗色”前端工作台
 ```
