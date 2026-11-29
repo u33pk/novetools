@@ -10,13 +10,15 @@
 | **SimulatedAuthorAgent（无人值守模拟作者）** | 隔离 `Agent`（仅 `autopilot_test`） | 提案列表 / 样章试笔 / 冲突与时间偏离报告 / Pre-flight 白皮书 | 模拟人类作者与引导师多轮协商讨论，给出补充要求与三选一裁决 |
 | **CrystallizerAgent（灵感结晶器）** | 隔离 `Agent` | `AuthorIntentDelta` + 现有 `constitution` / `facet_registry` | 结构化铁律、动态 Facet、`AuthorProfile`、含时间跨度的远粗近细大纲与三层人物种子 |
 | **CanonReAuditor（前文冲突重审器）** | 隔离 `Agent` + 代码校验 | 结晶草案 + L1/L2 全量有效状态 + 检索出的相关历史原文 | `CanonConflictReport`（冲突章节定位与影响半径） |
-| **Director（分镜导演）** | 隔离 `Agent` | `constitution` + `ActiveIndex` + `Arc` 大纲与**预演章卡（时间坐标/节奏/视角/开合形态）** + 伏笔账本 + 冷却雷达 | `ChapterBrief`（具体分镜列表、`focusCast` vs `ambientCast`、台词潜台词、信息差与误导标注） |
+| **CharacterChoiceSim（关键抉择角色预演）** | 隔离 `Agent`（关键章按需触发） | 该角色三层心理内核 + `worldMediumAnchor` + **仅该角色已知事实与显式盲区**（严禁泄露对手底牌） | `CharacterChoiceSimResult`（1~2 名核心角色的有代价、不完美内驱抉择与潜台词质感） |
+| **Director（三轨分镜导演）** | 隔离 `Agent` | `constitution` + `ActiveIndex`（含三轨体验轨与过期时钟）+ 核心人物三层内核 + 角色预演结果 + 预演章卡 + 冷却雷达 | `ChapterBrief`（单场唯一 `primaryExperienceGoal`、前台/后台分离、三轨冲突覆盖权、分镜与信息差红线） |
 | **ContextCompiler（上下文编译器）** | **确定性宿主代码** | `ChapterBrief` + SQLite L0–L4 + 经典样本指针 | 按人物阶位分级裁剪、去 JSON 化的《作家分镜叙事备忘录》 |
-| **Writer（写手）** | 隔离 `Agent` | 编译后的干净分镜备忘 + 极简只读工具（含 `explore_classic_samples`） | 对着分镜“看图说话”写出正文草稿 + 章末 ExitAnchor |
-| **StyleEditor（文风手术刀）** | 隔离 `Agent` | 草稿原文 + `ProseStyleScanner` 定位的 `offendingSpans` | 仅针对病灶句的局部替换补丁（严禁整章重写） |
-| **Auditor（审校）** | 隔离 `Agent` | `constitution` + `ActiveIndex` + 上章末尾 + `styleQualityReport` + 出场快照 + `ChapterBrief` + 草稿 | `AuditReport`（核查时间常识、开合形态、对白干瘪、误导泄底、跨章套路复刻与铁律硬伤） |
-| **Extractor（记忆抽取）** | 隔离 `Agent` | 本章终稿 + `ChapterBrief`（含 `targetStoryTime` 与误导隔离说明）+ 出场映射 | `ChapterMemoryProposal`（客观事实入库，误导与烟雾弹转 `belief`/带标线索） |
-| **Verifier（硬校验器）** | **确定性宿主代码** | `ChapterMemoryProposal` + `FacetRegistry` + 当前 `canon_state` | 硬冲突与尺度突变检测（生死/互斥物品/时间单调与平行视角交叠/Delta 对账/`scaleGovernance`） |
+| **Writer（写手）** | 隔离 `Agent` | 编译后的干净分镜备忘 + 极简只读工具（含 `explore_classic_samples`） | 对着分镜“看图拍戏”写出正文草稿 + 章末 ExitAnchor |
+| **StyleScanner + System One 语义闸门** | **确定性代码 + 非自回归决策模型** | 草稿原文 + `worldMediumAnchor` + 冷却意象 | `ProseQualityReport`（纯代码机械度量 + `jev-1.14` 段落级 `jargon_overload`/`exposition_dump`/`medium_drift` 病灶与灰区提示） |
+| **StyleEditor（安全文风手术刀）** | 隔离 `Agent` + `applySafeStyleReplacements` | 草稿原文 + 定位出的 `offendingSpans` | 仅针对病灶句的局部单次精确替换（严禁 `replaceAll`、严禁删改人名或截断标点） |
+| **Auditor（客观校准审校）** | 隔离 `Agent` | `constitution` + `ActiveIndex` + 上章末尾 + `styleQualityReport`（含 System One 灰区提示）+ 出场快照 + `ChapterBrief` + 草稿 | `AuditReport`（基准 7.0 证据扣分制、性别/媒介/防重播/铁律硬伤核查） |
+| **Extractor（记忆抽取）** | 隔离 `Agent` | 本章终稿 + `ChapterBrief`（含 `targetStoryTime` 与误导隔离说明）+ 出场映射 | `ChapterMemoryProposal`（客观事实、`observedDeltas`、`revealStageAfter`、`metabolizedAftershockIds`、`characterArcShifts`、误导转 `belief`） |
+| **Verifier（硬校验器）** | **确定性宿主代码** | `ChapterMemoryProposal` + `FacetRegistry` + 当前 `canon_state` | 硬冲突与尺度突变检测（生死/互斥物品/小时与日历单调/Delta 对账含余波豁免/`scaleGovernance`） |
 | **Dreamer（跨卷整理）** | 隔离 `Agent`（离线） | 区间原文 `chapters` + 全量活跃伏笔 + `story_wiki` + `timeline_events` | 跨卷快照合并包（伏笔巡检、人物演化、地图迁徙、Wiki 压缩、尺度告警、卷摘要） |
 
 ---
@@ -25,35 +27,31 @@
 
 ### 2.1 `ChapterBrief`（分镜导演 → 编译器 & 写手 & 审校）
 必须在代码类型层面显式约束以下核心结构，缺一不可：
-1. `chapterTarget`: `{ chapterNumber, volumeNumber, arcId, workingTitle, targetWordRange, pacingGoal }`
-2. `continuityAnchor`（**前后文无缝衔接与时间落实**）：
+1. `chapterTarget`: `{ chapterNumber, volumeNumber, arcId, workingTitle, targetWordRange, pacingGoal, pacingRole?, primaryExperienceGoal? }`
+2. `continuityAnchor`（**前后文无缝衔接、跨线回切与时间落实**）：
    - `prevExitState`：上一章最后一刻的精确位置、在场人物、动作进行态、情绪温度、最后一句台词/事件、时间指针。
-   - `timeGap`：本章开头与上一章结尾的时间跨度说明。
-   - `targetStoryTime`：由大纲章卡继承或算出的**结构化目标时间坐标**（`day`、`period`、`calendarHint`），由宿主校验并透传至 `Extractor` 防止时间吞回原地。
-   - `openingMode` / `endingMode`：本章强制切入方式（`mid_action` / `dialogue_cut_in` / `aftermath_cut` / `slice_of_life_detail`）与收尾落点（`quiet_cut` / `dialogue_cutoff` / `unresolved_action` / `dramatic_hook`）。
-   - `targetExitHook`：本章结尾落点说明（非强钩子章无需强行拉高悬念）。
+   - `threadPrevExitState` / `threadPrevChapterNumber`：若上章切去了平行视角/他处舞台，自动回溯本叙事线程最近一次挂起的动作定格，防悬念蒸发。
+   - `timeGap`、`timeFlowMode`、`targetStoryTime`（含 `day` / `period` / `elapsedMinutes` / `calendarMonth` / `calendarHint`）。
+   - `openingMode` / `endingMode`、`targetExitHook`。
 3. `povConfig`（**视角调度**）：`{ povEntityId, povMode: "main_lead" | "co_lead" | "parallel_cutaway", reason? }`。
-4. `beats`: 本章核心戏剧目标，以及逐镜 `SceneBeat[]`（场景序号、地点 ID、`focusCast` 焦点角色 ID、`ambientCast` 临时群演标签、镜头切入/切出点、潜台词动机、`narrativeFraming`: `"straight" | "half_revealed_clue" | "misdirection_framing"` 及隔离的 `surfacePresentation` / `underlyingTruth`）。
-5. `foreshadowingDirectives`：
-   - `mustPlant[]`：新埋伏笔说明与预期回收窗口（含可选 `isMisdirection` 标记）
-   - `mustHint[]`：需暗线推进的老伏笔（附带原埋设摘要）
-   - `mustPayOff[]`：本章必须回收的伏笔（附完整前置因果链）
-6. `epistemicBoundaries`（**信息差矩阵**）：
-   - 明确声明“上帝视角/反派已知，但本章在场指定角色**未知**”的秘密清单，防止写手写出全知视角的剧透对话。
-7. `activeStageMap`：当前舞台地图节点、可达性约束、当地核心规则。
-8. `repetitionGuard`（**反套路冷却雷达**）：近 5~10 章高频桥段、开场/结尾模式、冷却舞台、禁用意象清单（由宿主确定性透传）。
+4. `beats`: 本章核心戏剧目标，以及逐镜 `SceneBeat[]`（每场戏唯一 `primaryExperienceGoal`、地点 ID、`focusCastIds` vs `ambientCast`、`backgroundConstraints` 后台红线、镜头切入/切出点、潜台词动机、`narrativeFraming` 及隔离的 `surfacePresentation` / `underlyingTruth`）。
+5. **三轨体验与角色推演字段**：`readerLoadBudget`（认知负荷预算）、`pendingAftershockDebts`（未消化余波债务）、`characterChoiceSims`（P2 角色预演结果）、`plannedDeltas`、`emotionTarget`。
+6. `foreshadowingDirectives`：`mustPlant[]` / `mustHint[]` / `mustPayOff[]`（附 `isMisdirection` / `underlyingTruth`）。
+7. `epistemicBoundaries`（**信息差矩阵**）：明确声明在场角色未知的秘密清单，防全知剧透。
+8. `activeStageMap` & `repetitionGuard`（含全书 `confirmedRevealsDoNotReplay` 防重播名单与 `SETPIECE:*` 冷却）。
 
 ### 2.2 `AuditReport`（审校 → 状态机 / 写手修订）
 - `verdict`: `"PASS" | "MINOR_REVISION" | "REJECT_STRUCTURAL"`
-- `violations[]`: `{ category: "continuity" | "ooc" | "epistemic_leak" | "hard_law" | "foreshadowing" | "pacing_or_cliche"; severity: "blocker" | "major" | "minor"; locationHint: string; description: string; fixInstruction: string }`
+- `auditScore?: number`（基准 7.0 证据扣分制得分）、`ceilingCapApplied?: string`
+- `violations[]`: `{ category: "continuity" | "ooc" | "epistemic_leak" | "hard_law" | "foreshadowing" | "pacing_or_cliche" | "scale_inflation"; severity: "blocker" | "major" | "minor"; locationHint: string; description: string; fixInstruction: string }`
 
 ### 2.3 `ChapterMemoryProposal`（抽取 → 硬校验器 → ACID Commit）
-- `chapterDigest`: 150~250 tokens 梗概
+- `chapterDigest`: 150~250 tokens 梗概（含可选 `setpieceKey`）
 - `exitAnchor`: 本章结尾定格状态（自动供下一章 `ChapterBrief` 使用）
-- `timelineEvents[]`: 新增客观事件及因果父 ID
+- `timelineEvents[]`: 新增客观事件及因果父 ID（含 `shockType` 结构化冲击标记）
 - `factTransitions[]`: 关闭的旧 `TemporalFact` + 新增的 `TemporalFact`（**每条强制附带 `evidenceQuote`**）
-- `foreshadowingUpdates[]`: 新埋 / 推进 / 回收的伏笔变动
-- `wikiNotes[]`: 对相关角色/势力叙事百科的增量观察笔记
+- `foreshadowingUpdates[]`: 新埋 / 推进 / 回收的伏笔变动（含 6 阶 `revealStageAfter`）
+- `observedDeltas[]`、`metabolizedAftershockIds[]`、`characterArcShifts[]`、`wikiNotes[]`
 
 ---
 
@@ -70,23 +68,27 @@
 [CREATED] (前置检查：无活跃 blueprint_run 且已完成 genesis)
    │
    ▼
-[PLANNING_BEAT] ◄─────────────────────────────────────────┐ (REJECT_STRUCTURAL)
-   │                                                      │
-   ▼ (可选人工大纲确认门禁)                                 │
-[COMPILING_CONTEXT] (确定性装配上下文包)                     │
-   │                                                      │
-   ▼                                                      │
-[DRAFTING] (写手生成正文草稿)                               │
-   │                                                      │
-   ▼                                                      │
-[AUDITING] (审校核对铁律/信息差/OOC/伏笔/连续性)             │
+[PLANNING_BEAT] (含关键抉择章按需执行 CharacterChoiceSimulation) ◄─┐ (REJECT_STRUCTURAL)
+   │                                                               │
+   ▼ (可选人工大纲确认门禁)                                          │
+[COMPILING_CONTEXT] (确定性装配《作家分镜备忘录》与经典样文指针)       │
+   │                                                               │
+   ▼                                                               │
+[DRAFTING] (写手生成正文草稿)                                       │
+   │                                                               │
+   ▼                                                               │
+[STYLE_SCANNING] (纯代码 ProseStyleScanner + System One 语义闸门)   │
+   ├── 命中病灶 && rounds < 2 ─► [STYLE_EDITING] (安全局部手术刀) ─┘ (回到 STYLE_SCANNING)
+   │                                                               │
+   ▼ (文风达标或达到上限)                                            │
+[AUDITING] (客观 7.0 扣分审校：铁律/信息差/OOC/伏笔/媒介/性别/连续性)│
    ├── PASS ────────────────────────────────────► [EXTRACTING_DELTA]
    │                                                      │
    ├── MINOR_REVISION (revisionCount < maxRevisions=3)    ▼
    │        │                                    [VERIFYING_DELTA] (代码硬校验)
    │        ▼                                       ├── 抽取/记账级报错(<=2次) ─► [EXTRACTING_DELTA]
-   │   [REVISING] (只传具体违规点做局部精修) ───────┼── 正文硬冲突需改文 ──────► [REVISING]
-   │        │                                       └── 通过 ──────────────────► [COMMITTING]
+   │   [REVISING] (只传具体违规点做局部精修，        ├── 正文硬冲突需改文 ──────► [REVISING]
+   │        │      完成后重新经过 STYLE_SCANNING)   └── 通过 ──────────────────► [COMMITTING]
    │        └─► 若超出 maxRevisions，升级为 REJECT_STRUCTURAL ──────────────────┤
    │                                                                          ▼
    └── 若超出 maxReplans=2 或触发不可自动解决的硬设定矛盾                  [COMMITTED]
@@ -114,7 +116,8 @@
   1. `lookup_entity({ query })`：查当前生效实体快照（`validToChapter === null`）与压缩版 `Wiki`（自动屏蔽过期历史，防止读旧状态写穿帮）。
   2. `search_memory({ query, scope?, chapterRange? })`：融合 FTS5 与分层 Embedding 查过往事件、伏笔或场景切片，仅返回受限摘要与章节指针。
   3. `read_chapter_excerpt({ chapterNumber, queryOrRange? })`：按指针安全读取已定稿第 N 章的局部原文切片（硬性截断上限）。
-  4. （可选）`submit_draft({ title, content, exitAnchor })`：仅写入当前 `run_id` 对应的 SQLite `staging` 缓冲区；或者直接解析写手最终回复入 `staging`。
+  4. `explore_classic_samples({ mode, novelPath?, lineRange?, query? })`：按需查阅 `.nove/samples/` 中的 2015 年前经典真人小说节奏切片（仅限只读，防整段灌入污染窗口）。
+  5. `submit_draft({ title, content, exitAnchor })`：仅写入当前 `run_id` 对应的 SQLite `staging` 缓冲区；或者直接解析写手最终回复入 `staging`。
 
 ---
 

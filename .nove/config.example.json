@@ -64,6 +64,13 @@
       "temperature": 0.75,
       "cacheRetention": "short"
     },
+    "simulatedAuthor": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-4-6",
+      "thinkingLevel": "medium",
+      "temperature": 0.55,
+      "cacheRetention": "short"
+    },
     "crystallizer": {
       "provider": "anthropic",
       "modelId": "claude-sonnet-4-6",
@@ -137,6 +144,15 @@
     "dimensions": 1024,
     "enableTierBProseChunks": false,
     "batchSize": 16
+  },
+  "decision": {
+    "enabled": false,
+    "provider": "systemone",
+    "baseUrl": "https://opencode.ai/inference/go/systemone/v1/systemone",
+    "apiKey": "YOUR_OPENCODE_API_KEY_HERE",
+    "apiKeyEnv": "OPENCODE_API_KEY",
+    "modelId": "jev-1.14",
+    "timeoutMs": 15000
   },
   "budgets": {
     "constitutionMaxTokens": 1200,

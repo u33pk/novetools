@@ -190,7 +190,7 @@ export interface GenreBeatTemplate {
 | 模式 | 适用场景 | 交互特点 | 门禁要求 |
 | :--- | :--- | :--- | :--- |
 | **`proposal_first`**（**默认模式**） | 日常主力创作、快速开书 | 用户只需给 1 句话或几个关键词，Agent 直接产出 **3 组差异化提案（Pitch）** + 自动补全 L0~L4 全套草案，用户可**一键确认**或只挑不满意的局部驳回修改。 | **必须全量通过** `GenesisSlotGate` + `SAMPLING_PROSE` + `DRY_RUN_OUTLINE` |
-| **`autopilot_test`**（**默认自动化测试流**） | CI/回归验证/批量多题材压测 | 同 `proposal_first` 生成完整方案，自动选定推荐提案（Option A）并自动确认样章与 Pre-flight 白皮书，**零人工阻塞**跑通开书并进入写章。 | **必须全量通过**（门禁绝不放水，未过则自动触发内部重修，超限失败报错） |
+| **`autopilot_test`**（**默认自动化测试流**） | CI/回归验证/批量多题材压测 | 同 `proposal_first` 生成完整方案，但**严禁硬编码盲选 Option A**——全程由隔离的 **`SimulatedAuthorAgent`** 真实参与提案协商、样章审读、冲突/时间偏离裁决与 Pre-flight 签字（详见第 9.6 节），零人工阻塞跑通全链路。 | **必须全量通过**（门禁绝不放水，未过则自动触发内部重修，超限失败报错） |
 | **`guided`** | 作者有强主导欲、精细共创 | 保留多轮 `IDEATING` 追问，逐块打磨人物与规则后再结晶。 | **必须全量通过** |
 
 ### 6.2 LLM 自由发挥与溯源标记规范（Creative Liberty & Provenance）
@@ -316,7 +316,7 @@ export interface GenreBeatTemplate {
 
 ### 9.1 全书时间总盘子与幕级时间预算（Time Horizon）
 1. **立项期定盘（题材无关）**：
-   - `AuthorProfile` 与 `BookRoadmap` 必须包含 `timeHorizon: { totalValue, unit: "days" | "months" | "years" | "centuries" | "millennia", startCalendarLabel, rationale, source }`。
+   - `AuthorProfile` 与 `BookRoadmap` 必须包含 `timeHorizon: { totalValue, unit: "hours" | "days" | "months" | "years" | "centuries" | "millennia", startCalendarLabel, rationale, source }`（支持 12 小时限时副本与跨年/跨万年长周期题材）。
    - 若用户未明确指定跨度（例如修真未写多少年、言情未写几年），由 `IdeationAgent` 在生成 3 组提案时按题材常理主动提案（如校园言情 10~18 个月、修真数千年），并经用户或 `SimulatedAuthorAgent` 讨论确认后写死。
 2. **卷/幕分级预算与 `targetStoryTime` 透传**：
    - `VolumePlan` 与 `ArcPlan` 必须声明 `timeSpanBudget: { expectedStartDay, expectedEndDay, startCalendarLabel, endCalendarLabel }`。
@@ -382,10 +382,11 @@ export interface GenreBeatTemplate {
 
 ### 11.1 谁来判定“轻立项”还是“重立项”？（两级判定 + 可覆盖）
 判定发生在 **`PROPOSING_PITCHES` 提案生成之后**（而非仅靠用户输入的第一句话）：
-1. **第一级：纯代码确定性分诊（`src/outline/complexity-triage.ts` -> `evaluateBlueprintComplexity`）**
-   - **任一硬触发**或**任意两项软信号**即自动推荐 `writers_room`，否则走现有 `light` 快路径：
-     - 硬触发：显式要求群像规模 `>= 12` 人；存在多方阴谋叠加公平误导/推理/凶杀需求；存在强规则博弈机制或全员完整技能/物品/门派配置需求；
-     - 软信号：目标体量 `>= 100` 章；`>= 2` 方显式势力对抗；多视角/群像/平行暗线结构。
+1. **第一级：确定性分诊 + System One 语义分诊融合（`src/outline/complexity-triage.ts` + `src/decision/provider.ts`）**
+   - 当 `TypedDecisionProvider`（如 `jev-1.14`）启用时，优先执行 `triageGenesisSeed(seedInput)` 对用户任意口语化灵感做语义识别（题材原型、编剧室复杂度概率、全员 loadout 概率、时间尺度），再与 `evaluateBlueprintComplexity` 规则分诊融合；未启用时优雅回退纯代码规则分诊：
+     - **任一硬触发**（或 System One `needsWritersRoomProb >= 0.75`）或**任意两项软信号**即自动推荐 `writers_room`，否则走现有 `light` 快路径：
+       - 硬触发：显式要求群像规模 `>= 12` 人；存在多方阴谋叠加公平误导/推理/凶杀需求；存在强规则博弈机制或全员完整技能/物品/门派配置需求；
+       - 软信号：目标体量 `>= 100` 章；`>= 2` 方显式势力对抗；多视角/群像/平行暗线结构。
 2. **第二级：人类作者 / `SimulatedAuthorAgent` 显式覆盖权**
    - `startRun({ blueprintDepth: "auto" | "light" | "writers_room" })` 与 `selectPitch(..., depthOverride)` 允许人类或模拟作者随时手动升档或降档。
 

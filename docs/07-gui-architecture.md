@@ -44,7 +44,7 @@
 ### 2.1 `L0` 全局脉搏顶栏（常驻，高 `44px`）
 无论处于哪个工作区，顶栏始终固定展示三组核心脉搏：
 1. **左区（书籍切换与进度锚点）**：
-   - **书籍下拉菜单（Book Switcher）**：列出当前工作空间下所有书籍项目（来自 `.nove/books.json` 注册表），支持一键切换活跃书籍或 `+ 新建小说项目`。
+   - **原生 `<select>` 书籍切换器 + 独立 `+ 新建` / `关闭` 按钮**（消除自定义浮层焦点与事件冒泡脆弱性）：列出当前工作空间下所有书籍项目（来自 `.nove/books.json` 注册表），支持一键稳定切书或新建项目。
    - **当前进度微标**：例如 `已落库 142 章 · 累计 46.8 万字`。
 2. **中区（书级互锁状态机与主控台）**：
    - 实时映射 `BookGlobalStatus`（`UNINITIALIZED` | `IDLE` | `BLUEPRINT_LOCKED` | `CHAPTER_RUNNING` | `DREAMING_RUNNING` | `PAUSED` | `NEEDS_HUMAN`）。
@@ -65,7 +65,7 @@
 2. **`脑洞与变轨 (Blueprint)`**：开书立项孵化（`Genesis`）与中途改纲/脑洞冲突排雷（`Amendment`）。
 3. **`记忆与设定集 (Codex)`**：带“章节时光机滑块（`atChapter: 1..N`）”的五层记忆库、伏笔账本、时序人物关系、战力/尺度防膨胀仪表盘。
 4. **`跨卷休眠室 (Dreaming)`**：跨卷离线记忆蒸馏、`Story Wiki` 重写与过期事实归档审阅。
-5. *(底部锚定)* **`引擎与模型 (Settings)`**：各角色（`writer` / `styleEditor` / `director` 等）的模型供应商、API Key、自定义 Header（如 `x-opencode-session`）、Embedding 模型与采样参数配置。
+5. *(底部锚定)* **`引擎与模型 (Settings)`**：10 大角色（含 `simulatedAuthor` / `writer` / `styleEditor` / `director` 等）的模型供应商、思考等级、API Key、自定义 Header（如 `x-opencode-session`）、Embedding 模型、**System One 决策模型（`decision`，如 OpenCode Go `jev-1.14` / 本地 `laya`）**与采样参数配置。
 
 ---
 

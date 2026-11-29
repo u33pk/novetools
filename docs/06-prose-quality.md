@@ -53,13 +53,27 @@
 > **开篇/结尾同质化硬拦截**：严禁写手备忘录每章在顶部垫付静态感官词条诱发“风景起手”，并禁止普通连续叙事章在章末使用升华感叹式伪钩子；`ContextCompiler` 严格按导演分镜的 `openingMode` 与 `endingMode` 渲染任务单。
 
 ### 3.2 病灶句子定位协议（`OffendingSpan`）
-度量器不仅给出总分，还精准计算出每个违规片段在正文中的物理偏移与严重程度：
+纯代码扫描器（`ProseStyleScanner`）与 System One 语义闸门（`SystemOneDecisionProvider.scanProseParagraphsSemantically`）统一产出标准 `OffendingSpan`（物理偏移 + 病灶类别 + 严重度 + 手术指令）：
 ```ts
 export interface OffendingSpan {
   start: number;
   end: number;
   originalText: string;
-  category: "cliche" | "pathological_number" | "preachy_narrator" | "repetitive_syntax";
+  category:
+    | "cliche"
+    | "pathological_number"
+    | "decorative_number"
+    | "exposition_dump"
+    | "jargon_overload"
+    | "medium_drift"
+    | "preachy_narrator"
+    | "repetitive_syntax"
+    | "low_dialogue"
+    | "structural_pacing"
+    | "modifier_overload"
+    | "intensifier_overload"
+    | "meta_leak"
+    | "word_count_overflow";
   severity: "blocker" | "major" | "minor";
   diagnostic: string;
 }
@@ -79,9 +93,8 @@ export interface OffendingSpan {
    - **即时意图（Immediate Goal）**：角色此刻在场上表面想达到什么。
    - **认知盲区/误判（Blindspot）**：角色误以为对方不知道什么，或者误判了什么环境信息。
    - **未说出口的潜台词（Unspoken Subtext）**：对话背后隐藏的真正试探，避免“有话直说”式的信息汇报。
-4. **动态样文注入（Exemplar Injection）**：
-   - 提取 1~2 段 400~700 字的真人经典网文片段（按打斗、对话、悬疑等动态匹配），附带指令：
-     > “【参考语言节奏样本】仅供感受长短句起伏与留白张力，严禁抄袭其故事或设定。”
+4. **经典样文按需指针探索（Pointers, Not Payloads）**：
+   - 不再整段硬灌样文进写手提示词，而是由 `exemplar-bank.ts` 根据本章 `primaryExperienceGoal`（含 `aftershock / farewell / bond / action / dialogue`）与情绪强度推荐 1~2 条**样文文件路径与行号范围指针**，由写手按需调用 `explore_classic_samples` 工具阅读体会节奏，严禁抄袭。
 
 ---
 
@@ -90,23 +103,23 @@ export interface OffendingSpan {
 在单章有限状态机中无缝接入，保持单写者与 ACID 事务铁律：
 
 ```text
-[DRAFTING] (写手对着分镜备忘“看图说话”生成初稿)
+[DRAFTING] (写手对着分镜备忘“看图拍戏”生成初稿)
    │
    ▼
-[STYLE_SCANNING] (纯代码度量器计算 aiToneScore、对白比与 offendingSpans)
-   ├── offendingSpans === 0 && aiToneScore <= 15 && 对白比达标 ─────────┐
-   │                                                                   │ (合格)
-   ├── (offendingSpans.length > 0 || aiToneScore > 15) && rounds < 2  │
-   │        │                                                          │
-   │        ▼                                                          │
-   │  [STYLE_EDITING] (styleEditor 角色输出局部替换补丁 JSON)             │
-   │        │                                                          │
-   │        ├── 宿主纯代码精准替换 + 实体/道具防篡改校验                  │
-   │        └── 重新进入 [STYLE_SCANNING]                              │
-   │                                                                   │
-   └── 对白比严重偏低（如 < 15%）或风景/心理注水严重 ─────────────────► [AUDITING] (触发 MINOR_REVISION 回炉加戏)
-                                                                       ▼
-                                                                 [AUDITING] (核查分镜切入/收尾、时间常识与铁律)
+[STYLE_SCANNING] (纯代码 ProseStyleScanner + System One `jev-1.14` 段落语义闸门)
+   ├── 无 blocker/major 病灶 && aiToneScore <= 15 ────────────────────────┐
+   │                                                                      │ (合格)
+   ├── (offendingSpans.length > 0 && (aiToneScore > 15 || hasMajor))      │
+   │        && rounds < 2                                                 │
+   │        │                                                             │
+   │        ▼                                                             │
+   │  [STYLE_EDITING] (styleEditor 输出完整子句局部替换补丁 JSON)            │
+   │        │                                                             │
+   │        ├── `applySafeStyleReplacements` 安全替换阀（严禁 replaceAll，  │
+   │        │    拦截 <6 字短串、保护已知角色名不被删改、防断句标点截断）     │
+   │        └── 重新进入 [STYLE_SCANNING]                                  │
+   │                                                                      ▼
+   └── 达上限或通过 ────────────────────────────────────────────────► [AUDITING] (携带 System One 灰区提示与语义自然度复审)
 ```
 
 **局部替换补丁契约**：
@@ -126,17 +139,20 @@ export interface OffendingSpan {
 
 ## 6. 经典真人样文语料库矩阵（2015 年前）
 
-本项目在 `src/quality/assets/` 中内置经人工精心校准的 2015 年前经典文学切片：
+本项目由 `src/quality/exemplar-bank.ts` 内置并自动投影至 `.nove/samples/`（同时支持用户自放自定义 `.md/.txt` 样本文件）：
 
-1. **言情文（Romance）**：
-   - 顾漫《何以笙箫默》(2006) —— 极致内敛的对话、留白与未诉之情；
-   - 桐华《步步惊心》(2005) —— 宫廷暗流中的微表情与心理防线。
-2. **穿越文（Transmigration / Early Web Fiction）**：
-   - 猫腻《庆余年》(2007) —— 人情世故、反差幽默与极具质感的日常生活描写；
-   - 月关《回到明朝当王爷》(2006) —— 时代风俗感、生动市井百态与世态人情。
-3. **武侠文（Wuxia）**：
-   - 金庸《天龙八部》/《笑傲江湖》 —— 招式虚实并济、群像声势、宏阔场面调度；
-   - 古龙《多情剑客无情剑》 —— 极简对白、气氛压抑凝滞、快慢交错的动作留白。
+1. **言情与推拉（Romance）**：
+   - 张爱玲《倾城之恋》(1943) —— 茶楼机锋试探、近距离呼吸拉近、乱世烟火日常；
+   - 亦舒《喜宝 / 流金岁月》(1979) —— 都市克制悸动与卸甲留白；
+   - 顾漫《何以笙箫默 / 杉杉来吃》(2006) —— 重逢留白与生活甜感；
+   - 桐华《步步惊心 / 曾许诺》(2005) —— 危机共担与立场撕裂；
+   - 匪我思存《佳期如梦 / 东宫》(2007) —— 分离低谷与破防奔赴。
+2. **穿越与市井烟火（Transmigration）**：
+   - 猫腻《庆余年》(2007) —— 人情世故、反差幽默与松弛机锋。
+3. **武侠与人情余波（Wuxia）**：
+   - 金庸《笑傲江湖 / 天龙八部》(1990) —— 快节奏脱困与双人默契；
+   - 古龙《多情剑客无情剑 / 卧虎藏龙》(1970) —— 极简留白与夜话张力；
+   - 传统武侠白描节奏示范（`wuxia_human_aftershock_bond`）—— 专供 `aftershock`（死后余波）、`bond`（宿敌对饮试心）、`farewell`（诀别承责）场景路由。
 
 ---
 

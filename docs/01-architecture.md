@@ -9,7 +9,7 @@
 - **不使用 MCP，不做大而全的工具集**：写小说不需要几十个工具，工具越多越分散模型叙事注意力。
 - **不引入编码 Agent 套件**：不使用 `@earendil-works/pi-coding-agent` 中的 TUI、沙箱代码执行、文件补丁工具与编码导向压缩提示词。
 - **不盲从跨章 Prompt Cache**：明确允许牺牲跨章前缀缓存命中率，以换取每一章、每一阶段都从零编译出最干净、最新鲜、无历史漂移的上下文窗口。
-- **前期不写 GUI 界面代码**：桌面端技术栈选定为 **Electron 一体化方案**，但在核心基座完成前不编写任何 GUI / 视觉层代码，仅在 `src/app/` 暴露无 UI 耦合、天然适配 Electron IPC 的命令与事件流接口。
+- **核心引擎与 GUI 严格解耦**：桌面端技术栈为 **Electron 一体化方案（兼本地 Web 调试服务 `src/gui/`）**，核心业务引擎全部收口在 `src/app/`（`NovelEngineHost`）及下层模块，GUI 仅通过纯 JSON 可序列化的 IPC / JSON-RPC 契约调用，严禁把创作逻辑耦合进前端界面层。
 
 ---
 
@@ -35,15 +35,15 @@
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                       运行时平面（pi-agent-core）                        │
+│                运行时平面（pi-agent-core + System One 决策层）             │
 │                                                                         │
-│  [Genesis / Amendment Loop] (可随时重入：引导发掘 -> 结晶 -> 前文重审)   │
+│  [Genesis / Amendment Loop] (语义分诊 -> 提案 -> [WRITERS_ROOM] -> 门禁) │
 │         │ (ACID Commit / 锁定与失效旧草稿)                              │
 │         ▼                                                               │
-│  [Director] ──(ChapterBrief)──► [ContextCompiler] ──► [Writer Agent]    │
+│  [CharacterChoiceSim (关键抉择章)] ─► [三轨 Director] ─► [ContextCompiler]│
 │      ▲                                                       │          │
-│      │ (REJECT_STRUCTURAL)                         (Draft)   ▼          │
-│  [Auditor Agent] ◄──(MINOR_REVISION / Revising)──────────────┘          │
+│      │ (REJECT_STRUCTURAL)                                   ▼          │
+│  [Auditor] ◄─ [STYLE_SCANNING (纯代码 + System One) ⇄ STYLE_EDITING] ◄─ [Writer]
 │      │ (PASS)                                                           │
 │      ▼                                                                  │
 │  [Extractor Agent] ──► [Deterministic Verifier] ──► [ACID Committer]    │
@@ -52,10 +52,10 @@
 ┌──────────────────────────────────────────────────────────▼──────────────┐
 │                     记忆存储平面（SQLite WAL + 投影）                     │
 │                                                                         │
-│  L0: chapters（不可变原文）      L1: constitution（铁律 + 题材规则包）   │
-│      + author_profile / book_roadmap / volume_plans / arc_plans         │
-│  L2: canon_state（实体/时序事实/伏笔账本/因果时间线）                    │
-│  L3: story_wiki（限长叙事百科）  L4: summaries + ActiveIndex            │
+│  L0: chapters（不可变原文）      L1: constitution（铁律 + 媒介锚定 + Facet）│
+│      + author_profile / book_roadmap (+ TruthBible) / volume / arc / cards│
+│  L2: canon_state（实体/时序事实/6阶伏笔账本/因果时间线）                  │
+│  L3: story_wiki（限长叙事百科）  L4: summaries + ActiveIndex（三轨快照）  │
 │  Derived: FTS5 + 分层 Embedding（Tier A 结构语义 / Tier B 场景原文）     │
 │  Offline: Dreaming 跨卷整理引擎（快照事务原子提交）                      │
 └─────────────────────────────────────────────────────────────────────────┘
@@ -79,3 +79,4 @@
 | `createModels` (`pi-ai`) | 按阶段配置不同模型与 `thinkingLevel`（如规划/审校/Dreaming 用强推理模型，正文写作选文风优异模型）。 |
 | `streamFn` 包装层 | 注入分角色 `temperature`、`samplingParams`（如 `repetition_penalty`）、`cacheRetention`、自定义 HTTP `headers`（支持 `{{sessionId}}`/`{{role}}`/`{{uuid}}`/`{{env:...}}` 模板变量及 `x-opencode-session` 自动注入），并由 `pi-ai` 按模型能力自动过滤不兼容的 `temperature`（如思考模型与 `Claude Opus 4.7+`）。 |
 | Embedding 独立抽象 | `@earendil-works/pi-ai` 不提供 Embedding API，由项目内的 `EmbeddingProvider` 接口独立承载。 |
+| System One 决策独立抽象 | `@earendil-works/pi-ai` 不提供非自回归类型化决策原语，由项目内 `src/decision/` 的 `TypedDecisionProvider`（标准 `/v1/systemone` 协议，兼容 `jev-1.14` / `gemini-decision-1` / 自托管 `laya`）独立承载，用于立项语义分诊、抉择触发与段落级语义病灶闸门。 |

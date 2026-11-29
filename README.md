@@ -18,15 +18,15 @@
 - **时序事实窗口（`[validFromChapter, validToChapter]`）**：人物性格、所在位置、人际关系、持有物品的每一次变迁均采用“关闭旧窗口 + 开启新窗口”并附带原文证据引用（`evidenceQuote`），彻底杜绝向量覆盖导致的记忆错乱。
 - **跨卷 `Dreaming`（Sleep-Time Compute）**：定期在离线阶段重放近期章节、降级已退场/死亡实体、重写限长 `Story Wiki`、巡检超期沉睡伏笔与战力/尺度通胀。
 
-### 3. 工程化“去 AI 味”手术刀流水线（De-AI Prose Pipeline）
-- **自然语言作家备忘录**：禁止向写手 Agent 倾倒机械 JSON 结构，`ContextCompiler` 自动将场记单转化为人类作家的《场景叙事备忘录》，注入角色即时目标、认知盲区与潜台词。
-- **2015 前经典真人名作节奏对齐**：内置 2015 年前经典真人文学切片库（言情/穿越/武侠/悬疑等），按题材与场景动态检索注入句法节奏锚点，并配备 3-gram 查重防抄袭护栏。
-- **700 字前文截断防近亲繁殖**：上章原文参考严格截断至末尾 600~800 字，阻断 AI 语言习惯在长程接力中自我强化。
-- **纯代码度量 + 局部手术刀修文（`StyleEditor`）**：`ProseStyleScanner` 以纯代码确定性扫描 50+ 高频 AI 口癖、病态精确量化数字（毫米/百分比/钟点报时）、说教式心理总结与句长标准差；发现病灶后由独立的 `StyleEditor` 仅对病灶原句执行局部手术刀替换（`Surgical Span Editing`），严禁整章重写。
+### 3. 三轨叙事、去 AI 味手术刀与 System One 语义决策层（Three-Track & De-AI Pipeline）
+- **三轨叙事与角色抉择预演（P0~P2）**：将 `TruthBible`、`StateDelta`、伏笔台账与技能/物品面板降格为**后台不得违背的事实约束**，将人物三层内核（底线 / 惯性防御 / 可演化误区）与读者体验轨（全书 `confirmedReveals` 防重播、Scene–Sequel `AftershockDebt` 余波债务、`ReaderLoadBudget` 认知负荷预算）升格为前台目标；关键抉择章先执行盲区隔离的单轮 `CharacterChoiceSimulation` 角色推演再由 `Director` 分镜。
+- **自然语言作家备忘录 + 2015 前经典样文按需探索**：`ContextCompiler` 将场记单转译为人类作家的《场景叙事备忘录》；内置 2015 年前经典文学切片库（张爱玲、亦舒、顾漫、桐华、匪我思存、猫腻、金庸、古龙，落地于 `.nove/samples/`），仅注入路径指针由写手按需通过 `explore_classic_samples` 工具查阅；连续章上章原文严格截断至末尾 600~800 字（大跳步章完全隔离）。
+- **双轨文风与语义闸门 + 安全局部手术刀（`StyleEditor`）**：纯代码 `ProseStyleScanner` 扫描元话术泄露、AI 套话、多重定语堆砌、装饰性工程数字、对白占比与字数溢出；同时叠加可插拔 **System One 非自回归决策层（`src/decision/`，默认支持 OpenCode Go `jev-1.14`，兼容 `gemini-decision-1` / `gpt-6-luna-decision` / 自托管 `laya`）** 并发筛查段落级冰冷拆帧/面板播报腔（`jargon_overload`）、科普解说腔（`exposition_dump`）与世界媒介失真（`medium_drift`）。局部修改通过 `applySafeStyleReplacements` 严禁 `replaceAll`，严格保护角色姓名与标点边界。
+- **三层客观评测体系（`src/quality/book-evaluator.ts`）**：确定性硬指标底座（40%）+ 基准 7.0 证据锚定扣分制 Rubric（60%）+ 木桶硬封顶律，根治 LLM 主观光环极化。
 
-### 4. 苏格拉底立项引导与中途改纲排雷（Blueprint & Canon Re-Audit）
-- **立项孵化（Genesis）**：通过启发式对话引导作者发掘“为了这盘醋包的饺子”，自动结晶出世界铁律、防膨胀标尺与“远粗近细”的卷幕蓝图。
-- **中途变轨（Amendment）与冲突雷达**：创作中途可随时暂停并插入新脑洞或编辑修改要求，强制触发 `CanonReAuditor` 对照已落库的 `1..N` 章扫描硬冲突，并提供三种排雷裁决：**修改提案**、**生成后续剧情圆场桥段（Diegetic Bridge）** 或 **带快照归档的受控回滚（Controlled Rewind）**。
+### 4. 全提案制立项、对抗编剧室与中途变轨冲突排雷（Genesis v2 & Writers' Room）
+- **立项孵化与复杂度自适应（Genesis）**：支持 `proposal_first`（全提案制 + 一键确认）、`autopilot_test`（隔离 `SimulatedAuthorAgent` 真实协商模拟）与 `guided` 模式，经 `GenesisSlotGate` 确定性门禁、`SAMPLING_PROSE` 样章试笔与 `DRY_RUNNING_OUTLINE` 章卡预演；复杂群像/双阴谋/硬规则题材自动进入最多 2 轮封闭对抗编剧室（`WRITERS_ROOM`：`Showrunner` 单写者 + 势力军师 + 盲测侦探），产出严格隔离于写手窗口的《机制与真相圣经（`TruthBibleRecord`）》。
+- **中途变轨（Amendment）与时间偏离互锁**：创作中途可随时暂停并插入新脑洞、编辑修改要求，或由时间预算漂移自动锁定触发 `Amendment`，强制经 `CanonReAuditor` 对照 `1..N` 章扫描硬冲突并三选一裁决（**修改提案** / **剧情圆场桥段 Diegetic Bridge** / **带快照归档的受控回滚**）。
 
 ### 5. 哑光暗色极简桌面工作台（Matte Dark Cockpit GUI）
 - **单窗口四层空间架构（`L0 ~ L3`）**：
@@ -54,8 +54,9 @@ pnpm run build
 首次运行会自动在项目根目录下生成 `.nove/config.json`（也可参考 [`.nove/config.example.json`](.nove/config.example.json)），或者启动 GUI 后直接在左下角 **【05 引擎】** 页面中可视化配置并热重载：
 - 支持 `anthropic`、`openai`、`opencode-go`、`deepseek`、`openrouter`、`custom_openai` 等供应商；
 - 支持配置自定义请求头（例如 `opencode-go` 的 `"x-opencode-session": "{{sessionId}}"` 动态会话占位符）；
-- 9 大隔离 Agent 角色（`ideation` / `crystallizer` / `canonReAuditor` / `director` / `writer` / `styleEditor` / `auditor` / `extractor` / `dreamer`）可独立分配模型与采样温度；
-- Embedding 衍生索引层支持任意 OpenAI 兼容向量端点（如 `qwen3-embedding-8b`、`bge-m3` 等），且异步执行绝不阻塞主事务落库。
+- **10 大隔离 Agent 角色**（`ideation` / `simulatedAuthor` / `crystallizer` / `canonReAuditor` / `director` / `writer` / `styleEditor` / `auditor` / `extractor` / `dreamer`）可独立分配模型、思考等级（`thinkingLevel`）与采样参数；
+- **System One 决策层（`decision`）**：支持标准 `/v1/systemone` 协议（如 OpenCode Go 托管的 `jev-1.14` / `gemini-decision-1` / `gpt-6-luna-decision` 或自托管开源 `laya`），断网或未启用时优雅降级；
+- **Embedding 衍生索引层**：支持任意 OpenAI 兼容向量端点（如 `qwen3-embedding-8b`、`bge-m3` 等），且异步执行绝不阻塞主事务落库。
 
 ### 4. 启动 GUI 工作台
 ```bash
@@ -66,12 +67,12 @@ pnpm run gui
 pnpm run gui:web
 ```
 
-### 5. 运行端到端验证脚本
+### 5. 类型检查与端到端验证脚本
 ```bash
-# 核心记忆库、状态机与断电恢复全链路自检
-node scripts/smoke-test.mjs
+# TypeScript 严格类型检查与编译
+pnpm run typecheck && pnpm run build
 
-# 多题材（scifi / romance / thriller / xianxia）2500字去 AI 味端到端创作实测
+# 多题材（scifi / romance / thriller / xianxia）去 AI 味端到端创作实测
 node scripts/e2e-multigenre-prose.mjs scifi
 node scripts/e2e-multigenre-prose.mjs romance
 ```
@@ -84,15 +85,17 @@ node scripts/e2e-multigenre-prose.mjs romance
 
 ```text
 src/
-├── domain/        # 纯类型契约：五层记忆结构、状态机枚举、文风报告与 IPC 契约（零外部依赖）
+├── domain/        # 纯类型契约：五层记忆结构、StateDelta、三轨契约、状态机枚举、配置与 IPC 契约（零外部依赖）
+├── outline/       # 纯确定性大纲引擎：题材节拍包（romance_v1 / general_ensemble_v1）、复杂度分诊、SlotGate、ArcSizer、TimeBudget、DryRun 与冷却账本
 ├── storage/       # SQLite WAL 持久化、Staging 检查点、单写者 ACID 提交、Outbox Markdown 投影
 ├── embedding/     # 独立 EmbeddingProvider、Tier A/B 分层向量与 FTS5 混合检索
-├── memory/        # 时序事实查询、伏笔账本、确定性硬冲突校验器（Verifier）、ActiveIndex 构建
-├── context/       # ContextCompiler：跨章干净上下文编译、自然语言作家备忘录、反套路冷却统计
-├── quality/       # 2015 前经典真人小说样文库、高频 AI 口癖词表与 ProseStyleScanner 纯代码度量器
-├── tools/         # 写手受控只读语义工具集（lookup_entity / search_memory / read_chapter_excerpt）
-├── agents/        # 基于 pi-agent-core 与 pi-ai 封装的 9 大隔离角色运行器
-├── pipeline/      # 书级互锁状态机：Blueprint（立项/变轨）、Chapter（单章6阶）、Dreaming（跨卷休眠）
+├── decision/      # 可插拔 System One 非自回归决策层（标准 /v1/systemone 协议，兼容 jev-1.14 / laya）
+├── memory/        # 时序事实查询、伏笔 6 阶账本、确定性硬冲突校验器（Verifier）、ActiveIndex（含余波/过期时钟）构建
+├── quality/       # 2015 前经典真人小说样文库、ProseStyleScanner 纯代码度量器、安全局部修文阀（SafeStylePatch）与三层客观评测引擎
+├── context/       # ContextCompiler：跨章干净上下文编译、三轨导演输入、角色分级披露与自然语言作家备忘录
+├── tools/         # 写手受控只读语义工具集（lookup_entity / search_memory / read_chapter_excerpt / explore_classic_samples）
+├── agents/        # 基于 pi-agent-core 与 pi-ai 封装的 10 大隔离角色运行器（含对抗编剧室与角色抉择预演）
+├── pipeline/      # 书级互锁状态机：Blueprint（立项/编剧室/变轨）、Chapter（单章完整流水线）、Dreaming（跨卷休眠）
 ├── app/           # 核心宿主门面（NovelEngineHost）、多书工作空间管理器（BookWorkspaceManager）、配置加载
 └── gui/           # Electron 主进程、Preload 安全桥、统一 JSON-RPC 路由与哑光暗色极简前端工作台
 ```
@@ -102,10 +105,13 @@ src/
 ## 架构设计文档与开发铁律
 
 - [`AGENTS.md`](AGENTS.md) — **Novetools 开发铁律（八大红线，所有贡献者与 AI Agent 必读）**
-- [`docs/01-architecture.md`](docs/01-architecture.md) — 总体架构与抗腐烂上下文编译设计
-- [`docs/02-memory-schema.md`](docs/02-memory-schema.md) — 五层时序记忆数据模型与 SQLite Schema 规范
-- [`docs/03-pipeline-and-tools.md`](docs/03-pipeline-and-tools.md) — 单章状态机、受控工具集、尺度治理与跨卷 Dreaming
-- [`docs/04-module-boundaries.md`](docs/04-module-boundaries.md) — 代码模块边界、单向依赖规则与宿主契约
+- [`docs/01-architecture.md`](docs/01-architecture.md) — 总体架构、双平面与 Pi Agent SDK 映射设计
+- [`docs/02-memory-schema.md`](docs/02-memory-schema.md) — 五层时序记忆数据模型、SQLite Schema 与分层 Embedding 规范
+- [`docs/03-pipeline-and-tools.md`](docs/03-pipeline-and-tools.md) — 单章状态机、交接契约、受控工具集、尺度治理与跨卷 Dreaming
+- [`docs/04-module-boundaries.md`](docs/04-module-boundaries.md) — 代码模块边界、单向依赖规则与 Electron IPC 契约
 - [`docs/05-genesis-and-amendment.md`](docs/05-genesis-and-amendment.md) — 开书立项孵化（Genesis）与中途改纲冲突重审（Amendment）
 - [`docs/06-prose-quality.md`](docs/06-prose-quality.md) — 文风治理、2015 前真人小说样文对齐与局部手术刀去 AI 味工程方案
 - [`docs/07-gui-architecture.md`](docs/07-gui-architecture.md) — Electron GUI 空间层级（`L0 ~ L3`）与“哑光暗色 · 安静驾驶舱”视觉规范
+- [`docs/08-outline-and-genesis-v2.md`](docs/08-outline-and-genesis-v2.md) — 状态变化驱动大纲引擎（v2~v4.5）、时间跨度排片与对抗编剧室规范
+- [`docs/09-objective-evaluation-system.md`](docs/09-objective-evaluation-system.md) — 三层客观评测体系与多 Agent 证据校准审计规范
+- [`docs/10-three-track-narrative-engine.md`](docs/10-three-track-narrative-engine.md) — 三轨叙事引擎（P0~P2）、System One 语义决策层与 v6.5 补丁规范

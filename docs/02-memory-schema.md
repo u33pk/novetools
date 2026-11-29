@@ -34,21 +34,22 @@
 
 ### Layer 1.5：写手偏好与“远粗近细”宏观蓝图（`author_profile` & `roadmap`）
 承载立项引导（`genesis`）与中期变更（`amendment`）结晶出的创作方向：
-- `author_profile`：核心醋点（`core_hooks`）、反套路雷区（`taboos`）、视角人称、目标单章字数、节奏型、情感线偏好、参考基调，以及**全书时间总跨度契约 `timeHorizon`**（题材无关：`value` + `unit: "days"|"months"|"years"|"centuries"|"millennia"` + `startCalendarLabel`，未由作者指定时由提案阶段按题材常理确立）。
-- `book_roadmap`（远粗）：全书母题、终局意向、大阶段路线骨架（每个 `RoadmapPhase` 绑定 `estimatedTimeSpanDays` 时间跨度预算）。
-- `volume_plans` / `arc_plans`（近细）：当前卷与近期幕的目标、核心冲突、**`timeSpanBudget`（入/出幕故事日历坐标与天数预算）**、计划引入/回收的伏笔指针（带 `effective_from_chapter` 与 `revision_version`）。
-- `outline_chapter_cards`（滚动章卡排片表）：除前两幕外，跨入未排片新幕前滚动生成；每张章卡声明 `timeFlowMode`、`targetStoryTime`（含 `day` / `period` / `calendarHint`）、`pacingRole`、`openingMode`、`endingMode`、`povConfig`（含平行视角插叙标记）、`focusCast` 与 `ambientCast`。
+- `author_profile`：核心醋点（`core_hooks`）、反套路雷区（`taboos`）、视角人称、目标单章字数、节奏型、情感线偏好、参考基调、`ReaderContract`（含防全员同质化的 **`worldMediumAnchor`** 世界观媒介与生态分化锚定）、`CharacterDeepCard`（含 **`gender`**、三层心理内核 `hardBoundary / habitualDefense / evolvingMisbelief`），以及**全书时间总跨度契约 `timeHorizon`**（题材无关：`value` + `unit: "hours"|"days"|"months"|"years"|"centuries"|"millennia"` + `startCalendarLabel`，支持小时级封闭限时副本与跨年长周期题材）。
+- `book_roadmap`（远粗）：全书母题、终局意向、大阶段路线骨架（每个 `RoadmapPhase` 绑定 `estimatedTimeSpanDays` 时间跨度预算），以及复杂立项编剧室产出的只读《机制与真相圣经（`truthBible?: TruthBibleRecord`）》（严格禁止整份注入写手窗口）。
+- `volume_plans` / `arc_plans`（近细）：当前卷与近期幕的目标、核心冲突、**`timeSpanBudget`（入/出幕故事日历坐标与天数预算）**、`requiredDeltas`、计划引入/回收的伏笔指针（带 `effective_from_chapter` 与 `revision_version`）。
+- `outline_chapter_cards`（滚动章卡排片表）：除前两幕外，跨入未排片新幕前滚动生成；每张章卡声明 `timeFlowMode`、`targetStoryTime`（含 `day` / `period` / `periodOrder` / 结构化数值 `elapsedMinutes` / `calendarMonth` / `calendarHint`）、`pacingRole`、`openingMode`、`endingMode`、`povConfig`（含平行视角插叙标记）、`focusCast` 与 `ambientCast`，以及防重播与角色预演结构化键 **`setpieceKey`**、**`revealTopicKey`**、**`requiresCharacterSim`**。
 
 ### Layer 2：时序规范状态库（`canon_state`）
 防长篇设定穿帮的核心结构，所有事实均带章节有效期与证据溯源：
 
 #### 2.1 `entities`（实体主表）与三层人物披露边界
 - `id`: 稳定业务 ID（如 `char_lin_dong`，避免重名与绰号分裂）
-- `type`: `"character" | "faction" | "location" | "artifact" | "concept"`
+- `type`: `"character" | "faction" | "location" | "artifact" | "concept"`（严禁在底层存储写死任何特定题材关键词正则推断类型）
 - `canonical_name`: 主称谓
 - `aliases_json`: 别名/尊称/代号数组
+- `gender`: 可选 `"male" | "female" | "other" | "unspecified"`（立项与扩员时同步在 `brief_card` 首部唯一归一化 `[男]`/`[女]` 标签，防止人称代词漂移）
 - `tier`: `"protagonist" | "major" | "supporting" | "minor"`
-  - **上下文分层注入规范**：`protagonist` / `major` 展开完整档案、欲望/恐惧与限长 `story_wiki`；`supporting` / `minor`（常驻生活圈配角：室友、队友、教练、导师等）仅在写手窗口以 1~2 行轻量卡注入；临时群演/路人（`ambientCast`）**严禁注册进 `entities` 与 `wiki_pages`**，避免污染 `ActiveIndex`。
+  - **上下文分层注入规范**：`protagonist` / `major` 展开完整档案、三层心理内核与限长 `story_wiki`；`supporting` / `minor`（常驻生活圈配角）在写手窗口以轻量定位卡 + 参战/出场必需的完整 `custom_facet:*`（如 `character_loadout` 技能/物品）注入；临时群演/路人（`ambientCast`）**严禁注册进 `entities` 与 `wiki_pages`**，避免污染 `ActiveIndex`。
 - `lifecycle`: `"active" | "dormant" | "resolved" | "deceased"`（控制是否进入 `ActiveIndex`）
 - `home_region_id`: 关联所属地图区域（随主角地图迁徙批量降级/激活）
 - `first_seen_chapter` / `last_seen_chapter`
@@ -66,15 +67,16 @@
 - **更新语义**：状态发生改变时，在同一事务内将旧记录 `valid_to_chapter` 设为当前章并插入新记录（关闭旧窗口 + 开启新窗口），严禁无历史记录的就地覆盖。
 - **反误导铁律**：反派半句留白、角色谎言或悬疑误导镜头（`misdirection_framing`）**严禁写入客观事实**；未证实的误导表象只能作为特定角色的 `belief` 或带 `isMisdirection = true` + `underlyingTruth` 的伏笔条目保存，后续编译必须以 `underlyingTruth` 为客观基线，防止系统被自己的烟雾弹骗倒。
 
-#### 2.3 `foreshadowing_ledger`（超长伏笔账本）
+#### 2.3 `foreshadowing_ledger`（超长伏笔账本与 6 阶生命周期）
 - `id`、`title`、`type`: `"mystery" | "chekhov_gun" | "promise" | "prophecy" | "grudge_or_debt"`
 - `planted_chapter`、`planted_summary`（`<= 80 tokens`）
 - `is_misdirection` / `underlying_truth`（可选）：标记该线索是否故意向读者展示误导表象（写一半留一半），并锁死后台真实底牌
 - `involved_entity_ids_json`
 - `expected_payoff_min_chapter` / `expected_payoff_max_chapter` / `expected_arc_hint`
 - `status`: `"open" | "hinted" | "paid_off" | "abandoned"`
+- `reveal_stage`（6 阶防重播生命周期）：`"seeded" | "noticed" | "interpreted" | "confirmed" | "acted_upon" | "metabolized"`（已进入 `confirmed` 严禁退回重演公审）
 - `priority`: `"main_plot" | "arc" | "flavor"`
-- `updates_json`: 历次暗示/推进/回收记录数组（含 `chapter`、`note`、`evidence_quote`）
+- `updates_json`: 历次暗示/推进/回收记录数组（含 `chapter`、`note`、`evidence_quote`、`statusAfter`、`revealStageAfter`）
 
 #### 2.4 `timeline_events`（因果事件线）
 - `id`、`chapter`、`story_time_json`
@@ -82,6 +84,7 @@
 - `participant_ids_json`、`location_id`
 - `causal_parent_ids_json`: 指向前置因果事件（支持跨百章因果回溯）
 - `weight`: `1`（日常过渡）| `2`（幕内关键转折）| `3`（全书里程碑）
+- `shock_type`（结构化冲击标记，取代词表正则）：`"none" | "loss_or_exit" | "betrayal" | "rupture" | "major_reversal"`，用于确定性派生 Scene–Sequel `AftershockDebt`。
 
 ### Layer 3：叙事百科（`story_wiki`）
 专门承载结构化字段无法表达的软叙事（性格心理底色、说话神态、人物关系张力、舞台风貌）：
@@ -95,11 +98,12 @@
   - `chapter_digests`（每章 `150~250 tokens`）：场景节拍、解决的问题、新埋/推进伏笔、章末钩子。
   - `arc_summaries`（每幕 `400~600 tokens`）：由该幕 `chapter_digests` + `weight >= 2` 事件生成。
   - `volume_summaries`（每卷 `500~800 tokens`）：由各 `arc_summaries` + 里程碑事件生成。
-- **常驻活跃索引 `ActiveIndex`**（严格封顶 `~1500 ~ 2500 tokens`）：
-  - 当前全书坐标（卷 / 幕 / 章 / 故事时间 / 主角位置与当前关键状态）
-  - 当前幕目标 + 最近 `3~5` 章 `chapter_digests`
-  - 活跃角色/势力目录（仅 `lifecycle = 'active'` 且处于当前地图/相关线，上限 `15~25` 条，仅放 `brief_card`）
-  - 活跃伏笔指针（高优先级或接近/逾期回收窗口的 `8~12` 条 `open/hinted` 伏笔）
+- **常驻活跃索引 `ActiveIndex`**（严格封顶 `~1500 ~ 2500 tokens`，严格按 `asOfChapter` 历史切面构建）：
+  - 当前全书坐标（卷 / 幕 / 章 / 故事时间与时间预算 / 主角位置与当前关键状态）
+  - 当前幕目标 + 剩余未完成 `remainingDeltas` + 最近 `3~5` 章 `chapter_digests` + 近期已销账黑名单
+  - 活跃角色/势力目录（仅 `lifecycle = 'active'` 且处于当前地图/相关线，上限 `15~25` 条，仅放带性别标签的 `brief_card`）
+  - 活跃伏笔指针（高优先级或接近/逾期回收窗口的 `8~12` 条 `open/hinted` 伏笔，附 `revealStage`）
+  - **三轨体验派生视图**：全书 `confirmedReveals`（防重播台账）、`pendingAftershockDebts`（未消化余波债务）、`consecutiveHighIntensityCount`（连打高强度计数）与 `expiredTimedRuleAlerts`（跨天或同日满 60 分钟的过期定时规则拦截告警）
 
 ---
 

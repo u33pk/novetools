@@ -8,29 +8,35 @@
 
 ```text
 src/
-├── domain/        # 纯类型契约：五层记忆结构、StateDelta、AuthorProfile/Roadmap、FacetRegistry、ChapterBrief、状态机枚举（零外部依赖）
-├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包（含 romance_v1）、GenesisSlotGate、ArcSizer、TimeBudget/Drift 校验、DryRunChecker（含时间流/视角/开合形态）、动作/舞台/意象冷却
+├── domain/        # 纯类型契约：五层记忆结构、StateDelta、三轨契约、AuthorProfile/Roadmap、FacetRegistry、ChapterBrief、配置与 IPC 契约（零外部依赖）
+├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包（romance_v1 / general_ensemble_v1）、ComplexityTriage、GenesisSlotGate、ArcSizer、TimeBudget/Drift、DryRunChecker、动作/舞台/意象冷却
 ├── storage/       # SQLite WAL 持久化、迁移、Staging 表（含 blueprint_runs/canon_snapshots）、ACID 单写者提交、Outbox 文件投影
 ├── embedding/     # EmbeddingProvider 抽象（本地/云端）、Tier A/B 向量检索与异步增量重建器
-├── memory/        # 时序事实查询/窗口开关、伏笔账本查询、硬冲突校验器（Verifier，含 Planned vs Observed Delta 对账与平行视角时间交叠校验）、受控回滚计算、ActiveIndex 生成
-├── context/       # ContextCompiler：跨章/跨阶段按 Token 预算编译干净上下文、角色分级披露、动作/意象冷却与作家分镜备忘录渲染
+├── decision/      # 可插拔 System One 非自回归决策层（标准 /v1/systemone 协议，兼容 OpenCode Go jev-1.14 / 自托管 laya）
+├── memory/        # 时序事实查询/窗口开关、伏笔 6 阶账本、硬冲突校验器（Verifier，含小时/分钟单调与余波豁免）、受控回滚、ActiveIndex（三轨快照）生成
+├── quality/       # 2015 前经典样文库（exemplar-bank）、词表（lexicon）、纯代码扫描器（style-metrics）、安全局部修文阀（safe-style-patch）与三层客观评测引擎（book-evaluator）
+├── context/       # ContextCompiler：跨章/跨阶段按 Token 预算编译干净上下文、三轨导演输入、角色分级披露、冷却统计与作家分镜备忘录渲染
 ├── tools/         # 受控只读工具集（lookup_entity / search_memory / read_chapter_excerpt / explore_classic_samples）及截断护栏
-├── agents/        # 基于 @earendil-works/pi-agent-core 与 pi-ai 封装的隔离角色（Ideation/SimulatedAuthor/Crystallizer/CanonReAuditor/Director/Writer/StyleEditor/Auditor/Extractor/Dreamer）
-├── pipeline/      # 书级互锁调度、Blueprint（立项/中途修订）状态机、单章有限状态机、Dreaming 调度器、AbortSignal 断点续跑
-└── app/           # 核心宿主门面（NovelEngineHost，预留 Electron IPC 对接契约）、CLI 入口、配置加载（前期不含任何 GUI 代码）
+├── agents/        # 基于 @earendil-works/pi-agent-core 与 pi-ai 封装的 10 大隔离角色（含对抗编剧室与 CharacterChoiceSimulation）
+├── pipeline/      # 书级互锁调度、Blueprint（立项/编剧室/中途修订）状态机、单章有限状态机、Dreaming 调度器、AbortSignal 断点续跑
+├── app/           # 核心宿主门面（NovelEngineHost）、多书工作空间管理器（BookWorkspaceManager）、配置加载
+└── gui/           # Electron 主进程、Preload 安全桥、本地 Web 调试服务、统一 JSON-RPC 路由与“哑光暗色”前端工作台
 ```
 
 ### 严格单向依赖规则
-- `domain/`：不依赖任何其他业务模块或数据库/SDK（未来可直接被 Electron 渲染进程 `import type` 零成本共享）。
-- `outline/`：仅依赖 `domain/`，**零数据库、零文件系统、零 LLM/SDK 依赖**；承载题材节拍模板、槽位硬门禁、幕长推算、大纲预演校验与冷却账本计算，供 `pipeline/`、`context/`、`memory/` 复用。
+- `domain/`：不依赖任何其他业务模块或数据库/SDK（可被 Electron 渲染进程 `import type` 零成本共享）。
+- `outline/`：仅依赖 `domain/`，**零数据库、零文件系统、零 LLM/SDK 依赖**；承载题材节拍模板、复杂度分诊、槽位硬门禁、幕长推算、大纲预演校验与冷却账本计算。
 - `storage/`：仅依赖 `domain/` 与 Node 原生模块（`node:sqlite`、`node:fs`、`node:crypto`）。
 - `embedding/`：依赖 `domain/`、`storage/`，**不依赖 `agents/` 或 `pi-agent-core`**。
-- `memory/`：依赖 `domain/`、`outline/`、`storage/`、`embedding/`；封装所有时序查询、伏笔检索与硬冲突检验（含 Planned vs Observed `StateDelta` 对账）。
-- `context/`：依赖 `domain/`、`outline/`、`memory/`（只读装配与冷却账本读取，不负责写库）。
-- `tools/`：依赖 `domain/`、`memory/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-schema`；**严禁向 `tools/` 注入写正式库能力**。
-- `agents/`：依赖 `domain/`、`tools/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-ai`；各角色只负责按输入运行独立 `Agent` 并返回结构化输出，**不直接操作 SQLite**。
-- `pipeline/`：编排 `outline/`、`context/`、`agents/`、`memory/`、`storage/`，掌控状态机流转、`staging` 检查点、`AbortSignal` 与单点 ACID Commit。
-- `app/`：作为核心引擎对外唯一门面（`NovelEngineHost`），向上同时服务前期 CLI/测试与后期 Electron 主进程 / UtilityProcess IPC 桥接，不包含创作业务规则。
+- `decision/`：依赖 `domain/`、`embedding/`（复用 Key 解析），**不依赖 `agents/`、`storage/` 或 `pi-agent-core`**；提供纯 HTTP 标准 `/v1/systemone` 决策抽象与优雅降级。
+- `memory/`：依赖 `domain/`、`outline/`、`storage/`、`embedding/`；封装所有时序查询、伏笔检索、ActiveIndex 三轨派生与硬冲突校验。
+- `quality/`：依赖 `domain/`、`storage/`（仅 `book-evaluator.ts` 只读统计），**不依赖 `agents/` 或 `pipeline/`**。
+- `context/`：依赖 `domain/`、`outline/`、`memory/`、`quality/`（仅样本指针推荐）、`storage/`（工具函数）；只读装配，不负责写库。
+- `tools/`：依赖 `domain/`、`memory/`、`quality/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-schema`；**严禁向 `tools/` 注入写正式库能力**。
+- `agents/`：依赖 `domain/`、`memory/`（时间推断工具）、`tools/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-ai`；各角色只负责运行独立 `Agent` 并返回结构化输出，**不直接操作 SQLite**。
+- `pipeline/`：编排 `outline/`、`context/`、`agents/`、`memory/`、`quality/`、`decision/`、`storage/`，掌控状态机流转、`staging` 检查点、`AbortSignal` 与单点 ACID Commit。
+- `app/`：作为核心引擎对外唯一门面（`NovelEngineHost` 与 `BookWorkspaceManager`），不包含创作业务规则。
+- `gui/`：仅依赖 `domain/`、`app/` 与 `quality/`（只读扫描辅助），通过纯 JSON-RPC / Electron IPC 通信，严禁绕过 `app/` 直接操纵数据库或 `agents/`。
 
 ---
 
@@ -41,13 +47,13 @@ src/
 3. **禁止 `context/` 硬编码某类小说题材**：题材相关字段必须从项目的 `FacetRegistry` 配置动态读取渲染。
 4. **禁止在事务提交路径内同步等待远程 Embedding**：向量写入只能走提交后的异步队列或可恢复的 `pending` 补偿任务。
 5. **禁止跨越隔离边界共享 `Agent` 对话历史**：`IdeationAgent`、`CrystallizerAgent`、`CanonReAuditor`、`Director`、`Writer`、`Auditor`、`Extractor`、`Dreamer` 各自使用独立的 `Agent` 生命周期。
-6. **禁止在基座阶段引入 GUI 依赖或将核心逻辑耦合到界面层**：基座阶段不得安装 Electron 或前端框架，所有对外数据交换必须保持纯 JSON 可序列化。
+6. **禁止将核心引擎逻辑耦合到界面层**：`src/gui/` 仅作展示与交互转发，所有跨 `app/` 边界的数据交换必须保持纯 JSON 可序列化。
 
 ---
 
-## 3. Electron 一体化 GUI 预留对接规范（`src/app/` 门面契约）
+## 3. Electron 一体化 GUI 对接规范（`src/app/` 门面契约）
 
-虽然前期不推进 GUI 开发，但 `src/app/` 暴露的 `NovelEngineHost` 必须从第一天起满足未来 Electron（Main / UtilityProcess ↔ Renderer IPC）的零重构对接要求：
+`src/app/` 暴露的 `NovelEngineHost` 与 `BookWorkspaceManager` 同时服务 CLI 脚本、本地 Web 调试端与 Electron 桌面端（Main ↔ Renderer IPC），严格遵守以下契约：
 
 ### 3.1 IPC 序列化铁律
 - 所有跨 `app/` 边界的请求参数、返回快照与事件推送载荷，必须是**纯 JSON 可序列化（Structured Clone 兼容）**的数据结构，统一定义于 `src/domain/`。

@@ -16,7 +16,7 @@
    - Node.js `>= 22.19.0`，TypeScript ESM（`"type": "module"`，`moduleResolution: "NodeNext"`，`strict: true`）。
    - 终端形态选定为 **Electron 一体化跨平台桌面端**（Node 主进程直连核心引擎 `NovelEngineHost` 与 `node:sqlite`，通过 `contextBridge` 暴露纯 JSON 可序列化 IPC 契约）。
    - **GUI 层级与视觉铁律（详见 `docs/07-gui-architecture.md`）**：
-     - **层级铁律**：采用 `L0（全局脉搏顶栏）+ L1（一级导航轨）+ L2（四大工作区：创作车间 / 脑洞与变轨 / 记忆与设定集 / 跨卷休眠室）+ L3（人类裁决闸门与系统 Error 拦截）` 单窗口架构；无书时进空状态页，有书时直接进入上次打开的书并通过 `L0` 顶栏左侧下拉菜单切换/新建书籍；【创作车间】坚持 **70% 稿纸主画布 + 30% 右侧流水线窄栏（点击可向左抽屉展开详情）**。
+     - **层级铁律**：采用 `L0（全局脉搏顶栏）+ L1（一级导航轨）+ L2（四大工作区：创作车间 / 脑洞与变轨 / 记忆与设定集 / 跨卷休眠室）+ L3（人类裁决闸门与系统 Error 拦截）` 单窗口架构；无书时进空状态页，有书时直接进入上次打开的书并通过 `L0` 顶栏左侧原生 `<select>` 书籍切换器（配独立新建/关闭按钮）切换/新建书籍；【创作车间】坚持 **70% 稿纸主画布 + 30% 右侧流水线窄栏（点击可向左抽屉展开详情）**。
      - **视觉铁律（安静驾驶舱 / Matte Dark Cockpit）**：全界面采用哑光暗色灰阶（`#131416` ~ `#1B1C20`）与超低饱和度（<25%）灰调语义微标，严禁引入刺眼的纯黑纯白、高饱和霓虹渐变或喧宾夺主的主题色块；**唯一的高饱和颜色例外是系统级硬故障（API 失效、额度不足、网络连接失败、数据库异常），此时必须使用醒目的高饱和警示红（`#E5484D`）**。
    - 修改架构或模块边界时，必须同步更新 `docs/` 与本 `AGENTS.md`。
 
@@ -40,8 +40,9 @@
 4. **阶段真隔离与“三轨导演 → 前台聚焦拍戏”边界**：
    - 俯瞰排片（大纲与滚动 Dry-Run）、三轨分镜编排（Director）、正文写作（Writer）、风格手术刀（StyleEditor）、一致性审校（Auditor）、状态抽取（Extractor）、跨卷整理（Dreamer）以及无人值守模拟作者（SimulatedAuthor）必须运行在**彼此隔离的 `Agent` 实例 / 循环上下文**中，接缝处只传递结构化交接物，严禁共享推理噪声上下文。
    - **三轨叙事、角色预演与前台/后台分离（详见 `docs/10-three-track-narrative-engine.md`）**：`TruthBible`、`StateDelta`、伏笔台账与技能/物品面板是**后台不得违背的事实约束**，禁止当作正文逐项点卯的 KPI；在关键抉择章（高强度转折、余波到期或不可逆信念/关系跃迁），先对 `1~2` 名核心角色执行盲区隔离的单轮 `CharacterChoiceSimulation` 推演，再由 `Director` 同时读取**世界轨（含小时/跨天过期时钟与跨线回切锚点）、人物轨（核心人物三层内核与抉择预演）与读者轨（全书 `confirmedReveals` 防重播、`AftershockDebt` 余波债务、`ReaderLoadBudget` 认知负荷预算）**，并在遇到逾期余波或揭示冲突时行使三轨覆盖权，每场戏只设 1 个唯一 `primaryExperienceGoal`。
-   - **世界媒介防同质化与角色性别锚定**：混合题材（如 VR 网游武侠、封闭限时副本等）必须在 `ReaderContract.worldMediumAnchor` 仅钉死客观媒介、真实失败/死亡后果与**群像生态分化原则**，**严禁把特定性格、报秒算 CD 或死战不退写成全员统一模板**；所有角色实体须锚定 `gender`（唯一归一化 `[男]`/`[女]`）防代词跨章漂移。
+   - **世界媒介防同质化、命名文化与角色性别锚定**：混合题材（如 VR 网游武侠、封闭限时副本等）必须在 `ReaderContract.worldMediumAnchor` 仅钉死客观媒介、真实失败/死亡后果与**群像生态分化原则**，**严禁把特定性格、报秒算 CD 或死战不退写成全员统一模板**；所有角色实体须锚定 `gender`（唯一归一化 `[男]`/`[女]`）防代词跨章漂移；角色命名须贴合世界观媒介（`namingCulture`，如网游玩家多用五花八门带梗/直白 ID 与简称而非整齐古风假名），高光角色的外号必须通过他人台词自然喊出或经具体事件现场催生（`DiegeticNicknamePlan`），严禁在出场旁白里简历式硬塞（v6.5 规范，详见 `docs/10-three-track-narrative-engine.md` 第 8 节）。
    - **三层规则判定（禁止用题材正则猜语义）**：上游能结构化标注的（`elapsedMinutes / calendarMonth / shockType / setpieceKey / revealTopicKey`）一律走 Schema 确定性字段，禁止在底层存储或冷却器中硬编码特定题材词表正则；真正需要语义判断的立项分诊、抉择触发与段落级拆帧腔/解说腔/媒介失真闸门，通过可插拔 System One 决策层（`src/decision/`，兼容 `/v1/systemone` 的 `jev-1.14` / `laya` 等）按校准概率级联处理。
+   - **角色存活红线、退场强锁与物理阻隔持久化（v6.5 规范，详见 `docs/10` 第 8 节）**：未到预定退场章的核心角色严禁越权提前写死或抢演后章高潮；正文一旦发生不可逆死亡/淘汰出局，`Extractor` 必须写入规范枚举 `exists_status = "dead" | "eliminated"` + `lifecycle = "deceased"`（严禁用自由长句漏锁状态）；剧情中产生的物理封门/分队隔离须作为持久事实入库，未写出物理合流前严禁同台；小时级副本须落盘数值 `elapsedMinutes` 并严禁混用小时与时辰单位。
    - **Scene–Sequel 余波豁免**：重大死亡/出局、背叛或误判后必须登记 `AftershockDebt` 并在 1~2 章内消化反应与两难；当本章主导目标为 `process_aftershock / slice_of_life / farewell / deepen_bond` 且产出余波消化或人物信念迁移时，`Verifier` 合法豁免世界轨 `DELTA_MISSED`，禁止用机械状态变化指标扼杀人物留白与人情余波。
    - **线索 6 阶防重播与排片层前移**：伏笔追踪 `seeded -> noticed -> interpreted -> confirmed -> acted_upon -> metabolized`，已进入 `confirmed` 的揭示禁止换批角色退回重演公审；`OutlineDryRun` 门禁前置拦截连续 `>=3` 章高强度疲劳与重复公审。
 

@@ -171,3 +171,64 @@ seeded（已埋下）
      - 段落级语义病灶闸门（`scanProseParagraphsSemantically`）：并发扫描全章，以校准概率区分自然玩家口语 vs 冰冷拆帧/面板播报腔（`jargon_overload`）、科普解说腔（`exposition_dump`）与世界媒介失真（`medium_drift`）；高置信（`>= 0.76~0.78`）直交 `StyleEditor` 局部手术，灰区（`0.56~0.76`）透传给 `Auditor` 重点复核。
 3. **`worldMediumAnchor` 防全员同质化铁律**：
    - `worldMediumAnchor` 仅锚定客观世界媒介、失败/死亡后果与**生态分化原则**，**严禁把任何说话风格、报秒算 CD 或死战不退写成全员统一性格模板**；`Showrunner` 引导阴谋扎根于世界内部恩怨与筹码，禁止偷懒套用“场外金融做空对赌”模板。
+
+---
+
+## 8. v6.5 补丁设计规范（待实施：一致性堵漏 + 媒介命名文化 + 戏内自然外号）
+
+> **状态标注**：本节为基于 v6 30 章实测（`book-1795849358789-5aa17d`，三路全书通读盲审 `5.98 / 10` vs 20 年老读者实打 `6.0 / 10`）确立的 **v6.5 待实施设计规范**，尚未写入业务代码；实施阶段必须逐条落盘并补充确定性单测。
+
+### 8.1 堵漏一：防越权提前写死/抢演高潮 + 强锁死亡/出局生命周期
+- **实测根因（Ch.16~24 赵惊雷“三死两撕旗”、白行舟“双重爆矿”）**：
+  1. 大纲原排片层次清晰（Ch.17 仅断信标、Ch.21 断令旗、Ch.24 赵惊雷才淘汰出局），但 `Writer` 在 Ch.16/17/18 越权提前把反派写成了“血条见底沉入漩涡”并提前抢演撕令旗；
+  2. `Extractor` 未将正文已写死/出局的角色写入规范枚举 `exists_status: "dead" | "eliminated"` 与 `lifecycle: "deceased"`（直到卷末 Dreaming 才写成自由中文长句并标 `dormant`），导致 `Director` 与 `Verifier` 后续继续派已死反派上场。
+- **v6.5 闭环方案**：
+  1. **排片与写手侧《存活与未到高潮红线》**：`ContextCompiler` 从后续未开写章卡中自动推导出场核心角色的未来关键戏份（如 `char_zhao` 在 Ch.24 才有最终退场戏），向 `Director` 与 `Writer` 注入显式约束——**未到预定退场章的角色，本章严禁写死、严禁写“血条归零/系统回收/出局”，也严禁提前抢演后续章卡的核心标志事件（如提前撕毁令旗）**。
+  2. **`Extractor` 死亡/出局状态强制枚举化**：规定 `exists_status` 的标准值域严格收口为 `"alive" | "injured" | "incapacitated" | "dead" | "eliminated"`（详情写进 `evidenceQuote` 或 `wikiNotes`，**严禁用自由长句充当 `exists_status` 值**）；凡正文出现角色死亡、血条见底淘汰或强制出本，`Extractor` 必须同步提交 `lifecycleUpdates: [{ entityId, lifecycle: "deceased" }]`（或不可重返退场态 `resolved`）。
+  3. **`Auditor` + System One 死亡/抢演双保险**：在 `AUDITING` 阶段结合 `TypedDecisionProvider`（`jev-1.14`）增加 `killed_protected_character` / `resurrected_eliminated_character` 快速检测——若正文违规把受保护角色提前写死，或让已 `dead/eliminated` 角色重新参战，直接 `blocker` 驳回至 `REVISING`；若在合理剧情下确实发生不可逆死亡，`VERIFYING_DELTA` 与 `ActiveIndex` 立即锁死该实体，并自动提示后续章卡失效重排，绝不允许原地复活。
+
+### 8.2 堵漏二：空间物理阻隔与分队失联状态持久化
+- **实测根因（Ch.5→Ch.9 断龙石隔绝悬念蒸发）**：Ch.5 坠落万斤断龙石把林晚晚、墨痕封死在石门另一端，但物理阻隔未作为持久化状态入库，Ch.9 `Director` 按旧章卡直接将全员拉入同一配药室。
+- **v6.5 闭环方案**：
+  1. 在通用 `temporal_facts` 中规范使用分组/阻隔状态（例如 `predicate: "isolated_group"` 记录队伍分区标识与物理阻隔原因，如 `{ groupId: "rear_sealed", barrier: "断龙石封死千机回廊" }`），在 `ActiveIndex` 中显式列出当前处于物理隔离中的角色分组。
+  2. **合流硬校验**：只要 `isolated_group` 尚未关闭（`validToChapter === null`），`Director`、`Auditor` 与 `Verifier` 严禁将不同隔离组的角色直接排入同一物理场景，除非本章 `SceneBeat` 与正文明确写出了物理破壁、绕行暗道、机关重开或系统传送合流过程并关闭该隔离事实。
+
+### 8.3 堵漏三：小时级时钟口径铁律与 `elapsedMinutes` 强制落盘
+- **实测根因**：书名与 Ch.1/10/27/30 将“12 小时”古风误写为“十二个时辰（实为 24 小时）”；Ch.3~7 停滞在同一时辰；`Extractor` 未落盘数值型 `elapsedMinutes`。
+- **v6.5 闭环方案**：
+  1. 当 `timeHorizon.unit === "hours"` 时，`ContextCompiler` 在 `<pinned_constitution>` 自动钉入时间换算铁律（明确 `1 个时辰 = 2 小时`，`12 小时 = 6 个时辰`，严禁将 12 小时写成十二个时辰）。
+  2. `Extractor` 的 `exitAnchor.storyTime` 强制要求落盘数值型 `elapsedMinutes`（与 `ChapterBrief.continuityAnchor.targetStoryTime.elapsedMinutes` 对账），并在 `Verifier` 中拦截小时级副本出现单位矛盾或连续多章零推进。
+
+### 8.4 堵漏四：全员阵容排片覆盖门禁（`CAST_COVERAGE`）与身份/性别复核
+- **实测根因**：20 名建档角色中有 3 人（`楚狂客 / 钱八斗 / 燕无痕`）在 30 章正文中未轮换登场；Ch.7 出现万花书生墨痕被口误为“刺客”、Ch.14 男主顾青霜出现 1 处“她”代词漂移。
+- **v6.5 闭环方案**：
+  1. **全员排片覆盖门禁**：在 `checkOutlineDryRun` 与滚动排片阶段跟踪全书已登场角色集合；当作品指定了最低阵容规模（如 `>= 20` 人）且推进至全卷后半程仍有未出场建档角色时，自动向滚动 `OutlineDryRunner` 与 `Director` 注入待登场名单提醒，确保 100% 有效覆盖。
+  2. **性别代词与门派身份复核**：在 `ContextCompiler` 中把出场角色的 `[男]/[女]` 性别与所属流派/门派置顶标明，并在 `Auditor` 中强制逐段核对主角与焦点角色的代词与职业称谓一致性。
+
+### 8.5 体验升级一：贴合世界观媒介的鲜活命名文化（题材无关通用规范）
+- **实测痛点**：即便设定是现代人头盔登入的 VR 网游，LLM 默认仍习惯给 20 名玩家起整齐划一的古言三字文雅名（“顾青霜 / 白行舟 / 苏怜雪 / 林晚晚”），缺乏真实网游里五花八门、甚至与古风世界格格不入的玩家 ID 质感。
+- **v6.5 通用落地规范（绝不写死网游逻辑到内核）**：
+  1. 在 `ReaderContract` 中新增可选字段 **`namingCulture?: string`**（与 `worldMediumAnchor` 协同，立项阶段由 `BlueprintLayerExpander` 按题材自动生成并钉入静态层）。
+  2. **按世界媒介分化命名**：
+     - **VR 网游 / 游戏类**：强制绝大多数角色采用真实、五花八门、带现代梗/直白功能/恶趣味或反差感的网游 ID（如“不烧不专业”“轻狂书生”“池袋第一深情”“别碰我披风”“今晚打老虎”等），日常交流自然使用简称（“不烧”“深情”“老周”）；**仅允许极少数老派或讲究排面的高手起文雅字号**。
+     - **其他题材（都市/悬疑/武侠/科幻/西幻）**：各自贴合真实社会阶层与时代命名习惯，全局禁止“全员音节字形雷同的网文流水线假名”（如一水儿的“青霜/青衣/怜雪/晚晚”）。
+
+### 8.6 体验升级二：高光角色好记名字 + 戏内自然生长的外号（`DiegeticNicknamePlan`）
+- **实测痛点**：AI 写外号习惯在人物登场旁白或 `briefCard` 里简历式硬塞（“铁浮屠，外号铁王八……”），极度出戏；且群像中真正要给高光的几个人名字不够好记、缺少读者一喊就记住的记忆锚点。
+- **v6.5 通用落地规范（完全题材无关）**：
+  1. **Schema 扩展**：在 `CharacterDeepCard`（及高光配角规划）中新增可选字段：
+     ```ts
+     export interface DiegeticNicknamePlan {
+       nickname: string;
+       /** called_by_peers: 他人对话吐槽/叫阵中自然喊出 | earned_in_scene: 经由具体高光或社死事件现场催生 */
+       origin: "called_by_peers" | "earned_in_scene";
+       /** 谁在什么情境或事件后喊出这个外号 */
+       triggerOrCallerHint: string;
+     }
+     ```
+  2. **高光角色辨识度铁律**：立项时显式标注全书 `4~6` 名重点高光角色（含主角与关键高光配角），强制其名字/ID 读音字形高度区隔、过目不忘，并为其规划自然外号或简称。
+  3. **禁止简历式旁白硬给外号**：
+     - `ContextCompiler` 向 `Director` 与 `Writer` 声明红线：**严禁在人物首次出场旁白里写“他外号叫XXX”**；
+     - `called_by_peers` 类外号只能从对手挑衅、队友吐槽或背后议论的**真实台词**里自然喊出来；
+     - `earned_in_scene` 类外号必须在某场具体高光或社死名场面（如怕脏踩塌机关、扛盾砸飞刺客顺手摸零件）发生后，**由在场人物起哄当场喊出来**；
+     - `Extractor` 监测到正文中某角色在台词里获得了明确且被沿用的新外号后，自动将其追加写入该实体的 `aliases`，供后续章节其他角色自然称呼，形成真正的长程记忆点。

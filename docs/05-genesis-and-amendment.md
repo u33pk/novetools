@@ -56,10 +56,12 @@
    │
    ├── guided ──────────────────► [IDEATING] (多轮深度追问 -> AuthorIntentDelta)
    │                                  │
-   └── proposal_first / autopilot ──► [PROPOSING_PITCHES] (产出 3 组差异化提案 + 时间跨度方案 -> 选定/SimulatedAuthor 协商调整)
+   └── proposal_first / autopilot ──► [PROPOSING_PITCHES] (System One 语义分诊 + 产出 3 组差异化提案与时间跨度 -> 选定/SimulatedAuthor 协商调整)
                                           │
-                                          ▼
-                                      [EXPANDING_LAYERS] (生成 L0~L4 + TimeHorizon + 三层人物生态 + StyleDNA + MotifBudget)
+                                          ├── (重立项 complexityTriage == "writers_room") ──► [WRITERS_ROOM] (<=2轮对抗编剧室：Showrunner + 势力军师 + 盲测侦探 -> TruthBible)
+                                          │                                                       │
+                                          ▼◄──────────────────────────────────────────────────────┘
+                                      [EXPANDING_LAYERS] (生成 L0~L4 + worldMediumAnchor + TimeHorizon + 三层人物生态 + 批量角色 loadout + StyleDNA + MotifBudget)
                                           │
                                           ▼
                                       [SLOT_GATING] ★ 确定性 GenesisSlotGate 硬检验（不足自动补全回流）
