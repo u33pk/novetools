@@ -9,7 +9,11 @@ import type {
   VerificationIssue,
   VerificationResult,
 } from "../domain/index.js";
-import { estimateTokens, type NovelSqliteStore } from "../storage/index.js";
+import {
+  estimateTokens,
+  normalizeCanonicalVitalStatus,
+  type NovelSqliteStore,
+} from "../storage/index.js";
 
 function parseCnOrArabicInt(raw: string): number | undefined {
   if (/^\d+$/.test(raw)) return Number(raw);
@@ -218,6 +222,33 @@ export class CanonVerifier {
       }
     }
 
+    // 1.3 Hour-scale clock hygiene (v6.5): require numeric elapsedMinutes & forbid "十二个时辰" (24h) conflation with 12h
+    const authorProfile = this.store.getAuthorProfile();
+    const timeHorizon =
+      authorProfile?.timeHorizon ?? this.store.getBookRoadmap()?.timeHorizon;
+    if (timeHorizon?.unit === "hours") {
+      const resolvedMins = extractStoryMinutes(proposal.exitAnchor.storyTime);
+      if (resolvedMins === undefined) {
+        issues.push({
+          code: "HOUR_CLOCK_MISSING_MINUTES",
+          message: `本作品为小时级封闭时钟（总计 ${timeHorizon.totalValue} 小时），但 exitAnchor.storyTime 缺少数值 elapsedMinutes 且无法解析出明确分钟数`,
+        });
+      } else if (
+        typeof proposal.exitAnchor.storyTime.elapsedMinutes !== "number" ||
+        !Number.isFinite(proposal.exitAnchor.storyTime.elapsedMinutes)
+      ) {
+        proposal.exitAnchor.storyTime.elapsedMinutes = resolvedMins;
+      }
+
+      const timeLabelBlob = `${proposal.exitAnchor.storyTime.label ?? ""} ${proposal.exitAnchor.storyTime.period ?? ""} ${proposal.exitAnchor.storyTime.calendarHint ?? ""}`;
+      if (timeHorizon.totalValue === 12 && /十二个?时辰/.test(timeLabelBlob)) {
+        issues.push({
+          code: "HOUR_CLOCK_UNIT_CONFLICT",
+          message: `小时级时间单位换算冲突：12 小时等于 6 个时辰，严禁写成“十二个时辰（24 小时）”（当前标注：${timeLabelBlob.trim()}）`,
+        });
+      }
+    }
+
     // 1.5 Planned vs Observed StateDelta reconciliation (anti-loop check)
     //     Exempt Scene-Sequel / human-breath chapters when they genuinely metabolize aftershock or shift character arc.
     const plannedNonElastic = (brief?.plannedDeltas ?? []).filter(
@@ -342,13 +373,16 @@ export class CanonVerifier {
         });
       }
 
-      // Check deceased status
+      // Check deceased / eliminated status
       const activeFacts = this.store.listTemporalFacts({
         subjectId: ft.subjectId,
       });
       const statusFact = activeFacts.find((f) => f.predicate === "exists_status");
+      const currentVital = normalizeCanonicalVitalStatus(statusFact?.value);
       const isCurrentlyDeceased =
-        subject.lifecycle === "deceased" || statusFact?.value === "deceased";
+        subject.lifecycle === "deceased" ||
+        currentVital === "dead" ||
+        currentVital === "eliminated";
 
       if (
         isCurrentlyDeceased &&
@@ -357,10 +391,54 @@ export class CanonVerifier {
       ) {
         issues.push({
           code: "DECEASED_ENTITY_ACTION",
-          message: `实体 "${subject.canonicalName}" (${ft.subjectId}) 已处于 deceased 状态，禁止产生新的 ${ft.predicate} 变更`,
+          message: `实体 "${subject.canonicalName}" (${ft.subjectId}) 已处于死亡/淘汰出局状态，禁止产生新的 ${ft.predicate} 变更`,
           subjectId: ft.subjectId,
           predicate: ft.predicate,
         });
+      }
+
+      // v6.5: Strict exists_status enum normalization + protected survival guard + auto lifecycle sync
+      if (
+        ft.predicate === "exists_status" &&
+        ft.action === "upsert_and_close_previous"
+      ) {
+        const normNextVital = normalizeCanonicalVitalStatus(ft.value);
+        if (!normNextVital) {
+          issues.push({
+            code: "INVALID_EXISTS_STATUS_ENUM",
+            message: `实体 "${subject.canonicalName}" 的 exists_status 值 "${String(ft.value).slice(0, 40)}" 不是规范枚举，必须严格使用 "alive" | "injured" | "incapacitated" | "dead" | "eliminated"（细节写入 evidenceQuote 或 wikiNotes）`,
+            subjectId: ft.subjectId,
+            predicate: ft.predicate,
+          });
+        } else {
+          ft.value = normNextVital;
+          if (normNextVital === "dead" || normNextVital === "eliminated") {
+            const protectedAnchor = (brief?.protectedSurvivalEntities ?? []).find(
+              (p) =>
+                p.entityId === ft.subjectId &&
+                chapterNumber < p.futureMilestoneChapter,
+            );
+            if (protectedAnchor) {
+              issues.push({
+                code: "PROTECTED_CHARACTER_KILLED_EARLY",
+                message: `角色 "${subject.canonicalName}" (${ft.subjectId}) 在后续章节仍有既定关键戏份（${protectedAnchor.futureEventHint}），严禁在第 ${chapterNumber} 章提前写死或淘汰出局！`,
+                subjectId: ft.subjectId,
+                predicate: ft.predicate,
+              });
+            } else {
+              // Auto-ensure lifecycleUpdates locks this character as deceased so they can never resurrect
+              const hasDeceasedUpdate = (proposal.lifecycleUpdates ?? []).some(
+                (lc) => lc.entityId === ft.subjectId && lc.lifecycle === "deceased",
+              );
+              if (!hasDeceasedUpdate) {
+                proposal.lifecycleUpdates = [
+                  ...(proposal.lifecycleUpdates ?? []),
+                  { entityId: ft.subjectId, lifecycle: "deceased" },
+                ];
+              }
+            }
+          }
+        }
       }
 
       // Check exclusive artifact ownership
@@ -411,6 +489,108 @@ export class CanonVerifier {
             brief,
             histValues,
           );
+        }
+      }
+    }
+
+    // 5. v6.5: Lifecycle updates protected survival guard + prevent deceased characters appearing active in exitAnchor
+    for (const lc of proposal.lifecycleUpdates ?? []) {
+      if (lc.lifecycle === "deceased") {
+        const protectedAnchor = (brief?.protectedSurvivalEntities ?? []).find(
+          (p) =>
+            p.entityId === lc.entityId &&
+            chapterNumber < p.futureMilestoneChapter,
+        );
+        if (protectedAnchor) {
+          const entName =
+            existingEntities.get(lc.entityId)?.canonicalName ?? lc.entityId;
+          const alreadyReported = issues.some(
+            (i) =>
+              i.code === "PROTECTED_CHARACTER_KILLED_EARLY" &&
+              i.subjectId === lc.entityId,
+          );
+          if (!alreadyReported) {
+            issues.push({
+              code: "PROTECTED_CHARACTER_KILLED_EARLY",
+              message: `角色 "${entName}" (${lc.entityId}) 在后续章节仍有既定关键戏份（${protectedAnchor.futureEventHint}），严禁在第 ${chapterNumber} 章提前写死或淘汰出局！`,
+              subjectId: lc.entityId,
+              predicate: "exists_status",
+            });
+          }
+        }
+      }
+    }
+
+    // 6. v6.5: Physical isolation barrier enforcement (forbid cross-group co-presence without closing isolated_group)
+    const closedOrChangedIsolationSubjects = new Set(
+      proposal.factTransitions
+        .filter((ft) => ft.predicate === "isolated_group")
+        .map((ft) => ft.subjectId),
+    );
+    const activeIsolationByEntity = new Map<
+      string,
+      { groupId: string; barrier: string }
+    >();
+    const allOpenIsolationFacts = this.store.listTemporalFacts({
+      predicate: "isolated_group",
+    });
+    for (const iso of allOpenIsolationFacts) {
+      if (iso.validToChapter !== null) continue;
+      if (closedOrChangedIsolationSubjects.has(iso.subjectId)) continue;
+      let groupId = "";
+      let barrier = "物理阻隔";
+      if (typeof iso.value === "string") {
+        groupId = iso.value.trim();
+      } else if (
+        iso.value &&
+        typeof iso.value === "object" &&
+        !Array.isArray(iso.value)
+      ) {
+        const obj = iso.value as Record<string, unknown>;
+        groupId = String(obj.groupId ?? obj.group ?? "").trim();
+        barrier = String(obj.barrier ?? obj.reason ?? "物理阻隔");
+      }
+      if (groupId) {
+        activeIsolationByEntity.set(iso.subjectId, { groupId, barrier });
+      }
+    }
+
+    if (activeIsolationByEntity.size > 0) {
+      const presentChars = (proposal.exitAnchor.presentEntityIds ?? []).filter(
+        (id) => existingEntities.get(id)?.type === "character",
+      );
+      if (presentChars.length >= 2) {
+        const presentGroups = new Map<string, string[]>();
+        const unisolatedPresent: string[] = [];
+        for (const cid of presentChars) {
+          const iso = activeIsolationByEntity.get(cid);
+          if (iso) {
+            const arr = presentGroups.get(iso.groupId) ?? [];
+            arr.push(cid);
+            presentGroups.set(iso.groupId, arr);
+          } else {
+            unisolatedPresent.push(cid);
+          }
+        }
+        const hasCrossGroupBreach =
+          presentGroups.size >= 2 ||
+          (presentGroups.size >= 1 && unisolatedPresent.length >= 1);
+        if (hasCrossGroupBreach && closedOrChangedIsolationSubjects.size === 0) {
+          const isoDesc = Array.from(presentGroups.entries())
+            .map(
+              ([gid, ids]) =>
+                `隔离组[${gid}](${ids.map((id) => existingEntities.get(id)?.canonicalName ?? id).join("、")})`,
+            )
+            .join(" 与 ");
+          const outsideDesc =
+            unisolatedPresent.length > 0
+              ? ` 与 隔离区外(${unisolatedPresent.map((id) => existingEntities.get(id)?.canonicalName ?? id).join("、")})`
+              : "";
+          issues.push({
+            code: "ISOLATED_GROUP_BREACH",
+            message: `物理阻隔穿帮：${isoDesc}${outsideDesc} 仍处于未解除的物理隔离状态，却在本章 exitAnchor 中未经破壁/合流（未关闭 isolated_group 事实）直接同场！`,
+            predicate: "isolated_group",
+          });
         }
       }
     }

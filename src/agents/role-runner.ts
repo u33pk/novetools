@@ -59,11 +59,12 @@ import type {
   WritersRoomCritiqueReport,
   WritersRoomSideCritique,
 } from "../domain/index.js";
-import { inferStoryPeriodOrder } from "../memory/index.js";
+import { extractStoryMinutes, inferStoryPeriodOrder } from "../memory/index.js";
 import {
   inferCanonicalEntityType,
   isDisposablePaperArtifactName,
   normalizeCanonicalPredicate,
+  normalizeCanonicalVitalStatus,
 } from "../storage/index.js";
 import { extractStructuredJson } from "./json-extract.js";
 import type { NovelModelRuntime } from "./model-runtime.js";
@@ -1089,8 +1090,8 @@ export class IsolatedRoleAgentRunner {
       baseSystemPrompt: [
         "你是超长篇小说六层蓝图建筑师（Blueprint Layer Expander）。请将选定提案与作者种子展开为完整、可直接过确定性槽位门禁 (GenesisSlotGate) 的 CrystallizedBlueprintDraft JSON（只输出合法 JSON）。",
         "【硬性门禁要求 —— 缺少任何一项都会被打回重填！】",
-        "1. L0 ReaderContract：必须有 logline、coreEmotionalPayoff、highlightScenes、**worldMediumAnchor（世界观媒介与规则后果锚定：只用 1~2 句话钉死本世界的客观媒介、失败/死亡的真实后果以及生态分化原则！重要防同质化铁律：严禁把任何说话风格、战斗习惯或性格写成“全员统一模板”——例如 VR 网游武侠绝不能写“全员皆为职业高玩、全员报秒算CD/卡判定帧/死战不退”；必须明确写清“全团中真正算冷却盯数据的战术脑最多 1~2 人，其余玩家各有各的玩游戏方式与私心：有人凭手感莽、有人爱惜外观保装备、有人奉命送死当烟雾弹、有人借混乱公报私仇或摸鱼看乐子；战斗写武侠体感与自然玩家口语，严禁把判定帧/耐久百分比/负重98%/金融做空写进铁律！”）**、tabooDirectivePairs（每条 taboo 配对正面替代写法，且禁止在 positiveDirective 中要求高频播报 GCD/判定帧/DKP）。",
-        "2. L1 三层立体角色生态（>= 6 名具名角色，坚决防止 3 人孤岛，并拒绝冷面圣人主角）：authorProfile.characterCards 至少包含 3~4 名核心角色并提供完整 **`gender` ('male'|'female')**、want / fear / misbelief 以及三层心理内核（**`hardBoundary` 极少数底线、`habitualDefense` 高压下容易犯错/嘴硬/护短/冒进的惯性防御、`evolvingMisbelief` 可被现实拷打的可演化误区**）/ stakes / voiceSample——**主角与核心高手严禁写成“语气毫无波澜、从不违约的高冷圣人”，必须有活人脾气、私心、算计或可犯错空间**！同时在 seedEntities 中注册至少 3 名常驻配角（均须注明 `gender`）与主要势力实体（type='faction'）。**【重要防截断分工】若作者要求大群像（如 20 人以上）及完整技能/物品清单，本步只需先建核心 6~8 名人物（含双绝高手与核心推手）+ 势力实体，其余扩员角色及全员详细技能/物品表将由下一阶段的专用批量扩员器自动补齐，严禁在本步塞入 20 人或长篇技能清单导致 JSON 截断！**",
+        "1. L0 ReaderContract：必须有 logline、coreEmotionalPayoff、highlightScenes、**worldMediumAnchor（世界观媒介与规则后果锚定：只用 1~2 句话钉死本世界的客观媒介、失败/死亡的真实后果以及生态分化原则！重要防同质化铁律：严禁把任何说话风格、战斗习惯或性格写成“全员统一模板”——例如 VR 网游武侠绝不能写“全员皆为职业高玩、全员报秒算CD/卡判定帧/死战不退”；必须明确写清“全团中真正算冷却盯数据的战术脑最多 1~2 人，其余玩家各有各的玩游戏方式与私心：有人凭手感莽、有人爱惜外观保装备、有人奉命送死当烟雾弹、有人借混乱公报私仇或摸鱼看乐子；战斗写武侠体感与自然玩家口语，严禁把判定帧/耐久百分比/负重98%/金融做空写进铁律！”）**、**namingCulture（贴合世界观媒介的命名文化：若是 VR 网游/游戏题材，必须明文规定“绝大多数玩家起名五花八门、充满现代梗/直白功能/恶趣味或反差感，例如‘不烧不专业’‘轻狂书生’‘池袋第一深情’‘别碰我披风’‘今晚打老虎’等，日常互相叫简称，仅允许极少数老派顶级高手起文雅古风 ID，严禁全员起清一色三字古言假名！”；若是其他题材，则按真实社会阶层与时代习惯分化命名，拒绝流水线撞字假名）**、tabooDirectivePairs（每条 taboo 配对正面替代写法，且禁止在 positiveDirective 中要求高频播报 GCD/判定帧/DKP）。",
+        "2. L1 三层立体角色生态（>= 6 名具名角色，坚决防止 3 人孤岛，并拒绝冷面圣人主角）：authorProfile.characterCards 至少包含 4~6 名核心/高光角色并提供完整 **`gender` ('male'|'female')**、**`isSpotlight` (true 标记 4~6 名全书高光角色，强制其名字/ID 读音字形高度区隔、过目不忘)**、**`diegeticNicknamePlan`（可选，为高光角色规划戏内自然生长的外号：`{ nickname, origin: 'called_by_peers' | 'earned_in_scene', triggerOrCallerHint }`——外号只能由他人吐槽叫阵喊出或由现场高光/社死事件催生，严禁写进首次出场旁白！）**、want / fear / misbelief 以及三层心理内核（**`hardBoundary` 极少数底线、`habitualDefense` 高压下容易犯错/嘴硬/护短/冒进的惯性防御、`evolvingMisbelief` 可被现实拷打的可演化误区**）/ stakes / voiceSample——**主角与核心高手严禁写成“语气毫无波澜、从不违约的高冷圣人”，必须有活人脾气、私心、算计或可犯错空间**！同时在 seedEntities 中注册至少 3 名常驻配角（均须注明 `gender`，且严格遵守 `namingCulture`——VR 网游里请大量使用鲜活五花八门的玩家 ID！**所有开篇存活的 seedEntities 必须填 `lifecycle: 'active', firstSeenChapter: 0, lastSeenChapter: 0`，严禁把未来章的死亡/退场结局提前写进初始 `lifecycle: 'deceased'` 或把 `lastSeenChapter` 填成未来章号！**）与主要势力实体（type='faction'）。**【重要防截断分工】若作者要求大群像（如 20 人以上）及完整技能/物品清单，本步只需先建核心 6~8 名人物（含双绝高手与核心推手）+ 势力实体，其余扩员角色及全员详细技能/物品表将由下一阶段的专用批量扩员器自动补齐，严禁在本步塞入 20 人或长篇技能清单导致 JSON 截断！**",
         "3. L2 多维物理舞台（>= 6 个不同场景）：seedEntities 中 type='location' 至少 6 个空间显著不同的地点，且 authorProfile.stageCatalog 至少 6 个，每项必须有 >=2 个非重复 sensoryDetails 与 dramaticAffordance。",
         "4. 文风与意象严格隔离：authorProfile.styleDna（以及 constitution.styleGuide）中**绝不允许出现**任何具体道具或环境意象词（禁止出现：冰咖啡、万宝龙、钢笔、风衣、纽扣、玻璃幕墙、落地窗、暴雨、冷白光等具体名词），只能写句法、叙述距离、对白比例（如 [0.4, 0.55]）与潜台词法则！具体意象必须登记到 authorProfile.motifBudget（至少 3 项，含 maxAppearancesPer30Chapters、cooldownChapters、alternativePool）。",
         `5. L3/L4 节拍包、时间总盘子与 StateDelta 预算：必须绑定模板 "${input.template.templateId}"，确立 authorProfile.timeHorizon（沿用并细化 selectedPitch.timeHorizon，含 totalValue/unit/estimatedTotalDays/startCalendarLabel/rationale），并在 volumePlans 与每个 arcPlan 中分配明确的 timeSpanBudget（expectedStartDay/expectedEndDay/startCalendarLabel/endCalendarLabel）！**跨幕日历必须与天数严格连续**（例如第3幕结束于 Day 450 十一月，第4幕若从 Day 451 开始必须仍是十一月，严禁 1 天跳到次年三月）；同时在主角与核心配角的 seedEntities.briefCard 或 seedFacts 中钉死初始周期锚点（如初始年级/年龄、核心信物唯一来历），防止跨年跳步时身份错乱或信物出现多个互斥出处。facetRegistry 可留空数组 []（系统自动合入模板 Required Facets）。`,
@@ -1126,6 +1127,7 @@ export class IsolatedRoleAgentRunner {
                 logline: "一句话高概念卖点",
                 coreEmotionalPayoff: "读者核心情绪兑现",
                 worldMediumAnchor: "钉死世界媒介底色、角色真实得失筹码与日常行为说话常态（防止题材漂移）",
+                namingCulture: "贴合世界观媒介的命名文化（如VR网游绝大多数玩家用五花八门带梗/直白功能ID+日常简称，仅极少数老派高手用文雅字号）",
                 highlightScenes: ["名场面1", "名场面2"],
                 toneBenchmarks: ["参考质感"],
                 tabooDirectivePairs: [
@@ -1150,6 +1152,12 @@ export class IsolatedRoleAgentRunner {
                   entityId: "char_lead_a",
                   name: "角色A",
                   gender: "male",
+                  isSpotlight: true,
+                  diegeticNicknamePlan: {
+                    nickname: "戏内自然外号",
+                    origin: "called_by_peers",
+                    triggerOrCallerHint: "由对手在叫阵或队友在吐槽时自然喊出（绝不写进首次出场旁白）",
+                  },
                   roleType: "protagonist",
                   want: "表面欲望",
                   fear: "深层恐惧",
@@ -1761,7 +1769,7 @@ export class IsolatedRoleAgentRunner {
       baseSystemPrompt: [
         "你是超长篇群像角色阵容与配置档案扩展器（Cast Roster Expander）。你的任务是在不重复已有姓名/ID的前提下，补齐既有角色的完整配置（流派/门派特性、完整技能列表、完整随身物品列表）并批量扩充性格各异的新角色，全部以严格 JSON 输出。",
         "【硬性设计准则】",
-        "1. **拒绝工具人，忠于世界媒介底色**：每个新角色必须明确标注 `gender`（'male'|'female'），并在 briefCard 中注明性格反差、团队职责与阵营立场（若为 VR 网游/公会副本，必须有活生生的玩家感：如指挥/副T/斥候/毒舌老油条/装备党/操作怪/公会刺头，绝不要写成千篇一律的古装死士！）。",
+        "1. **拒绝工具人，严格遵守命名文化（namingCulture）与世界媒介底色**：每个新角色必须明确标注 `gender`（'male'|'female'），并在 briefCard 中注明性格反差、团队职责与阵营立场。**【极其重要】必须严格执行输入中的 `namingCulture`**：若本作品是 VR 网游/游戏副本，**75% 以上的新玩家 ID 必须五花八门、接地气、带现代梗/直白功能/恶趣味或反差感**（例如“不烧不专业”“池袋第一深情”“别碰我披风”“今晚打老虎”“只奶不救傻子”“铁锅炖大鹅”“轻狂书生”“三块五一斤”这类真实玩家网名），同时在 `aliases` 中只放队友常叫的自然简称（如“不烧”“深情”），**绝对禁止 20 个人全起成整齐划一的三字古风假名（如青霜/怜雪/行舟/无痕）！** 严禁在 `briefCard` 里写“外号叫XXX”的简历式套话！",
         "2. **完整结构化配置（loadout）**：每个角色的 loadout 必须包含：",
         "   - `sect`: 门派/流派名",
         "   - `sectTraits`: 1~2条独特门派被动特性或机制优势/短板",
@@ -1838,6 +1846,7 @@ export class IsolatedRoleAgentRunner {
         {
           seedInput: input.seedInput,
           worldMediumAnchor: input.draft.authorProfile.readerContract?.worldMediumAnchor,
+          namingCulture: input.draft.authorProfile.readerContract?.namingCulture,
           worldLaws: input.draft.constitution.worldLaws,
           factions: factions.map((f) => ({
             id: f.id,
@@ -2023,6 +2032,7 @@ export class IsolatedRoleAgentRunner {
     startStoryTime?: StoryTimeCoordinate;
     repairViolations?: DryRunViolation[];
     previousCardsSummary?: string;
+    unintroducedCharacterIds?: string[];
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
   }): Promise<ChapterOutlineCard[]> {
@@ -2037,7 +2047,7 @@ export class IsolatedRoleAgentRunner {
         "【硬性排片指标（逐条对照，违反任意条都会被打回重排！）】",
         "1. 覆盖全部 targetArcs 的每一章，连续无遗漏。",
         "2. 每一章的 plannedDeltas 必须包含至少 1 条 irreversibility 为 'irreversible' 或 'info_shift' 的具体 StateDeltaSpec！禁止原地空转。",
-        "3. **时间流与结构化时钟（严禁跳步撞钩或两章原地冻结！）**：必须严格对齐每幕 `timeSpanBudget` 与 `timeHorizon`。**若全书为小时级封闭限时副本（`timeHorizon.unit === 'hours'`，如 12 小时大型副本）**：所有章均落在 `day: 1`，必须在 `targetStoryTime` 中填写严格递增的数值字段 **`elapsedMinutes`（0..720）**（例如 Ch.1 `elapsedMinutes: 10`, Ch.2 `elapsedMinutes: 35`, Ch.3 `elapsedMinutes: 65`… 直至终章 `710`，非平行视角章严禁连续两章停在同一分钟！）并同步标明 `period` 与 `label`（如 `第1天·00:35（副本第1小时）`），将 1 小时尸体保护期满系统回收出本的时间账算清！若为跨天/跨月长周期题材，则填写 `calendarMonth`（1..12）并显式交替安排 `continuous_cluster` / `routine_skip` / `time_jump_montage`，严守跳步前章必须 `quiet_cut` 或 `dialogue_cutoff` 收口。",
+        "3. **时间流与结构化时钟（严禁跳步撞钩或两章原地冻结！）**：必须严格对齐每幕 `timeSpanBudget` 与 `timeHorizon`。**若全书为小时级封闭限时副本（`timeHorizon.unit === 'hours'`，如 12 小时大型副本）**：所有章均落在 `day: 1`，必须在 `targetStoryTime` 中填写严格递增的数值字段 **`elapsedMinutes`（0..720）**（例如 Ch.1 `elapsedMinutes: 10`, Ch.2 `elapsedMinutes: 35`, Ch.3 `elapsedMinutes: 65`… 直至终章 `710`，非平行视角章严禁连续两章停在同一分钟！）并同步标明 `period` 与 `label`（如 `第1天·00:35（副本第1小时）`），**且严禁把 12 小时误写作“十二个时辰”（1 时辰 = 2 小时，12 小时 = 6 个时辰）**，将 1 小时尸体保护期满系统回收出本的时间账算清！若为跨天/跨月长周期题材，则填写 `calendarMonth`（1..12）并显式交替安排 `continuous_cluster` / `routine_skip` / `time_jump_montage`，严守跳步前章必须 `quiet_cut` 或 `dialogue_cutoff` 收口。",
         "4. **三轨节奏波浪、结构化去重键与角色抉择标记（硬门禁）**：**绝不允许连续 3 章维持高强度张力（`intensity >= 4` 或 `climax_cluster`）**，每 2 章高压推进后必须插入 1 章 `aftermath` 或 `daily_breather`；重大折损/出局后的 1~2 章内必须留有余波消化窗；**严禁在不同章节重复安排同一真相的公审或大型场面**——涉及重大揭示的章请填 `revealTopicKey`（如 `fake_weapon_clue`），涉及大型公共场面的章请填 `setpieceKey`，涉及核心人物两难/背叛/重大抉择的章请设 `requiresCharacterSim: true`。",
         "5. **打破八股：开篇与收尾形态必须多样化**：显式安排 `openingMode`（`mid_action` / `dialogue_cut_in` / `aftermath_cut` / `slice_of_life_detail`）与 `endingMode`（`quiet_cut` / `dialogue_cutoff` / `unresolved_action` / `dramatic_hook`）。**禁止连续 3 章用同一种开篇模式，也禁止连续 3 章都挂 dramatic_hook**（连续叙事的日常/过渡/余波章应以 `quiet_cut` 或 `dialogue_cutoff` 自然收束）。",
         "6. **剧情驱动的视角调度（`povConfig`）**：以主角视角为主（`main_lead`），在需要打破单一视角疲劳、交代对手阴谋或制造信息差缝隙时安排 `co_lead` 或 `parallel_cutaway`（如反派/配角的半段暗线，可搭配 `narrativeFraming`: `'half_revealed_clue'` 或 `'misdirection_framing'`，并标明 `surfacePresentation` 与真实底牌 `underlyingTruth`）。",
@@ -2130,6 +2140,12 @@ export class IsolatedRoleAgentRunner {
               briefCard: e.briefCard,
             })),
           characterCards: input.draft.authorProfile.characterCards,
+          ...(input.unintroducedCharacterIds?.length
+            ? {
+                unintroducedCharacterIdsMustRotateIn:
+                  input.unintroducedCharacterIds,
+              }
+            : {}),
           stageCatalog: input.draft.authorProfile.stageCatalog,
           motifBudget: input.draft.authorProfile.motifBudget,
           templateStructuralRules: input.template.structuralRules,
@@ -2726,7 +2742,7 @@ export class IsolatedRoleAgentRunner {
         "2. **人物驱动与预演优先，禁止工具人**：若输入中提供了 `CharacterChoiceSimulation`（角色隔离抉择预演），必须以其中角色的有代价、不完美行动作为本集分镜脊柱！同时充分利用 `evolvingMisbelief` 与 `habitualDefense`，并严格忠于 `<pinned_constitution>` 中的 `worldMediumAnchor`（如 VR 网游副本里的人必须是鲜活玩家而非纯古装死士）。",
         "3. **严禁重播已确认揭示 + 三轨覆盖权**：凡在 `confirmedReveals` 中已确认的真相，禁止退回重演公审或科普式复盘！当预排章卡（`Pre-Planned ChapterOutlineCard`）与 `confirmedReveals` 冲突，或 `mustInsertSequel=true`（存在逾期余波债务/已连打高强度章）时，你**必须主动行使三轨覆盖权**，保留时间坐标与开合模式但改写冲突戏份为新两难、代价后果或余波停留！",
         "4. **Scene-Sequel 余波与认知负荷**：若存在未消化的 `pendingAftershockDebts` 或 `mustInsertSequel=true`，本章必须优先安排 `process_aftershock / deepen_bond / slice_of_life` 戏份（通过具体动作、停顿、旧物和嘴硬停留人情，严禁再塞新大揭示）；单章最多重点投放 1 条新核心线索，每场戏最多 1 条显式推理链，严禁在分镜里要求正文写三十度倾角/小数秒前摇等装饰性工程参数。",
-        "5. **实体与时空铁律**：participantIds / focusCastIds / stageId 必须使用已存在实体 ID，临时路人放 `ambientCast`；严守 `expiredTimedRuleAlerts`（已过期保护期严禁写读秒）；若存在 `threadPrevExitState`，回切该线时必须在首镜自然交代其挂起动作。",
+        "5. **实体与时空红线铁律（v6.5 硬拦截）**：participantIds / focusCastIds / stageId 必须使用已存在实体 ID，临时路人放 `ambientCast`；严守 `expiredTimedRuleAlerts`（已过期保护期严禁写读秒）；**严格遵守『未来存活与未到高潮红线』（protectedSurvivalEntities 中在后章还有关键戏份的角色，本章严禁安排其死亡/血条归零/系统回收出局，也严禁提前抢演其后章标志事件！）**；**严格遵守『已死亡/已淘汰出局角色黑名单』，绝不可让已死/出局角色复活参战**；**严格遵守『当前物理阻隔分组（isolatedGroups）』，未安排明确破壁/绕行/机关重开合流分镜前，严禁将不同隔绝组的角色排入同一物理场景**；若存在 `threadPrevExitState`，回切该线时必须在首镜自然交代其挂起动作；若输入有『群像全员轮换覆盖提醒』，请自然抽调 1~2 名未登场建档角色入戏。",
         "JSON 结构模板如下：",
         JSON.stringify(
           {
@@ -3280,6 +3296,7 @@ export class IsolatedRoleAgentRunner {
     activeIndexSection?: string;
     prevChapterTail?: string;
     styleQualityReport?: ProseQualityReport;
+    systemOneConsistencyAlerts?: string[];
     brief: ChapterBrief;
     draft: ChapterDraftPayload;
     participatingEntitiesSummary: string;
@@ -3292,9 +3309,14 @@ export class IsolatedRoleAgentRunner {
         "你是负责把关长篇小说逻辑连续性、叙事节奏与可读性的客观审校官。严禁凭主观好感放水，必须采用【基准 7.0 证据扣分制 + 木桶封顶律】逐项核查！",
         "【客观扣分与驳回硬准则（每条违规必须给出正文原文证据）】",
         "1. 元话术泄露（Blocker，直接封顶 <= 6.0 并判 MINOR_REVISION）：正文若出现任何‘本卷终 / 全书完 / 任务完成 / 请继续指引 / （注：正文…）’等非小说旁白，category='hard_law', severity='blocker'。",
-        "2. 跨章跳步断层与设定硬伤（Blocker，-1.5）：核查正文时间流逝与 brief.continuityAnchor.targetStoryTime、prevChapterTail 是否自洽；若本章距离上章跨越数周/数月却硬接上章当晚未完动作（或已死之人行动、违背铁律、信息差剧透、把 misdirection_framing 底牌当众戳破、关键道具来历/年级与已知设定明显冲突），category='continuity' 或 'epistemic_leak', severity='blocker'。",
-        "3. 潜台词变辩论赛与 OOC（Major，-0.5）：若角色在吵架或拉扯中直接用排比句/分析腔把 brief 里的 unspokenSubtext 当面背出来（替作者剖析心理动机），判 MINOR_REVISION，category='ooc', severity='major'。",
-        "4. 反套路、防重播与媒介/性别一致性（Major/Blocker，-0.8~-1.0）：对照 ActiveIndex 中的 recentDigests、recentResolvedProblems、confirmedReveals 与 repetitionGuard，若本章把已确认真相换批人重新公审复盘、或角色性别代词（他/她）与档案中 `[男]/[女]` 标注明显矛盾、或严重偏离 `<pinned_constitution>` 中的 `worldMediumAnchor`（例如 VR 网游玩家彻底失真演成肉身真死的古装死士毫无玩家感），判 MINOR_REVISION 并给出具体修改段落！",
+        "2. 跨章跳步断层、提前写死/死人复活与物理阻隔穿帮（Blocker，-1.5）：逐项核查以下硬伤，凡中任意一条必须判 Blocker：",
+        "   - **提前写死受保护角色或抢演后章高潮**：对照 `brief.protectedSurvivalEntities`，若正文违规把未来还有关键戏份的角色提前写死/写血条归零/系统回收出局/化光淘汰，判 category='continuity', severity='blocker'！",
+        "   - **已死/已淘汰角色复活**：对照 ActiveIndex 中的『已死亡/已淘汰出局角色黑名单』，若已出局角色在正文再次开口说话或参战，判 category='continuity', severity='blocker'！",
+        "   - **无视物理阻隔跨组瞬移合流**：对照 ActiveIndex / `brief.activeIsolatedGroups`，若存在未关闭的物理隔绝分组，正文未写出破壁/暗道/机关重开过程就让不同隔绝组人物直接同场，判 category='continuity', severity='blocker'！",
+        "   - 核查正文时间流逝与 brief.continuityAnchor.targetStoryTime、prevChapterTail 是否自洽；小时级副本（如 12 小时）若误写成“十二个时辰（24 小时）”，判 category='continuity', severity='major'！",
+        "   - 若本章跨越数周/数月却硬接上章当晚未完动作、违背铁律、信息差剧透、把 misdirection_framing 底牌当众戳破、或关键道具来历与已知设定明显冲突，判 category='continuity' 或 'epistemic_leak', severity='blocker'。",
+        "3. 潜台词变辩论赛与 OOC（Major，-0.5）：若角色在吵架或拉扯中直接用排比句/分析腔把 brief 里的 unspokenSubtext 当面背出来（替作者剖析心理动机），或在人物出场旁白里简历式硬塞“他外号叫XXX”，判 MINOR_REVISION，category='ooc', severity='major'。",
+        "4. 反套路、防重播与媒介/性别/门派一致性（Major/Blocker，-0.8~-1.0）：对照 ActiveIndex 中的 recentDigests、recentResolvedProblems、confirmedReveals 与 repetitionGuard，若本章把已确认真相换批人重新公审复盘、或逐段核对主角与焦点角色的性别代词（他/她）与档案中 `[男]/[女]` 标注明显矛盾、或门派/职业称谓写串（如书生/治疗被误叫成刺客）、或严重偏离 `<pinned_constitution>` 中的 `worldMediumAnchor`（例如 VR 网游玩家彻底失真演成肉身真死的古装死士毫无玩家感），判 MINOR_REVISION 并给出具体修改段落！",
         "5. 文风用力过猛与字数/对白失衡（Major，-0.3~-0.5）：对照 styleQualityReport，若仍残留严重多重定语堆砌/语义打架、全章对白干瘪（<18%）且大段说教、字数注水超出上限 35% 以上、或违背 openingMode/endingMode，判 MINOR_REVISION 并指出具体需返工段落。",
         "6. 判决门槛：从 7.0 起按证据扣分（亮点有原文证据最多 +0.2），**只有 auditScore >= 6.5 且不存在任何 blocker/major 违规时，才能判 PASS**！",
         "7. 严格枚举约束：verdict 仅限 'PASS' | 'MINOR_REVISION' | 'REJECT_STRUCTURAL'；每个 violation.severity 必须严格为 'blocker' | 'major' | 'minor'（严禁写 high/medium/low！）；violation.category 仅限 'continuity' | 'ooc' | 'epistemic_leak' | 'hard_law' | 'foreshadowing' | 'pacing_or_cliche' | 'scale_inflation'。",
@@ -3352,6 +3374,11 @@ export class IsolatedRoleAgentRunner {
               }
             : undefined,
           participatingEntitiesSummary: input.participatingEntitiesSummary,
+          ...(input.systemOneConsistencyAlerts?.length
+            ? {
+                systemOneConsistencyAlerts: input.systemOneConsistencyAlerts,
+              }
+            : {}),
           draft: input.draft,
         },
         null,
@@ -3450,7 +3477,10 @@ export class IsolatedRoleAgentRunner {
         "你是超长篇小说时序状态与记忆抽取器。从已通过审校的本章终稿中抽取 ChapterMemoryProposal JSON（只输出合法 JSON）。",
         "铁律：",
         "1. 所有 factTransitions 与 foreshadowingUpdates 必须附带真实的原文引用 evidenceQuote（严禁留空）。",
-        "2. factTransitions 中的 predicate 严格限制为 8 个通用谓词（'exists_status' | 'located_at' | 'belongs_to' | 'controls_or_holds' | 'relation' | 'knows' | 'belief' | 'personality_phase'）或已注册的 'custom_facet:<facetKey>'，严禁自造非标谓词！",
+        "2. factTransitions 中的 predicate 严格限制为 9 个通用谓词（'exists_status' | 'located_at' | 'isolated_group' | 'belongs_to' | 'controls_or_holds' | 'relation' | 'knows' | 'belief' | 'personality_phase'）或已注册的 'custom_facet:<facetKey>'，严禁自造非标谓词！",
+        "   - **【v6.5 存活/死亡枚举铁律】** `predicate='exists_status'` 的 `value` 严格限定为 5 个规范枚举之一：**`'alive' | 'injured' | 'incapacitated' | 'dead' | 'eliminated'`**（详细伤势或过程写进 `evidenceQuote` 或 `wikiNotes`，严禁用中文长句充当 `exists_status` 值！）。**凡正文中出现角色死亡、血条归零淘汰或被系统回收出本，必须同时输出 `exists_status: 'dead' | 'eliminated'` 与 `lifecycleUpdates: [{ entityId, lifecycle: 'deceased' }]`！**",
+        "   - **【v6.5 物理阻隔持久化铁律】** 若正文发生断龙石封门、坍塌隔绝、分队失联等物理阻隔，必须为受困/分队角色写入 `predicate='isolated_group'`（`value: { groupId: '英文标识', barrier: '阻隔原因' }`）；当后续章节明确写出破壁、暗道绕行、机关重开或传送合流时，必须以 `action: 'close_only', predicate: 'isolated_group'` 关闭隔离状态！",
+        "   - **【v6.5 小时级时钟与自然外号沉淀】** 若 `targetStoryTime` 含 `elapsedMinutes`（或全书为小时级封闭副本），`exitAnchor.storyTime` **必须填写数值型 `elapsedMinutes`（如 45、130）**；若正文中角色在他人对话吐槽或高光/社死事件起哄中被喊出并沿用了新外号或简称，必须输出到 `aliasAdditions: [{ entityId, alias, evidenceQuote }]`！",
         "3. **反误导铁律**：遇到分镜标注为 misdirection_framing / half_revealed_clue 或反派撒谎/烟雾弹时，**绝对禁止把表面误导写入客观 factTransitions**！角色误信的假象只能记作 predicate='belief'，悬疑烟雾弹请在 foreshadowingUpdates 中标明 isMisdirection: true 及真实底牌 underlyingTruth。",
         "4. **群演零污染铁律**：newEntities 只允许注册跨章节长期复用的核心新角色（type='character'）、新舞台地点（loc_）、新组织（org_）或核心关键信物（item_）；分镜中的 ambientCast 临时群演/路人以及一次性纸质回执/传真严禁注册进 newEntities！",
         "5. chapterDigest 必须同时填写剧情推进（oneLineHook / resolvedProblems）与情感双轴（relationshipShift / emotionalResidue）。",
@@ -3481,6 +3511,13 @@ export class IsolatedRoleAgentRunner {
             exitAnchor: input.draft.exitAnchor,
             newEntities: [],
             lifecycleUpdates: [],
+            aliasAdditions: [
+              {
+                entityId: "char_xxx",
+                alias: "戏内他人对话喊出的外号或简称（无新增则输出空数组[]）",
+                evidenceQuote: "摘自本章正文他人台词的原文证据",
+              },
+            ],
             timelineEvents: [
               {
                 id: `ev_ch${chNum}_1`,
@@ -3592,18 +3629,42 @@ export class IsolatedRoleAgentRunner {
       if (!rawExitAnchor.storyTime.calendarHint && targetTime.calendarHint) {
         rawExitAnchor.storyTime.calendarHint = targetTime.calendarHint;
       }
+      // Guarantee structured elapsedMinutes is populated whenever targetTime is hour/minute-tracked
+      if (
+        typeof rawExitAnchor.storyTime.elapsedMinutes !== "number" ||
+        !Number.isFinite(rawExitAnchor.storyTime.elapsedMinutes)
+      ) {
+        const parsedMins = extractStoryMinutes(rawExitAnchor.storyTime);
+        const targetMins = extractStoryMinutes(targetTime);
+        const fallbackMins = parsedMins ?? targetMins;
+        if (fallbackMins !== undefined) {
+          rawExitAnchor.storyTime.elapsedMinutes = fallbackMins;
+        }
+      }
     }
     if (prevTime && rawExitAnchor.storyTime && !isParallel) {
       if (rawExitAnchor.storyTime.day < prevTime.day) {
         rawExitAnchor.storyTime.day = prevTime.day;
       }
       if (rawExitAnchor.storyTime.day === prevTime.day) {
-        const prevOrder = inferStoryPeriodOrder(prevTime);
-        const currOrder = inferStoryPeriodOrder(rawExitAnchor.storyTime);
-        if (currOrder < prevOrder) {
-          rawExitAnchor.storyTime.period = prevTime.period;
-          rawExitAnchor.storyTime.periodOrder = prevOrder;
-          rawExitAnchor.storyTime.label = prevTime.label;
+        const prevMins = extractStoryMinutes(prevTime);
+        const currMins = extractStoryMinutes(rawExitAnchor.storyTime);
+        if (prevMins !== undefined && currMins !== undefined) {
+          if (currMins < prevMins) {
+            rawExitAnchor.storyTime.elapsedMinutes = prevMins;
+            rawExitAnchor.storyTime.period = prevTime.period;
+            rawExitAnchor.storyTime.label = prevTime.label;
+          } else {
+            rawExitAnchor.storyTime.elapsedMinutes = currMins;
+          }
+        } else {
+          const prevOrder = inferStoryPeriodOrder(prevTime);
+          const currOrder = inferStoryPeriodOrder(rawExitAnchor.storyTime);
+          if (currOrder < prevOrder) {
+            rawExitAnchor.storyTime.period = prevTime.period;
+            rawExitAnchor.storyTime.periodOrder = prevOrder;
+            rawExitAnchor.storyTime.label = prevTime.label;
+          }
         }
       }
     }
@@ -3761,6 +3822,23 @@ export class IsolatedRoleAgentRunner {
           return entityId && lifecycle ? { entityId, lifecycle } : null;
         })
         .filter((lc): lc is { entityId: string; lifecycle: EntityRecord["lifecycle"] } => lc !== null),
+      aliasAdditions: (Array.isArray(parsed.aliasAdditions)
+        ? parsed.aliasAdditions
+        : []
+      )
+        .map((a: any) => ({
+          entityId: String(a?.entityId ?? "").trim(),
+          alias: String(a?.alias ?? "").trim(),
+          evidenceQuote: String(a?.evidenceQuote ?? "").trim(),
+        }))
+        .filter(
+          (a) =>
+            a.entityId.length > 0 &&
+            a.alias.length >= 2 &&
+            a.alias.length <= 20 &&
+            a.evidenceQuote.length > 0 &&
+            !a.alias.includes("无新增"),
+        ),
       timelineEvents: (Array.isArray(parsed.timelineEvents)
         ? parsed.timelineEvents
         : []
@@ -3777,6 +3855,7 @@ export class IsolatedRoleAgentRunner {
           ? ev.causalParentIds
           : [],
         weight: ev.weight ?? 1,
+        ...(ev.shockType ? { shockType: ev.shockType } : {}),
         facetTargetKeys: Array.isArray(ev.facetTargetKeys)
           ? ev.facetTargetKeys
           : [],
@@ -3784,15 +3863,26 @@ export class IsolatedRoleAgentRunner {
       factTransitions: (Array.isArray(parsed.factTransitions)
         ? parsed.factTransitions
         : []
-      ).map((ft) => ({
-        ...ft,
-        action: ft.action ?? "upsert_and_close_previous",
-        predicate: normalizeCanonicalPredicate(ft.predicate, facetsByKey),
-        evidenceQuote:
-          ft.evidenceQuote && ft.evidenceQuote.trim().length > 0
-            ? ft.evidenceQuote
-            : input.draft.content.slice(0, 80),
-      })),
+      ).map((ft) => {
+        const normPred = normalizeCanonicalPredicate(ft.predicate, facetsByKey);
+        let value = ft.value;
+        if (normPred === "exists_status") {
+          const normVital = normalizeCanonicalVitalStatus(value);
+          if (normVital) {
+            value = normVital;
+          }
+        }
+        return {
+          ...ft,
+          action: ft.action ?? "upsert_and_close_previous",
+          predicate: normPred,
+          value,
+          evidenceQuote:
+            ft.evidenceQuote && ft.evidenceQuote.trim().length > 0
+              ? ft.evidenceQuote
+              : input.draft.content.slice(0, 80),
+        };
+      }),
       foreshadowingUpdates: rawFsUpdates,
       wikiNotes: Array.isArray(parsed.wikiNotes) ? parsed.wikiNotes : [],
       observedDeltas: Array.isArray(parsed.observedDeltas)

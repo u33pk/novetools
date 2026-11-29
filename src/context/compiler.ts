@@ -4,6 +4,7 @@ import type {
   CompiledContextBundle,
   ContextAndPipelineBudgets,
   EntityTemporalView,
+  ProtectedSurvivalAnchor,
 } from "../domain/index.js";
 import type { MemoryService } from "../memory/index.js";
 import { computeRuntimeOutlineGuards } from "../outline/index.js";
@@ -93,11 +94,17 @@ export class ContextCompiler {
     const c = this.memory.getConstitution();
     const p = this.memory.getAuthorProfile();
     const facets = this.memory.getFacetRegistry();
+    const timeHorizon = p?.timeHorizon ?? this.memory.getBookRoadmap()?.timeHorizon;
 
     const lines: string[] = [
       "<pinned_constitution>",
       "【不可协商的世界底层铁律 (World Laws)】",
       ...(c?.worldLaws.map((x) => `- ${x}`) ?? ["- 保持世界观内在因果严密"]),
+      ...(timeHorizon?.unit === "hours"
+        ? [
+            `- 【小时级封闭时钟换算铁律】：本故事总跨度为 ${timeHorizon.totalValue} 小时（注意：古代 1 个时辰 = 2 小时，故 12 小时 = 6 个时辰，严禁将 12 小时错写成“十二个时辰”或“一天一夜”！）；非平行视角章时间必须按分钟单调推进。`,
+          ]
+        : []),
       "",
       "【全书尺度与破坏力/数值天花板标尺 (Scale Anchors)】",
       ...(c?.scaleAnchors.map((x) => `- ${x}`) ?? ["- 严禁数值与破坏力无序膨胀"]),
@@ -113,8 +120,14 @@ export class ContextCompiler {
                   `- 【世界观媒介与角色行为常态锚定（硬红线，绝不可漂移）】：${p.readerContract.worldMediumAnchor}`,
                 ]
               : []),
+            ...(p.readerContract.namingCulture
+              ? [
+                  `- 【世界观媒介命名文化（硬红线）】：${p.readerContract.namingCulture}`,
+                ]
+              : []),
           ]
         : []),
+      "- 【戏内自然生长外号铁律】：角色外号只能由他人在对话吐槽/叫阵中自然喊出，或在具体高光/社死名场面现场由旁观者起哄喊出；严禁在人物首次出场旁白里写“他外号叫XXX”的简历式介绍！",
       ...(p?.styleDna
         ? [
             `- 叙事风格 DNA：叙述距离=${p.styleDna.narrativeDistance} | 对白占比=${Math.round(p.styleDna.dialogueRatioRange[0] * 100)}%-${Math.round(p.styleDna.dialogueRatioRange[1] * 100)}% | 句式节奏=${p.styleDna.sentenceRhythm} | 潜台词准则=${p.styleDna.subtextRule}`,
@@ -202,6 +215,33 @@ export class ContextCompiler {
       }
     }
 
+    if (
+      snapshot.deceasedOrEliminatedEntities &&
+      snapshot.deceasedOrEliminatedEntities.length > 0
+    ) {
+      lines.push(
+        "",
+        "【已死亡/已淘汰出局角色黑名单 (Deceased/Eliminated —— 严禁再排入活人行动或重新参战！)】",
+      );
+      for (const d of snapshot.deceasedOrEliminatedEntities) {
+        lines.push(
+          `- [${d.id}] ${d.canonicalName}（自第${d.sinceChapter}章起状态=${d.status}，已彻底出局/死亡）`,
+        );
+      }
+    }
+
+    if (snapshot.isolatedGroups && snapshot.isolatedGroups.length > 0) {
+      lines.push(
+        "",
+        "【当前物理阻隔/分队失联状态 (Active Isolated Groups —— 未写出破壁/绕行/机关重开合流前，严禁跨组同台！)】",
+      );
+      for (const g of snapshot.isolatedGroups) {
+        lines.push(
+          `- 隔离组 [${g.groupId}]（自第${g.sinceChapter}章，阻隔：${g.barrier}）：成员=${g.memberNames.join("、")} (${g.memberEntityIds.join(", ")})`,
+        );
+      }
+    }
+
     if (snapshot.pendingAftershockDebts && snapshot.pendingAftershockDebts.length > 0) {
       lines.push("", "【未消化情绪余波债务 (Pending Aftershock Debts —— 必须在 1~2 章内消化反应与两难)】");
       for (const debt of snapshot.pendingAftershockDebts) {
@@ -252,6 +292,63 @@ export class ContextCompiler {
       text: lines.join("\n"),
       snapshot,
     };
+  }
+
+  /**
+   * Scans future planned ChapterOutlineCards (> targetChapterNumber) to identify
+   * surviving characters with scheduled later milestones/exits so neither Director
+   * nor Writer kills or eliminates them prematurely.
+   */
+  deriveProtectedSurvivalEntities(
+    targetChapterNumber: number,
+  ): ProtectedSurvivalAnchor[] {
+    const futureCards = this.memory.store
+      .getOutlineChapterCards()
+      .filter((c) => c.chapterNumber > targetChapterNumber)
+      .sort((a, b) => a.chapterNumber - b.chapterNumber);
+    if (futureCards.length === 0) return [];
+
+    const entitiesById = new Map(
+      this.memory.store.listEntities().map((e) => [e.id, e]),
+    );
+    const anchorsById = new Map<string, ProtectedSurvivalAnchor>();
+
+    for (const card of futureCards) {
+      const candidateIds = new Set<string>([
+        ...(card.focusCastIds ?? []),
+        ...(card.participantIds ?? []),
+        ...(card.povConfig?.povEntityId ? [card.povConfig.povEntityId] : []),
+        ...(card.plannedDeltas ?? []).map((d) => d.subjectId),
+      ]);
+      const hasVitalityExit = (card.plannedDeltas ?? []).some(
+        (d) => d.dimension === "vitality" && d.irreversibility === "irreversible",
+      );
+      for (const eid of candidateIds) {
+        const ent = entitiesById.get(eid);
+        if (!ent || ent.type !== "character" || ent.lifecycle === "deceased") {
+          continue;
+        }
+        const existing = anchorsById.get(eid);
+        const hint = `Ch.${card.chapterNumber}《${card.workingTitle}》：${card.summary.slice(0, 36)}`;
+        // Prefer recording the future chapter with an explicit vitality/exit milestone, or the furthest future appearance
+        if (
+          !existing ||
+          hasVitalityExit ||
+          card.chapterNumber > existing.futureMilestoneChapter
+        ) {
+          anchorsById.set(eid, {
+            entityId: eid,
+            name: ent.canonicalName,
+            futureMilestoneChapter: card.chapterNumber,
+            futureEventHint: hint,
+          });
+        }
+      }
+    }
+
+    return Array.from(anchorsById.values()).sort(
+      (a, b) => b.futureMilestoneChapter - a.futureMilestoneChapter,
+    );
   }
 
   /**
@@ -394,6 +491,10 @@ export class ContextCompiler {
         entityId: c.entityId,
         name: c.name,
         gender: c.gender,
+        ...(c.isSpotlight ? { isSpotlight: true } : {}),
+        ...(c.diegeticNicknamePlan
+          ? { diegeticNicknamePlan: c.diegeticNicknamePlan }
+          : {}),
         roleType: c.roleType,
         want: c.want,
         fear: c.fear,
@@ -409,6 +510,23 @@ export class ContextCompiler {
       }));
 
     const choiceSims = options?.characterChoiceSims ?? [];
+    const protectedSurvivalEntities =
+      this.deriveProtectedSurvivalEntities(targetChapterNumber);
+
+    // Track unintroduced registered cast members so large ensembles achieve full coverage
+    const allRegisteredChars = this.memory.store
+      .listEntities()
+      .filter((e) => e.type === "character" && e.lifecycle === "active");
+    const totalPlannedCh =
+      volumePlan?.chapterRange[1] ?? authorProfile?.targetTotalChapters ?? 30;
+    const unintroducedChars =
+      allRegisteredChars.length >= 10 &&
+      targetChapterNumber >= Math.max(4, Math.floor(totalPlannedCh * 0.3))
+        ? allRegisteredChars
+            .filter((e) => e.lastSeenChapter <= 0)
+            .slice(0, 8)
+            .map((e) => `[${e.id}] ${e.canonicalName}（${e.briefCard.slice(0, 42)}）`)
+        : [];
 
     const promptLines: string[] = [
       `请为第 ${targetChapterNumber} 章做【三轨叙事分镜编排】（世界轨退为后台不得违背的事实约束，人物轨与读者体验轨升格为前台目标），输出结构化 ChapterBrief JSON（2~4 个分镜，每场戏只设 1 个唯一 primaryExperienceGoal）。`,
@@ -451,6 +569,35 @@ export class ContextCompiler {
             "",
             "【世界轨 · 已过期定时规则硬拦截（严禁在分镜里再次编写已失效的保护期/刚体读秒）】",
             ...snapshot.expiredTimedRuleAlerts.map((ex) => `- ${ex.alertText}`),
+          ]
+        : []),
+      ...(protectedSurvivalEntities.length > 0
+        ? [
+            "",
+            "【世界轨 · 未来存活与未到高潮红线（以下角色在后续章节仍有既定关键戏份或最终退场戏——本章严禁将其写死、严禁写血条归零/系统回收出局，也严禁提前抢演其后章核心标志事件！）】",
+            ...protectedSurvivalEntities
+              .slice(0, 12)
+              .map(
+                (p) =>
+                  `- [${p.entityId}] ${p.name}（后续预定节点：${p.futureEventHint}）`,
+              ),
+          ]
+        : []),
+      ...(snapshot.isolatedGroups && snapshot.isolatedGroups.length > 0
+        ? [
+            "",
+            "【空间轨 · 当前物理阻隔分组（未安排明确破壁/绕行/机关重开合流分镜前，严禁将不同隔绝组的角色排入同一物理场景！）】",
+            ...snapshot.isolatedGroups.map(
+              (g) =>
+                `- 隔离组 [${g.groupId}]（阻隔：${g.barrier}，自第${g.sinceChapter}章）：${g.memberNames.join("、")}`,
+            ),
+          ]
+        : []),
+      ...(unintroducedChars.length > 0
+        ? [
+            "",
+            "【群像全员轮换覆盖提醒（以下建档角色至今尚未登场，若与本场阵营/舞台自然契合，请优先抽调 1~2 人入戏发挥作用，避免全卷遗漏！）】",
+            ...unintroducedChars.map((c) => `- ${c}`),
           ]
         : []),
       ...(truthBible
@@ -598,6 +745,14 @@ export class ContextCompiler {
     const invariants = this.renderPinnedInvariantsSection();
     const { text: activeIndexText, snapshot: activeIndex } =
       this.renderActiveIndexSection(prevChNum);
+
+    // Defensive host hydration: always attach future survival redlines & active physical barriers to brief
+    if (!brief.protectedSurvivalEntities || brief.protectedSurvivalEntities.length === 0) {
+      brief.protectedSurvivalEntities = this.deriveProtectedSurvivalEntities(chNum);
+    }
+    if (!brief.activeIsolatedGroups && activeIndex.isolatedGroups?.length) {
+      brief.activeIsolatedGroups = activeIndex.isolatedGroups;
+    }
 
     const authorProfile = this.memory.getAuthorProfile();
     const stageCatalogById = new Map(
@@ -888,6 +1043,45 @@ export class ContextCompiler {
       memoLines.push("");
     }
 
+    const activeProtectedInChapter = (brief.protectedSurvivalEntities ?? []).filter(
+      (p) => neededEntityIds.has(p.entityId),
+    );
+    const deadInBook = activeIndex.deceasedOrEliminatedEntities ?? [];
+    const activeBarriers = brief.activeIsolatedGroups ?? activeIndex.isolatedGroups ?? [];
+    if (
+      activeProtectedInChapter.length > 0 ||
+      deadInBook.length > 0 ||
+      activeBarriers.length > 0
+    ) {
+      memoLines.push("### 5.5 存活红线、已出局黑名单与物理空间阻隔（绝对不可违背）");
+      if (activeProtectedInChapter.length > 0) {
+        memoLines.push(
+          "- 【严禁提前写死/出局与抢演后章高潮】以下本章出场角色在后续章节仍有既定关键戏份或最终退场戏——**本章绝对禁止将其写死、禁止写“血条归零/系统回收/化光出局/沉入流沙身亡”，也禁止提前抢演其后续章卡核心事件**（最多重伤、败退或被截断计划）：",
+        );
+        for (const p of activeProtectedInChapter.slice(0, 8)) {
+          memoLines.push(`  * 【${p.name}】后续节点：${p.futureEventHint}`);
+        }
+      }
+      if (deadInBook.length > 0) {
+        memoLines.push(
+          `- 【已死亡/已淘汰出局黑名单（绝不可原地复活或再开口行动）】：${deadInBook
+            .map((d) => `${d.canonicalName}(Ch.${d.sinceChapter}已${d.status})`)
+            .join("、")}`,
+        );
+      }
+      if (activeBarriers.length > 0) {
+        memoLines.push(
+          "- 【当前物理阻隔分组（未写出明确破壁/暗道绕行/机关重开合流前，严禁将不同组人物直接写进同一房间对话交手）】：",
+        );
+        for (const g of activeBarriers) {
+          memoLines.push(
+            `  * 隔离组 [${g.groupId}]（阻隔：${g.barrier}）：${g.memberNames.join("、")}`,
+          );
+        }
+      }
+      memoLines.push("");
+    }
+
     // 6. Render repetitionGuard & recentResolvedProblems directly into authorSceneMemo
     const rg = brief.repetitionGuard;
     const hasGuardItems =
@@ -1027,6 +1221,26 @@ export class ContextCompiler {
           : (deepCard?.gender ?? view.entity.gender) === "female"
             ? " [女]"
             : "";
+      const existingAliases = (view.entity.aliases ?? []).filter(
+        (a) => a && a !== view.entity.canonicalName,
+      );
+      const aliasTag =
+        existingAliases.length > 0 ? `（常用简称/外号：${existingAliases.join(" / ")}）` : "";
+      const pendingNickname =
+        deepCard?.diegeticNicknamePlan &&
+        !existingAliases.includes(deepCard.diegeticNicknamePlan.nickname)
+          ? deepCard.diegeticNicknamePlan
+          : undefined;
+      const sectOrRoleFact = view.activeFacts.find(
+        (f) => f.predicate === "belongs_to" || f.predicate === "custom_facet:loadout" || f.predicate === "custom_facet:sect",
+      );
+      let sectBadge = "";
+      if (sectOrRoleFact?.value && typeof sectOrRoleFact.value === "object" && !Array.isArray(sectOrRoleFact.value)) {
+        const vObj = sectOrRoleFact.value as Record<string, unknown>;
+        if (typeof vObj.sect === "string" && vObj.sect.trim()) {
+          sectBadge = ` [门派/流派：${vObj.sect.trim()}，严禁写串职业！]`;
+        }
+      }
 
       if (view.entity.type === "character" && !isCoreCharacter) {
         // Lightweight supporting / minor card: preserve ALL loadout/affiliation/item/status facts so combat & intrigue never hallucinate
@@ -1035,7 +1249,8 @@ export class ContextCompiler {
             f.predicate.startsWith("custom_facet:") ||
             f.predicate === "belongs_to" ||
             f.predicate === "controls_or_holds" ||
-            f.predicate === "exists_status",
+            f.predicate === "exists_status" ||
+            f.predicate === "isolated_group",
         );
         const factsToShow =
           criticalFacts.length > 0 ? criticalFacts : view.activeFacts.slice(0, 4);
@@ -1050,8 +1265,13 @@ export class ContextCompiler {
                 .join("；")
             : "常规日常态";
         payloadLines.push(
-          `### 【${view.entity.canonicalName}】${genderTag}(配角/${view.entity.tier})`,
+          `### 【${view.entity.canonicalName}】${genderTag}${sectBadge}${aliasTag}(配角/${view.entity.tier})`,
           `- 定位与性格：${briefCardText}${deepCard?.voiceSample ? ` | 声线：${deepCard.voiceSample}` : ""}`,
+          ...(pendingNickname
+            ? [
+                `- 戏内待自然触发外号「${pendingNickname.nickname}」（来源：${pendingNickname.origin === "earned_in_scene" ? "需经由现场高光/社死事件由旁观者起哄喊出" : "由他人对话吐槽/叫阵中自然喊出"}；情境提示：${pendingNickname.triggerOrCallerHint}；严禁旁白硬介绍“外号叫XX”！）`,
+              ]
+            : []),
           `- 实时状态与完整配置（技能/物品/所属/生死）：${stateSummary}`,
           "",
         );
@@ -1060,8 +1280,13 @@ export class ContextCompiler {
 
       const includeQuirk = chNum % 3 === 1 || chNum <= 2;
       payloadLines.push(
-        `### 【${view.entity.canonicalName}】${genderTag}(${view.entity.type} / 阶位:${view.entity.tier})`,
+        `### 【${view.entity.canonicalName}】${genderTag}${sectBadge}${aliasTag}(${view.entity.type} / 阶位:${view.entity.tier})`,
         `- 设定定位：${briefCardText}`,
+        ...(pendingNickname
+          ? [
+              `- 戏内待自然触发外号「${pendingNickname.nickname}」（来源：${pendingNickname.origin === "earned_in_scene" ? "需经由现场高光/社死事件由旁观者起哄喊出" : "由他人对话吐槽/叫阵中自然喊出"}；情境提示：${pendingNickname.triggerOrCallerHint}；严禁旁白硬介绍“外号叫XX”！）`,
+            ]
+          : []),
         ...(deepCard && isCoreCharacter
           ? [
               `- 三层心理内核：渴望「${deepCard.want}」| 恐惧「${deepCard.fear}」| 可演化误区「${deepCard.evolvingMisbelief ?? deepCard.misbelief}」${deepCard.habitualDefense ? ` | 压力下惯性防御/易错点「${deepCard.habitualDefense}」` : ""}${deepCard.hardBoundary ? ` | 真正底线「${deepCard.hardBoundary}」` : ""}`,

@@ -8,7 +8,11 @@ import type {
   ForeshadowingRecord,
   RevealLifecycleStage,
 } from "../domain/index.js";
-import { estimateTokens, type NovelSqliteStore } from "../storage/index.js";
+import {
+  estimateTokens,
+  normalizeCanonicalVitalStatus,
+  type NovelSqliteStore,
+} from "../storage/index.js";
 import { extractStoryMinutes, inferStoryPeriodOrder } from "./verifier.js";
 
 const TIER_WEIGHT: Record<EntityRecord["tier"], number> = {
@@ -398,23 +402,89 @@ export class ActiveIndexBuilder {
       }
     }
 
-    // Derive expired timed-rule alerts (e.g. 1-hour corpse protection already elapsed)
+    // Derive expired timed-rule alerts (e.g. 1-hour corpse protection already elapsed),
+    // plus active physical isolation groups and deceased/eliminated character roster.
     const expiredTimedRuleAlerts: ExpiredTimedRuleAlert[] = [];
-    if (latestCh > 0 && lastChapterRecord?.storyTime) {
-      const curDay = lastChapterRecord.storyTime.day;
-      const curPeriod = inferStoryPeriodOrder(lastChapterRecord.storyTime);
-      for (const ent of allEntities) {
-        if (ent.type !== "character") continue;
-        const facts = this.store.listTemporalFacts({
-          subjectId: ent.id,
-          atChapter: latestCh,
+    const deceasedOrEliminatedEntities: NonNullable<
+      ActiveIndexSnapshot["deceasedOrEliminatedEntities"]
+    > = [];
+    const isolatedGroupBuckets = new Map<
+      string,
+      {
+        groupId: string;
+        barrier: string;
+        memberEntityIds: string[];
+        memberNames: string[];
+        sinceChapter: number;
+      }
+    >();
+
+    for (const ent of allEntities) {
+      if (ent.type !== "character") continue;
+      const facts = this.store.listTemporalFacts({
+        subjectId: ent.id,
+        atChapter: latestCh,
+      });
+      const statusFact = facts.find((f) => f.predicate === "exists_status");
+      const normVital = normalizeCanonicalVitalStatus(statusFact?.value);
+      const isDead =
+        ent.lifecycle === "deceased" ||
+        normVital === "dead" ||
+        normVital === "eliminated";
+
+      if (isDead) {
+        const sinceCh =
+          statusFact?.validFromChapter ?? ent.lastSeenChapter ?? latestCh;
+        deceasedOrEliminatedEntities.push({
+          id: ent.id,
+          canonicalName: ent.canonicalName,
+          status: normVital ?? "deceased",
+          sinceChapter: sinceCh,
         });
-        const statusFact = facts.find((f) => f.predicate === "exists_status");
-        const isDead =
-          ent.lifecycle === "deceased" ||
-          statusFact?.value === "dead" ||
-          statusFact?.value === "deceased";
-        if (!isDead || !statusFact) continue;
+      } else {
+        // Track active physical isolation groups only for surviving/active characters
+        const isoFact = facts.find((f) => f.predicate === "isolated_group");
+        if (isoFact && isoFact.validToChapter === null) {
+          let groupId = "";
+          let barrier = "物理阻隔失联";
+          if (typeof isoFact.value === "string") {
+            groupId = isoFact.value.trim();
+            barrier = isoFact.provenance.evidenceQuote.slice(0, 48) || groupId;
+          } else if (
+            isoFact.value &&
+            typeof isoFact.value === "object" &&
+            !Array.isArray(isoFact.value)
+          ) {
+            const obj = isoFact.value as Record<string, unknown>;
+            groupId = String(obj.groupId ?? obj.group ?? obj.zone ?? "").trim();
+            barrier = String(
+              obj.barrier ?? obj.reason ?? isoFact.provenance.evidenceQuote ?? groupId,
+            ).slice(0, 60);
+          }
+          if (groupId) {
+            const bucket = isolatedGroupBuckets.get(groupId) ?? {
+              groupId,
+              barrier,
+              memberEntityIds: [],
+              memberNames: [],
+              sinceChapter: isoFact.validFromChapter,
+            };
+            if (!bucket.memberEntityIds.includes(ent.id)) {
+              bucket.memberEntityIds.push(ent.id);
+              bucket.memberNames.push(ent.canonicalName);
+            }
+            bucket.sinceChapter = Math.min(
+              bucket.sinceChapter,
+              isoFact.validFromChapter,
+            );
+            isolatedGroupBuckets.set(groupId, bucket);
+          }
+        }
+      }
+
+      if (latestCh > 0 && lastChapterRecord?.storyTime && isDead && statusFact) {
+        const curDay = lastChapterRecord.storyTime.day;
+        const curPeriod = inferStoryPeriodOrder(lastChapterRecord.storyTime);
         const deathCh = statusFact.validFromChapter;
         if (deathCh <= 0 || deathCh > latestCh) continue;
         const deathChapterRec = this.store.getChapter(deathCh);
@@ -451,6 +521,7 @@ export class ActiveIndexBuilder {
       }
     }
 
+    const isolatedGroups = Array.from(isolatedGroupBuckets.values());
     const scaleAlerts = this.store.getScaleAlerts();
 
     const snapshot: ActiveIndexSnapshot = {
@@ -490,6 +561,10 @@ export class ActiveIndexBuilder {
       pendingAftershockDebts: pendingAftershockDebts.slice(0, 4),
       consecutiveHighIntensityCount,
       expiredTimedRuleAlerts: expiredTimedRuleAlerts.slice(0, 6),
+      ...(isolatedGroups.length > 0 ? { isolatedGroups } : {}),
+      ...(deceasedOrEliminatedEntities.length > 0
+        ? { deceasedOrEliminatedEntities: deceasedOrEliminatedEntities.slice(0, 12) }
+        : {}),
       scaleAlerts,
       tokenEstimate: 0,
     };

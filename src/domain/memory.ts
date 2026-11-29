@@ -194,16 +194,30 @@ export interface ReaderContract {
   toneBenchmarks: string[];
   /** Genre-agnostic anchor defining the world medium, real stakes of failure/death, and diegetic character behavior norm */
   worldMediumAnchor?: string;
+  /** Genre-agnostic naming culture matching the world medium (e.g. quirky gamer handles vs historical/modern realism) */
+  namingCulture?: string;
   tabooDirectivePairs: TabooDirectivePair[];
   source?: ProvenanceTag;
 }
 
 export type CharacterGender = "male" | "female" | "other" | "unspecified";
 
+export interface DiegeticNicknamePlan {
+  nickname: string;
+  /** called_by_peers: 他人对话吐槽/叫阵中自然喊出 | earned_in_scene: 经由具体高光或社死事件现场催生 */
+  origin: "called_by_peers" | "earned_in_scene";
+  /** 谁在什么情境或事件后喊出这个外号 */
+  triggerOrCallerHint: string;
+}
+
 export interface CharacterDeepCard {
   entityId: string;
   name: string;
   gender?: CharacterGender;
+  /** True for the 4~6 book-wide spotlight characters whose names/IDs must be effortlessly memorable */
+  isSpotlight?: boolean;
+  /** Diegetic nickname plan: strictly introduced via dialogue or earned in a scene, NEVER in narrator bio dumps */
+  diegeticNicknamePlan?: DiegeticNicknamePlan;
   roleType: "protagonist" | "love_interest" | "antagonist" | "ally_or_foil";
   want: string;
   fear: string;
@@ -544,9 +558,17 @@ export interface EntityRecord {
   briefCard: string;
 }
 
+export type CanonicalVitalStatus =
+  | "alive"
+  | "injured"
+  | "incapacitated"
+  | "dead"
+  | "eliminated";
+
 export type UniversalPredicate =
   | "exists_status"
   | "located_at"
+  | "isolated_group"
   | "belongs_to"
   | "controls_or_holds"
   | "relation"
@@ -793,6 +815,21 @@ export interface ActiveIndexSnapshot {
   consecutiveHighIntensityCount?: number;
   /** Expired timed rules (e.g., 1-hour corpse protection already elapsed days ago) */
   expiredTimedRuleAlerts?: ExpiredTimedRuleAlert[];
+  /** Active physical separation / sealed group barriers that forbid cross-group reunion without an explicit breach */
+  isolatedGroups?: Array<{
+    groupId: string;
+    barrier: string;
+    memberEntityIds: string[];
+    memberNames: string[];
+    sinceChapter: number;
+  }>;
+  /** Compact roster of already deceased / eliminated characters so Director/Writer/Auditor never resurrect them */
+  deceasedOrEliminatedEntities?: Array<{
+    id: string;
+    canonicalName: string;
+    status: string;
+    sinceChapter: number;
+  }>;
   scaleAlerts: string[];
   tokenEstimate: number;
 }

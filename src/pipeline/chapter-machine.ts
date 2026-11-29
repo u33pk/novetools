@@ -535,10 +535,12 @@ export class ChapterStateMachine {
             }
             const invariantsSection =
               this.contextCompiler.renderPinnedInvariantsSection();
-            const activeIndexSection =
+            const activeIndexRendered =
               this.contextCompiler.renderActiveIndexSection(
                 run.chapterNumber - 1,
-              ).text;
+              );
+            const activeIndexSection = activeIndexRendered.text;
+            const activeIndexSnap = activeIndexRendered.snapshot;
             const prevCh =
               run.chapterNumber > 1
                 ? this.memory.getChapter(run.chapterNumber - 1)
@@ -551,11 +553,42 @@ export class ChapterStateMachine {
               run.chapterNumber - 1,
             );
 
+            let systemOneConsistencyAlerts: string[] | undefined;
+            if (this.decisionProvider?.isEnabled()) {
+              const protectedNames = (
+                run.brief.protectedSurvivalEntities ?? []
+              ).map((p) => p.name);
+              const deceasedNames = (
+                activeIndexSnap.deceasedOrEliminatedEntities ?? []
+              ).map((d) => d.canonicalName);
+              const isolatedGroupSummaries = (
+                activeIndexSnap.isolatedGroups ?? []
+              ).map(
+                (g) =>
+                  `[${g.groupId}] (${g.barrier}): ${g.memberNames.join("、")}`,
+              );
+              const semCheck =
+                await this.decisionProvider.checkChapterConsistencySemantically(
+                  run.draft.content,
+                  {
+                    chapterNumber: run.chapterNumber,
+                    protectedNames,
+                    deceasedNames,
+                    isolatedGroupSummaries,
+                  },
+                  signal,
+                );
+              if (semCheck && semCheck.alerts.length > 0) {
+                systemOneConsistencyAlerts = semCheck.alerts;
+              }
+            }
+
             const auditReport = await this.roleRunner.runAuditor({
               invariantsSection,
               activeIndexSection,
               prevChapterTail,
               styleQualityReport: run.styleQualityReport,
+              systemOneConsistencyAlerts,
               brief: run.brief,
               draft: run.draft,
               participatingEntitiesSummary,
@@ -693,6 +726,8 @@ export class ChapterStateMachine {
               "MISSING_EVIDENCE_QUOTE",
               "UNKNOWN_ENTITY",
               "DELTA_MISSED",
+              "INVALID_EXISTS_STATUS_ENUM",
+              "HOUR_CLOCK_MISSING_MINUTES",
             ]);
             const isExtractOnlyFailure =
               verification.issues.length > 0 &&
@@ -841,6 +876,73 @@ export class ChapterStateMachine {
               },
             );
 
+            // v6.5: Prune newly deceased/eliminated characters from future pre-planned outline cards
+            // so future chapters never resurrect an already-eliminated character.
+            const newlyDeadIds = new Set<string>();
+            for (const lc of run.memoryProposal.lifecycleUpdates ?? []) {
+              if (lc.lifecycle === "deceased") newlyDeadIds.add(lc.entityId);
+            }
+            for (const ft of run.memoryProposal.factTransitions ?? []) {
+              if (
+                ft.predicate === "exists_status" &&
+                ft.action === "upsert_and_close_previous" &&
+                (ft.value === "dead" || ft.value === "eliminated")
+              ) {
+                newlyDeadIds.add(ft.subjectId);
+              }
+            }
+            if (newlyDeadIds.size > 0) {
+              const futureCards = this.store
+                .getOutlineChapterCards()
+                .filter((c) => c.chapterNumber > run.chapterNumber);
+              const mutatedCards: ChapterOutlineCard[] = [];
+              for (const card of futureCards) {
+                const hits = Array.from(newlyDeadIds).filter(
+                  (id) =>
+                    card.participantIds.includes(id) ||
+                    (card.focusCastIds ?? []).includes(id) ||
+                    card.povConfig?.povEntityId === id,
+                );
+                if (hits.length === 0) continue;
+                const hitNames = hits
+                  .map(
+                    (id) =>
+                      this.store.getEntityById(id)?.canonicalName ?? id,
+                  )
+                  .join("、");
+                mutatedCards.push({
+                  ...card,
+                  participantIds: card.participantIds.filter(
+                    (id) => !newlyDeadIds.has(id),
+                  ),
+                  ...(card.focusCastIds
+                    ? {
+                        focusCastIds: card.focusCastIds.filter(
+                          (id) => !newlyDeadIds.has(id),
+                        ),
+                      }
+                    : {}),
+                  ...(card.povConfig && newlyDeadIds.has(card.povConfig.povEntityId)
+                    ? {
+                        povConfig: {
+                          ...card.povConfig,
+                          povEntityId:
+                            card.participantIds.find((id) => !newlyDeadIds.has(id)) ??
+                            card.povConfig.povEntityId,
+                        },
+                      }
+                    : {}),
+                  summary: `${card.summary} [注意：${hitNames}已于Ch.${run.chapterNumber}退场，严禁复活参战]`,
+                });
+              }
+              if (mutatedCards.length > 0) {
+                this.store.upsertOutlineChapterCards(
+                  mutatedCards,
+                  run.chapterNumber,
+                );
+              }
+            }
+
             const outboxSyncedCount = this.config.workspace.autoMaterializeOutbox
               ? this.outboxProjector.flushOutbox()
               : 0;
@@ -936,6 +1038,15 @@ export class ChapterStateMachine {
     }
 
     // apply_manual_draft -> jump directly to EXTRACTING_DELTA
+    if (
+      decision.action !== "apply_manual_draft" ||
+      typeof decision.content !== "string" ||
+      decision.content.trim().length === 0
+    ) {
+      throw new Error(
+        `无效的人工门禁决策载荷：action 必须为 "retry_replan" 或提供非空 content 的 "apply_manual_draft"`,
+      );
+    }
     if (!run.draft) {
       throw new Error(`单章流程 ${runId} 无基础草稿锚点信息`);
     }
@@ -1165,6 +1276,18 @@ export class ChapterStateMachine {
     const leadIds = (authorProfile.characterCards ?? [])
       .filter((c) => c.roleType === "protagonist" || c.roleType === "love_interest")
       .map((c) => c.entityId);
+    const unintroducedCharacterIds = this.store
+      .listEntities()
+      .filter(
+        (e) =>
+          e.type === "character" &&
+          e.lifecycle === "active" &&
+          e.lastSeenChapter <= 0,
+      )
+      .map((e) => e.id);
+    const isFinalArcOfVolume =
+      arcPlans.length > 0 &&
+      targetArc.arcId === arcPlans[arcPlans.length - 1]?.arcId;
 
     let repairViolations;
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -1174,6 +1297,10 @@ export class ChapterStateMachine {
         targetArcs: [targetArc],
         startStoryTime: prevChapter?.exitAnchor.storyTime,
         repairViolations,
+        unintroducedCharacterIds:
+          unintroducedCharacterIds.length > 0
+            ? unintroducedCharacterIds
+            : undefined,
         signal,
         onStream: runId ? (delta) => this.emitStreamDelta(runId, delta) : undefined,
       });
@@ -1182,6 +1309,10 @@ export class ChapterStateMachine {
           this.config.genesis?.maxConsecutiveSameStage ?? 2,
         motifBudget: authorProfile.motifBudget,
         leadEntityIds: leadIds,
+        unintroducedCharacterIds:
+          isFinalArcOfVolume && unintroducedCharacterIds.length > 0
+            ? unintroducedCharacterIds
+            : undefined,
       });
       this.store.upsertOutlineChapterCards(cards, chapterNumber - 1);
       if (report.passed || attempt === 2) {

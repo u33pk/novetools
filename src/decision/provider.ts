@@ -56,6 +56,13 @@ export interface SemanticProseScanResult {
   chunksEvaluated: number;
 }
 
+export interface SemanticConsistencyCheckResult {
+  killedProtectedProb?: number;
+  resurrectedEliminatedProb?: number;
+  barrierBreachProb?: number;
+  alerts: string[];
+}
+
 export interface TypedDecisionProvider {
   isEnabled(): boolean;
   decide(
@@ -79,6 +86,16 @@ export interface TypedDecisionProvider {
     },
     signal?: AbortSignal,
   ): Promise<SemanticProseScanResult | null>;
+  checkChapterConsistencySemantically(
+    prose: string,
+    options: {
+      chapterNumber: number;
+      protectedNames?: string[];
+      deceasedNames?: string[];
+      isolatedGroupSummaries?: string[];
+    },
+    signal?: AbortSignal,
+  ): Promise<SemanticConsistencyCheckResult | null>;
 }
 
 /**
@@ -466,6 +483,104 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
       avgNaturalnessScore:
         scoreCount > 0 ? Math.round((scoreSum / scoreCount) * 100) / 100 : undefined,
       chunksEvaluated: results.filter((r) => r.res !== null).length,
+    };
+  }
+
+  async checkChapterConsistencySemantically(
+    prose: string,
+    options: {
+      chapterNumber: number;
+      protectedNames?: string[];
+      deceasedNames?: string[];
+      isolatedGroupSummaries?: string[];
+    },
+    signal?: AbortSignal,
+  ): Promise<SemanticConsistencyCheckResult | null> {
+    if (!this.enabled) return null;
+    const text = (prose ?? "").trim();
+    if (text.length < 120) return null;
+
+    const mentionedProtected = (options.protectedNames ?? []).filter(
+      (n) => n.trim().length > 0 && text.includes(n.trim()),
+    );
+    const mentionedDeceased = (options.deceasedNames ?? []).filter(
+      (n) => n.trim().length > 0 && text.includes(n.trim()),
+    );
+    const barriers = (options.isolatedGroupSummaries ?? []).filter(
+      (b) => b.trim().length > 0,
+    );
+
+    const questions: Record<string, SystemOneQuestionSpec> = {};
+    if (mentionedProtected.length > 0) {
+      questions.killed_protected_character = {
+        type: "noul",
+        instructions: `Protected characters that MUST survive this chapter: [${mentionedProtected.join(", ")}]. Does the chapter prose depict any of these protected characters dying, having HP drop to zero, being killed, eliminated, or reclaimed/ejected out of the dungeon/story in this chapter? Answer high probability ONLY if one of these protected characters is actually killed/eliminated in the text (mere injury, retreat, or defeat while surviving is false).`,
+      };
+    }
+    if (mentionedDeceased.length > 0) {
+      questions.resurrected_eliminated_character = {
+        type: "noul",
+        instructions: `Already dead or permanently eliminated characters from earlier chapters: [${mentionedDeceased.join(", ")}]. Does any of these already-eliminated characters actively speak, fight, walk, or act as a living participant in the present scene of this chapter? (Merely remembering them, mentioning their name, or examining their stationary corpse is false.)`,
+      };
+    }
+    if (barriers.length > 0) {
+      questions.breached_physical_barrier = {
+        type: "noul",
+        instructions: `Active physical separation barriers as of chapter start: ${barriers.join(" | ")}. Do separated characters from across a sealed barrier suddenly appear and converse/fight together in the same room WITHOUT the text depicting how the barrier was broken, bypassed, or reopened?`,
+      };
+    }
+
+    if (Object.keys(questions).length === 0) {
+      return { alerts: [] };
+    }
+
+    const stateSnippet =
+      text.length > 5200
+        ? `${text.slice(0, 2600)}\n...\n${text.slice(-2600)}`
+        : text;
+    const res = await this.decide(
+      `Chapter ${options.chapterNumber} Draft:\n${stateSnippet}`,
+      questions,
+      signal,
+    );
+    if (!res) return null;
+
+    const alerts: string[] = [];
+    const killedAns = res.answers.killed_protected_character;
+    const resAns = res.answers.resurrected_eliminated_character;
+    const barAns = res.answers.breached_physical_barrier;
+
+    const killedProtectedProb =
+      killedAns?.type === "noul" ? killedAns.noul : undefined;
+    const resurrectedEliminatedProb =
+      resAns?.type === "noul" ? resAns.noul : undefined;
+    const barrierBreachProb =
+      barAns?.type === "noul" ? barAns.noul : undefined;
+
+    if (killedProtectedProb !== undefined && killedProtectedProb >= 0.72) {
+      alerts.push(
+        `[SystemOne 高危拦截·疑似提前写死受保护角色 p=${killedProtectedProb.toFixed(2)}] 受保护名单：[${mentionedProtected.join("、")}]。请核查正文是否将其写死/血条归零/系统回收出局，若是则必须判 blocker 驳回修改！`,
+      );
+    }
+    if (
+      resurrectedEliminatedProb !== undefined &&
+      resurrectedEliminatedProb >= 0.72
+    ) {
+      alerts.push(
+        `[SystemOne 高危拦截·疑似已出局角色复活参战 p=${resurrectedEliminatedProb.toFixed(2)}] 已死亡/淘汰名单：[${mentionedDeceased.join("、")}]。请核查正文是否让已出局角色重新开口或活人行动，若是则必须判 blocker 驳回修改！`,
+      );
+    }
+    if (barrierBreachProb !== undefined && barrierBreachProb >= 0.75) {
+      alerts.push(
+        `[SystemOne 高危拦截·疑似无视物理阻隔瞬移合流 p=${barrierBreachProb.toFixed(2)}] 当前阻隔：${barriers.join("；")}。请核查正文是否在未写出破壁/绕行/机关重开的情况下让不同隔绝组同台，若是则判 blocker 驳回！`,
+      );
+    }
+
+    return {
+      killedProtectedProb,
+      resurrectedEliminatedProb,
+      barrierBreachProb,
+      alerts,
     };
   }
 }

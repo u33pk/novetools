@@ -404,6 +404,13 @@ export interface RepetitionGuardReport {
   confirmedRevealsDoNotReplay?: string[];
 }
 
+export interface ProtectedSurvivalAnchor {
+  entityId: string;
+  name: string;
+  futureMilestoneChapter: number;
+  futureEventHint: string;
+}
+
 export interface ChapterBrief {
   chapterTarget: {
     chapterNumber: number;
@@ -439,6 +446,10 @@ export interface ChapterBrief {
   readerLoadBudget?: ReaderLoadBudget;
   pendingAftershockDebts?: AftershockDebt[];
   characterChoiceSims?: CharacterChoiceSimResult[];
+  /** Characters with scheduled future milestone/exit chapters that MUST NOT be killed or eliminated prematurely */
+  protectedSurvivalEntities?: ProtectedSurvivalAnchor[];
+  /** Active physical barrier separations as of the start of this chapter */
+  activeIsolatedGroups?: ActiveIndexSnapshot["isolatedGroups"];
   backgroundConstraints?: string[];
   foreshadowingDirectives: {
     mustPlant: ForeshadowingDirectiveItem[];
@@ -588,6 +599,12 @@ export interface CharacterArcShiftProposal {
   evidenceQuote: string;
 }
 
+export interface AliasAdditionProposal {
+  entityId: string;
+  alias: string;
+  evidenceQuote: string;
+}
+
 export interface ChapterMemoryProposal {
   chapterDigest: ChapterDigestRecord;
   exitAnchor: ContinuityExitState;
@@ -596,6 +613,8 @@ export interface ChapterMemoryProposal {
     entityId: string;
     lifecycle: EntityLifecycle;
   }>;
+  /** Newly coined/called diegetic nicknames observed in dialogue that should persist in entities.aliases */
+  aliasAdditions?: AliasAdditionProposal[];
   timelineEvents: TimelineEventRecord[];
   factTransitions: FactTransitionProposal[];
   foreshadowingUpdates: ForeshadowingUpdateProposal[];
@@ -611,6 +630,11 @@ export interface VerificationIssue {
   code:
     | "UNKNOWN_ENTITY"
     | "DECEASED_ENTITY_ACTION"
+    | "INVALID_EXISTS_STATUS_ENUM"
+    | "PROTECTED_CHARACTER_KILLED_EARLY"
+    | "ISOLATED_GROUP_BREACH"
+    | "HOUR_CLOCK_MISSING_MINUTES"
+    | "HOUR_CLOCK_UNIT_CONFLICT"
     | "EXCLUSIVE_HOLDER_CONFLICT"
     | "FACET_TYPE_INVALID"
     | "FACET_STEP_OVERFLOW"

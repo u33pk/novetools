@@ -60,6 +60,7 @@ export function checkOutlineDryRun(
     maxConsecutiveSameStage?: number;
     motifBudget?: MotifBudgetItem[];
     leadEntityIds?: string[];
+    unintroducedCharacterIds?: string[];
   },
 ): DryRunOutlineReport {
   const violations: DryRunViolation[] = [];
@@ -595,6 +596,29 @@ export function checkOutlineDryRun(
           message: `跨幕日历断层：${prevArc.arcId} 结束于 Day ${prevArc.timeSpanBudget.expectedEndDay}(${prevArc.timeSpanBudget.endCalendarLabel})，${currArc.arcId} 始于 Day ${currArc.timeSpanBudget.expectedStartDay}(${currArc.timeSpanBudget.startCalendarLabel})，仅隔 ${dayGap} 天却跨越 ${mGap} 个月`,
         });
       }
+    }
+  }
+
+  // v6.5: Cast coverage check when rolling into the final arc with unintroduced registered characters
+  if (
+    options?.unintroducedCharacterIds &&
+    options.unintroducedCharacterIds.length > 0
+  ) {
+    const scheduledIds = new Set<string>();
+    for (const card of sortedCards) {
+      for (const pid of card.participantIds ?? []) scheduledIds.add(pid);
+      for (const fid of card.focusCastIds ?? []) scheduledIds.add(fid);
+      if (card.povConfig?.povEntityId) scheduledIds.add(card.povConfig.povEntityId);
+    }
+    const stillMissing = options.unintroducedCharacterIds.filter(
+      (id) => !scheduledIds.has(id),
+    );
+    if (stillMissing.length > 0) {
+      violations.push({
+        ruleId: "CAST_COVERAGE",
+        severity: "blocker",
+        message: `全卷收官排片仍有 ${stillMissing.length} 名建档活跃角色全程未安排出场（${stillMissing.slice(0, 8).join(", ")}），请将其自然编排进本幕章卡中实现全员 100% 轮换覆盖！`,
+      });
     }
   }
 

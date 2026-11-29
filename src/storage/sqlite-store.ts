@@ -9,6 +9,7 @@ import type {
   BlueprintRunRecord,
   BookRoadmap,
   CanonSnapshotRecord,
+  CanonicalVitalStatus,
   ChapterDigestRecord,
   ChapterMemoryProposal,
   ChapterOutlineCard,
@@ -40,8 +41,48 @@ import { initializeSqliteSchema } from "./schema.js";
 const SINGLE_VALUE_UNIVERSAL_PREDICATES = new Set<UniversalPredicate>([
   "exists_status",
   "located_at",
+  "isolated_group",
   "personality_phase",
 ]);
+
+export const CANONICAL_VITAL_STATUSES = new Set<CanonicalVitalStatus>([
+  "alive",
+  "injured",
+  "incapacitated",
+  "dead",
+  "eliminated",
+]);
+
+/**
+ * Strictly maps exists_status values into the 5 canonical enum values.
+ * Rejects freeform prose sentences (returns undefined) so Verifier can enforce enum hygiene.
+ */
+export function normalizeCanonicalVitalStatus(
+  raw: unknown,
+): CanonicalVitalStatus | undefined {
+  if (typeof raw !== "string") return undefined;
+  const s = raw.trim().toLowerCase();
+  if (!s || s.length > 24) return undefined;
+  if (CANONICAL_VITAL_STATUSES.has(s as CanonicalVitalStatus)) {
+    return s as CanonicalVitalStatus;
+  }
+  if (s === "deceased" || s === "killed" || s === "死亡" || s === "阵亡" || s === "已死") {
+    return "dead";
+  }
+  if (s === "out" || s === "ejected" || s === "淘汰" || s === "出局" || s === "已出局" || s === "已淘汰") {
+    return "eliminated";
+  }
+  if (s === "healthy" || s === "active" || s === "存活" || s === "正常") {
+    return "alive";
+  }
+  if (s === "wounded" || s === "hurt" || s === "受伤" || s === "重伤" || s === "轻伤") {
+    return "injured";
+  }
+  if (s === "unconscious" || s === "captured" || s === "sealed" || s === "昏迷" || s === "失能" || s === "被困") {
+    return "incapacitated";
+  }
+  return undefined;
+}
 
 const VALID_ENTITY_TYPES = new Set<EntityType>([
   "character",
@@ -151,6 +192,14 @@ export function normalizeCanonicalPredicate(
   }
   if (lower === "located_at" || lower === "location") {
     return "located_at";
+  }
+  if (
+    lower === "isolated_group" ||
+    lower === "physical_isolation" ||
+    lower === "sealed_group" ||
+    lower === "separated_group"
+  ) {
+    return "isolated_group";
   }
   if (
     lower === "belongs_to" ||
@@ -1633,6 +1682,15 @@ export class NovelSqliteStore {
           );
       }
 
+      const scheduledFutureEntityIds = new Set<string>([
+        ...(draft.authorProfile.characterCards ?? []).map((c) => c.entityId),
+        ...(run.dryRunCards ?? []).flatMap((c) => [
+          ...(c.participantIds ?? []),
+          ...(c.focusCastIds ?? []),
+          ...(c.povConfig?.povEntityId ? [c.povConfig.povEntityId] : []),
+        ]),
+      ]);
+
       const seededIds = new Set<string>();
       for (const entity of draft.seedEntities) {
         entity.type = inferCanonicalEntityType(
@@ -1640,6 +1698,20 @@ export class NovelSqliteStore {
           entity.canonicalName,
           entity.type,
         );
+        // Guard against genesis LLM leaking future death/chapter outcomes into Ch.0 initial state
+        if (effCh === 0) {
+          const hasFutureChapterHint =
+            (entity.lastSeenChapter ?? 0) > 0 || (entity.firstSeenChapter ?? 0) > 0;
+          if (
+            entity.type === "character" &&
+            entity.lifecycle === "deceased" &&
+            (hasFutureChapterHint || scheduledFutureEntityIds.has(entity.id))
+          ) {
+            entity.lifecycle = "active";
+          }
+          entity.firstSeenChapter = 0;
+          entity.lastSeenChapter = 0;
+        }
         this.upsertEntityInTx(entity);
         seededIds.add(entity.id);
       }
@@ -1763,6 +1835,20 @@ export class NovelSqliteStore {
         this.upsertEntityInTx(entity);
       }
 
+      // Mark all characters/entities appearing in this chapter's exitAnchor or timelineEvents as seen
+      const seenInChapterIds = new Set<string>([
+        ...(chapter.exitAnchor?.presentEntityIds ?? []),
+        ...(proposal.timelineEvents ?? []).flatMap((ev) => ev.participantIds ?? []),
+      ]);
+      for (const seenId of seenInChapterIds) {
+        if (!seenId) continue;
+        this.db
+          .prepare(
+            "UPDATE entities SET first_seen_chapter = CASE WHEN first_seen_chapter <= 0 THEN ? ELSE first_seen_chapter END, last_seen_chapter = MAX(last_seen_chapter, ?) WHERE id = ?",
+          )
+          .run(chNum, chNum, seenId);
+      }
+
       for (const lc of proposal.lifecycleUpdates ?? []) {
         const rawLc = lc as unknown as Record<string, unknown>;
         const entityId = String(rawLc.entityId ?? "").trim();
@@ -1795,20 +1881,69 @@ export class NovelSqliteStore {
           .run(lifecycle, chNum, entityId);
       }
 
+      for (const aliasAdd of proposal.aliasAdditions ?? []) {
+        const entityId = String(aliasAdd.entityId ?? "").trim();
+        const alias = String(aliasAdd.alias ?? "").trim();
+        if (!entityId || !alias || alias.length > 24) continue;
+        const row = this.db
+          .prepare("SELECT canonical_name, aliases_json FROM entities WHERE id = ?")
+          .get(entityId) as { canonical_name: string; aliases_json: string } | undefined;
+        if (!row) continue;
+        let existingAliases: string[] = [];
+        try {
+          existingAliases = JSON.parse(String(row.aliases_json)) as string[];
+          if (!Array.isArray(existingAliases)) existingAliases = [];
+        } catch {
+          existingAliases = [];
+        }
+        if (
+          row.canonical_name !== alias &&
+          !existingAliases.includes(alias)
+        ) {
+          existingAliases.push(alias);
+          this.db
+            .prepare("UPDATE entities SET aliases_json = ? WHERE id = ?")
+            .run(JSON.stringify(existingAliases), entityId);
+        }
+      }
+
       const facetsByKey = new Map(
         this.getFacetRegistry().map((f) => [f.facetKey, f]),
       );
       for (const ft of proposal.factTransitions ?? []) {
-        this.applyFactTransitionInTx(ft, chNum, facetsByKey);
+        const effectiveFt = { ...ft };
+        if (
+          effectiveFt.predicate === "exists_status" &&
+          effectiveFt.action === "upsert_and_close_previous"
+        ) {
+          const normStatus = normalizeCanonicalVitalStatus(effectiveFt.value);
+          if (normStatus) {
+            effectiveFt.value = normStatus;
+          }
+        }
+        this.applyFactTransitionInTx(effectiveFt, chNum, facetsByKey);
         const subj = String(
-          ft.subjectId ?? (ft as { entityId?: string }).entityId ?? "",
+          effectiveFt.subjectId ?? (effectiveFt as { entityId?: string }).entityId ?? "",
         ).trim();
         if (subj) {
-          this.db
-            .prepare(
-              "UPDATE entities SET last_seen_chapter = MAX(last_seen_chapter, ?) WHERE id = ?",
-            )
-            .run(chNum, subj);
+          const normStatus =
+            effectiveFt.predicate === "exists_status" &&
+            effectiveFt.action === "upsert_and_close_previous"
+              ? normalizeCanonicalVitalStatus(effectiveFt.value)
+              : undefined;
+          if (normStatus === "dead" || normStatus === "eliminated") {
+            this.db
+              .prepare(
+                "UPDATE entities SET lifecycle = 'deceased', last_seen_chapter = MAX(last_seen_chapter, ?) WHERE id = ?",
+              )
+              .run(chNum, subj);
+          } else {
+            this.db
+              .prepare(
+                "UPDATE entities SET last_seen_chapter = MAX(last_seen_chapter, ?) WHERE id = ?",
+              )
+              .run(chNum, subj);
+          }
         }
       }
 
