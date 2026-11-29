@@ -72,6 +72,21 @@ export interface EmbeddingConfig {
   headers?: Record<string, string>;
 }
 
+export type DecisionProviderKind = "systemone" | "disabled";
+
+export interface DecisionConfig {
+  enabled: boolean;
+  provider: DecisionProviderKind;
+  /** Standard System One endpoint, e.g. OpenCode Go `https://opencode.ai/inference/go/systemone/v1/systemone` or self-hosted Laya */
+  baseUrl: string;
+  apiKey: string;
+  apiKeyEnv?: string;
+  /** e.g. `jev-1.14`, `gemini-decision-1`, `gpt-6-luna-decision`, or local `laya-multilingual` */
+  modelId: string;
+  timeoutMs?: number;
+  headers?: Record<string, string>;
+}
+
 export interface ContextAndPipelineBudgets {
   constitutionMaxTokens: number;
   activeIndexMaxTokens: number;
@@ -120,6 +135,7 @@ export interface NoveConfig {
   providers: Record<string, ProviderCredentialConfig>;
   roles: Record<AgentRoleName, RoleModelProfile>;
   embedding: EmbeddingConfig;
+  decision?: DecisionConfig;
   budgets: ContextAndPipelineBudgets;
   genesis?: GenesisConfig;
 }

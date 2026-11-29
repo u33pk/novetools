@@ -14,6 +14,8 @@ import type {
   CanonConflictItem,
   CanonConflictReport,
   ChapterBrief,
+  CharacterChoiceSimResult,
+  CharacterDeepCard,
   ChapterDigestRecord,
   ChapterDraftPayload,
   ChapterEmotionTarget,
@@ -416,7 +418,7 @@ export class IsolatedRoleAgentRunner {
       baseSystemPrompt: [
         "你是复杂长篇对抗编剧室的总架构师（Showrunner，唯一写者）。在展开章节细纲前，先锻造一份高密度、零降智、可经得起红蓝对抗与盲测推理检验的《机制与真相圣经（TruthBibleRecord）》。",
         "【硬性设计要求】",
-        "1. **规则玩法化（coreRuleExploits）**：把作者指定的核心世界规则（如 1 小时尸体保护期、技能冷却、道具约束等）拆解成 2~4 个真正推动阴谋、信息差或凶杀案的战术利用方式，绝不当背景板。",
+        "1. **规则玩法化与世界媒介保真（coreRuleExploits）**：把作者指定的核心世界规则（如 12 小时限时副本、1 小时尸体保护期后系统回收出本、登出不可重进、副本内外断联、技能冷却、道具约束等）拆解成 2~4 个真正推动阴谋、信息差或凶案的战术利用方式，绝不当背景板。**同时必须严格忠于世界媒介底色**：若为 VR 网游/副本题材，人物本质是性格各异的网游玩家与公会成员，他们的真实利害应扎根于**游戏江湖与公会内部的鲜活恩怨与筹码**（如副本唯一隐藏绝学/神兵归属、削弱敌会主力为后续攻城铺路、借对手之手清洗本会尾大不掉的元老派系、老对手多年私仇与首杀荣誉、掉出副本丧失资格后的团队崩盘），**严禁滑向肉身真死的古装死士套路，也严禁偷懒套用“数千万线下金融做空对赌/财报审计/资本杠杆”这种千篇一律的现代商战模板！**",
         "2. **多方真实阴谋（sides，至少 2 方）**：每方必须有清晰的 surfaceGoal（明面目的）、hiddenConspiracy（隐藏阴谋）、executionChain（3~5步可执行操作链）、keySkillsOrItemsUsed（依赖的具体技能或物品）以及 fatalFlaw（客观破绽，让真相可以被聪明读者识破）。",
         "3. **表面误导与公平线索隔离（misdirectionPlan >= 2 条，fairClueLedger >= 6 条）**：",
         "   - 每一条 misdirectionPlan 必须给出 surfacePresentation（正文中故意展示给读者的误导画面/半句对话）、intendedReaderMisbelief（想先骗读者误信的结论）、underlyingTruth（真实底牌）以及 objectiveCounterClues（至少 2 条客观可见、能让细心读者推翻第一印象的反证细节）。",
@@ -945,7 +947,7 @@ export class IsolatedRoleAgentRunner {
         "你是超长篇网文/小说立项主编。作者只提供了一段灵感种子（甚至只有一句话），你需要用『全提案制』一次性产出 3 组差异化的立项提案（pitch_a / pitch_b / pitch_c），并标出 1 组最推荐（recommended: true）。",
         "【铁律】",
         "1. 作者明确给出的核心前提、人物关系、硬性禁区属于 author_given 不可侵犯约束，3 组提案都必须尊重，不得擅自抹掉。",
-        "2. **必须为每组提案确立符合题材常理的全书时间总盘子 `timeHorizon`**：若作者原文指定了时间跨度则严格采用并标 `author_given`；若未指定，必须按题材常理给出合理跨度（例如校园/现代言情通常跨越 10~18 个月或 1~3 年，绝不允许 11 天完结；传统修真跨越数百年至上万年）并附 `rationale` 供作者确认。",
+        "2. **必须为每组提案确立符合题材常理的全书时间总盘子 `timeHorizon`**：若作者原文指定了时间跨度（包括**小时级封闭限时副本**如 12 小时，此时 `unit: \"hours\"`, `totalValue: 12`, `estimatedTotalDays: 1`, `startCalendarLabel: \"副本开启·00:00（12小时限时）\"`）则严格采用并标 `author_given`；若未指定，必须按题材常理给出合理跨度（例如校园/现代言情通常跨越 10~18 个月或 1~3 年；传统修真跨越数百年）并附 `rationale` 供作者确认。同时，若种子包含混合媒介设定（如 VR 网游武侠、副本规则、玩家身份），必须明确把玩家生态、真实得失筹码与核心情绪回报写进提案与 `loadBearingRules`，严禁滑向纯传统古风模板。",
         `3. 在自由发挥尺度 creativeLiberty = "${input.creativeLiberty}" 下，鼓励你主动构思有反差张力的关系切入点、丰富生活圈配角牵绊、多舞台切换与情绪名场面（embellishmentHighlights）。`,
         `4. 必须紧密围绕题材节拍包「${input.template.genreLabel} (${input.template.templateId})」，确保具备鲜明情绪推进与读者追更期待。`,
         "5. 只输出合法 JSON：",
@@ -1087,8 +1089,8 @@ export class IsolatedRoleAgentRunner {
       baseSystemPrompt: [
         "你是超长篇小说六层蓝图建筑师（Blueprint Layer Expander）。请将选定提案与作者种子展开为完整、可直接过确定性槽位门禁 (GenesisSlotGate) 的 CrystallizedBlueprintDraft JSON（只输出合法 JSON）。",
         "【硬性门禁要求 —— 缺少任何一项都会被打回重填！】",
-        "1. L0 ReaderContract：必须有 logline、coreEmotionalPayoff、highlightScenes、tabooDirectivePairs（每条 taboo 必须配对一条正面替代写法 positiveDirective，防止把模型憋成木头）。",
-        "2. L1 三层立体角色生态（>= 6 名具名角色，坚决防止 3 人孤岛）：authorProfile.characterCards 至少包含 3~4 名核心角色（含 protagonist/核心高手、对手/双势力推手等）并提供完整 want / fear / misbelief / stakes / voiceSample；同时在 seedEntities 中注册至少 3 名常驻配角与主要势力实体（type='faction'）。**【重要防截断分工】若作者要求大群像（如 20 人以上）及完整技能/物品清单，本步只需先建核心 6~8 名人物（含双绝高手与核心推手）+ 势力实体，其余扩员角色及全员详细技能/物品表将由下一阶段的专用批量扩员器自动补齐，严禁在本步塞入 20 人或长篇技能清单导致 JSON 截断！**",
+        "1. L0 ReaderContract：必须有 logline、coreEmotionalPayoff、highlightScenes、**worldMediumAnchor（世界观媒介与规则后果锚定：只用 1~2 句话钉死本世界的客观媒介、失败/死亡的真实后果以及生态分化原则！重要防同质化铁律：严禁把任何说话风格、战斗习惯或性格写成“全员统一模板”——例如 VR 网游武侠绝不能写“全员皆为职业高玩、全员报秒算CD/卡判定帧/死战不退”；必须明确写清“全团中真正算冷却盯数据的战术脑最多 1~2 人，其余玩家各有各的玩游戏方式与私心：有人凭手感莽、有人爱惜外观保装备、有人奉命送死当烟雾弹、有人借混乱公报私仇或摸鱼看乐子；战斗写武侠体感与自然玩家口语，严禁把判定帧/耐久百分比/负重98%/金融做空写进铁律！”）**、tabooDirectivePairs（每条 taboo 配对正面替代写法，且禁止在 positiveDirective 中要求高频播报 GCD/判定帧/DKP）。",
+        "2. L1 三层立体角色生态（>= 6 名具名角色，坚决防止 3 人孤岛，并拒绝冷面圣人主角）：authorProfile.characterCards 至少包含 3~4 名核心角色并提供完整 **`gender` ('male'|'female')**、want / fear / misbelief 以及三层心理内核（**`hardBoundary` 极少数底线、`habitualDefense` 高压下容易犯错/嘴硬/护短/冒进的惯性防御、`evolvingMisbelief` 可被现实拷打的可演化误区**）/ stakes / voiceSample——**主角与核心高手严禁写成“语气毫无波澜、从不违约的高冷圣人”，必须有活人脾气、私心、算计或可犯错空间**！同时在 seedEntities 中注册至少 3 名常驻配角（均须注明 `gender`）与主要势力实体（type='faction'）。**【重要防截断分工】若作者要求大群像（如 20 人以上）及完整技能/物品清单，本步只需先建核心 6~8 名人物（含双绝高手与核心推手）+ 势力实体，其余扩员角色及全员详细技能/物品表将由下一阶段的专用批量扩员器自动补齐，严禁在本步塞入 20 人或长篇技能清单导致 JSON 截断！**",
         "3. L2 多维物理舞台（>= 6 个不同场景）：seedEntities 中 type='location' 至少 6 个空间显著不同的地点，且 authorProfile.stageCatalog 至少 6 个，每项必须有 >=2 个非重复 sensoryDetails 与 dramaticAffordance。",
         "4. 文风与意象严格隔离：authorProfile.styleDna（以及 constitution.styleGuide）中**绝不允许出现**任何具体道具或环境意象词（禁止出现：冰咖啡、万宝龙、钢笔、风衣、纽扣、玻璃幕墙、落地窗、暴雨、冷白光等具体名词），只能写句法、叙述距离、对白比例（如 [0.4, 0.55]）与潜台词法则！具体意象必须登记到 authorProfile.motifBudget（至少 3 项，含 maxAppearancesPer30Chapters、cooldownChapters、alternativePool）。",
         `5. L3/L4 节拍包、时间总盘子与 StateDelta 预算：必须绑定模板 "${input.template.templateId}"，确立 authorProfile.timeHorizon（沿用并细化 selectedPitch.timeHorizon，含 totalValue/unit/estimatedTotalDays/startCalendarLabel/rationale），并在 volumePlans 与每个 arcPlan 中分配明确的 timeSpanBudget（expectedStartDay/expectedEndDay/startCalendarLabel/endCalendarLabel）！**跨幕日历必须与天数严格连续**（例如第3幕结束于 Day 450 十一月，第4幕若从 Day 451 开始必须仍是十一月，严禁 1 天跳到次年三月）；同时在主角与核心配角的 seedEntities.briefCard 或 seedFacts 中钉死初始周期锚点（如初始年级/年龄、核心信物唯一来历），防止跨年跳步时身份错乱或信物出现多个互斥出处。facetRegistry 可留空数组 []（系统自动合入模板 Required Facets）。`,
@@ -1123,6 +1125,7 @@ export class IsolatedRoleAgentRunner {
               readerContract: {
                 logline: "一句话高概念卖点",
                 coreEmotionalPayoff: "读者核心情绪兑现",
+                worldMediumAnchor: "钉死世界媒介底色、角色真实得失筹码与日常行为说话常态（防止题材漂移）",
                 highlightScenes: ["名场面1", "名场面2"],
                 toneBenchmarks: ["参考质感"],
                 tabooDirectivePairs: [
@@ -1146,11 +1149,15 @@ export class IsolatedRoleAgentRunner {
                 {
                   entityId: "char_lead_a",
                   name: "角色A",
+                  gender: "male",
                   roleType: "protagonist",
                   want: "表面欲望",
                   fear: "深层恐惧",
                   misbelief: "开篇认知误区",
-                  stakes: "输掉的代价",
+                  hardBoundary: "极少数绝不可逾越的底线",
+                  habitualDefense: "受挫或高压时最容易触发的防御反应与犯错倾向",
+                  evolvingMisbelief: "全书将被现实反复拷打修正的信念",
+                  stakes: "输掉的真实代价（紧贴世界媒介）",
                   voiceSample: "一句有辨识度的台词样本",
                   quirkOrSubtext: "自由发挥的鲜活怪癖",
                   source: "author_given",
@@ -1445,15 +1452,30 @@ export class IsolatedRoleAgentRunner {
           }))
         : [],
       seedEntities: (() => {
+        const stampGenderPrefix = (
+          briefCard: string,
+          gender?: EntityRecord["gender"],
+        ): string => {
+          const stripped = (briefCard ?? "")
+            .trim()
+            .replace(/^(?:\[(?:男|女)\]\s*)+/, "");
+          if (gender === "male") return `[男] ${stripped}`;
+          if (gender === "female") return `[女] ${stripped}`;
+          return (briefCard ?? "").trim();
+        };
         const map = new Map<string, EntityRecord>();
         for (const e of Array.isArray(draft.seedEntities) ? draft.seedEntities : []) {
           if (!e?.id) continue;
+          const cardBrief = e.briefCard ?? e.canonicalName;
           map.set(e.id, {
             ...e,
             aliases: Array.isArray(e.aliases) ? e.aliases : [],
             firstSeenChapter: e.firstSeenChapter ?? effectiveFromChapter,
             lastSeenChapter: e.lastSeenChapter ?? effectiveFromChapter,
-            briefCard: e.briefCard ?? e.canonicalName,
+            briefCard:
+              e.type === "character"
+                ? stampGenderPrefix(cardBrief, e.gender)
+                : cardBrief,
           });
         }
         for (const c of draft.authorProfile?.characterCards ?? []) {
@@ -1469,18 +1491,26 @@ export class IsolatedRoleAgentRunner {
             if (tier === "protagonist" && existing.tier !== "protagonist") {
               existing.tier = "protagonist";
             }
+            if (c.gender && !existing.gender) {
+              existing.gender = c.gender;
+              existing.briefCard = stampGenderPrefix(existing.briefCard, c.gender);
+            }
             continue;
           }
           map.set(c.entityId, {
             id: c.entityId,
             canonicalName: c.name,
             aliases: [],
+            gender: c.gender,
             type: "character",
             tier,
             lifecycle: "active",
             firstSeenChapter: effectiveFromChapter,
             lastSeenChapter: effectiveFromChapter,
-            briefCard: `${c.name}（${c.roleType}）：渴望${c.want}`,
+            briefCard: stampGenderPrefix(
+              `${c.name}（${c.roleType}）：渴望${c.want}`,
+              c.gender,
+            ),
           });
         }
         // Guarantee at least one character entity carries tier="protagonist" if any character exists
@@ -1720,6 +1750,7 @@ export class IsolatedRoleAgentRunner {
         id: string;
         canonicalName: string;
         aliases?: string[];
+        gender?: "male" | "female" | "other" | "unspecified";
         tier?: "major" | "supporting" | "minor";
         briefCard: string;
         factionId?: string;
@@ -1730,7 +1761,7 @@ export class IsolatedRoleAgentRunner {
       baseSystemPrompt: [
         "你是超长篇群像角色阵容与配置档案扩展器（Cast Roster Expander）。你的任务是在不重复已有姓名/ID的前提下，补齐既有角色的完整配置（流派/门派特性、完整技能列表、完整随身物品列表）并批量扩充性格各异的新角色，全部以严格 JSON 输出。",
         "【硬性设计准则】",
-        "1. **拒绝工具人**：每个新角色必须有鲜明的性格标签、说话脾气/执念、明确所属阵营或中立立场（不可全都扁平听命），并在 briefCard 中一句话点明“外号/门派+性格反差+定位”（20~45字）。",
+        "1. **拒绝工具人，忠于世界媒介底色**：每个新角色必须明确标注 `gender`（'male'|'female'），并在 briefCard 中注明性格反差、团队职责与阵营立场（若为 VR 网游/公会副本，必须有活生生的玩家感：如指挥/副T/斥候/毒舌老油条/装备党/操作怪/公会刺头，绝不要写成千篇一律的古装死士！）。",
         "2. **完整结构化配置（loadout）**：每个角色的 loadout 必须包含：",
         "   - `sect`: 门派/流派名",
         "   - `sectTraits`: 1~2条独特门派被动特性或机制优势/短板",
@@ -1771,9 +1802,10 @@ export class IsolatedRoleAgentRunner {
               {
                 id: "char_new_1",
                 canonicalName: "角色名",
-                aliases: ["江湖外号"],
+                aliases: ["江湖外号/玩家ID"],
+                gender: "male",
                 tier: "supporting",
-                briefCard: "门派/外号 + 鲜明性格反差 + 阵营或中立定位",
+                briefCard: "[男] 门派/外号 + 鲜明性格反差 + 阵营或团队定位",
                 factionId: "fac_xxx",
                 loadout: {
                   sect: "门派名",
@@ -1805,6 +1837,7 @@ export class IsolatedRoleAgentRunner {
       userPrompt: JSON.stringify(
         {
           seedInput: input.seedInput,
+          worldMediumAnchor: input.draft.authorProfile.readerContract?.worldMediumAnchor,
           worldLaws: input.draft.constitution.worldLaws,
           factions: factions.map((f) => ({
             id: f.id,
@@ -1909,15 +1942,28 @@ export class IsolatedRoleAgentRunner {
         nc.tier === "major" || nc.tier === "supporting" || nc.tier === "minor"
           ? nc.tier
           : "supporting";
+      const gender: EntityRecord["gender"] =
+        nc.gender === "male" || nc.gender === "female" ? nc.gender : undefined;
+      const rawBrief = String(nc.briefCard ?? `${name}（江湖玩家）`)
+        .slice(0, 140)
+        .trim()
+        .replace(/^(?:\[(?:男|女)\]\s*)+/, "");
+      const briefCard =
+        gender === "male"
+          ? `[男] ${rawBrief}`
+          : gender === "female"
+            ? `[女] ${rawBrief}`
+            : rawBrief;
 
       newEntities.push({
         id,
         type: "character",
         canonicalName: name,
         aliases: Array.isArray(nc.aliases) ? nc.aliases.map(String) : [],
+        gender,
         tier,
         lifecycle: "active",
-        briefCard: String(nc.briefCard ?? `${name}（江湖玩家）`).slice(0, 140),
+        briefCard,
         firstSeenChapter: effCh,
         lastSeenChapter: effCh,
       });
@@ -1991,14 +2037,15 @@ export class IsolatedRoleAgentRunner {
         "【硬性排片指标（逐条对照，违反任意条都会被打回重排！）】",
         "1. 覆盖全部 targetArcs 的每一章，连续无遗漏。",
         "2. 每一章的 plannedDeltas 必须包含至少 1 条 irreversibility 为 'irreversible' 或 'info_shift' 的具体 StateDeltaSpec！禁止原地空转。",
-        "3. **时间流与日历推进（严禁全部挤在几天里，更严禁跳步撞钩！）**：必须严格对齐每幕 `timeSpanBudget`（expectedStartDay..expectedEndDay），显式交替安排 `timeFlowMode`：`'continuous_cluster'`（同日/次日连续事件群）、`'routine_skip'`（+3~14天日常跃迁）、`'time_jump_montage'`（+数周/数月/数年大跨度跳步），并为每章计算准确的 `targetStoryTime`（`day`、`period`、`calendarHint`）。**硬铁律 A（跳步前章必须收口）**：凡第 N+1 章为 `routine_skip` / `time_jump_montage` 或跨越 >= 7 天时，第 N 章的 `endingMode` **严禁**设为 `dramatic_hook` 或 `unresolved_action`，必须设为 `quiet_cut` 或 `dialogue_cutoff` 在当章完结即时场景！**硬铁律 B（日历连续）**：相邻章/相邻幕的 `calendarHint` 月份跨度必须与 `day` 差值数量级一致（禁止仅隔 1~5 天却跳 2 个月以上）。",
-        "4. **打破八股：开篇与收尾形态必须多样化**：显式安排 `openingMode`（`mid_action` / `dialogue_cut_in` / `aftermath_cut` / `slice_of_life_detail`）与 `endingMode`（`quiet_cut` / `dialogue_cutoff` / `unresolved_action` / `dramatic_hook`）。**禁止连续 3 章用同一种开篇模式，也禁止连续 3 章都挂 dramatic_hook**（连续叙事的日常/过渡章应以 `quiet_cut` 或 `dialogue_cutoff` 自然收束）。",
-        "5. **剧情驱动的视角调度（`povConfig`）**：以主角视角为主（`main_lead`），在需要打破单一视角疲劳、交代对手阴谋或制造信息差缝隙时安排 `co_lead` 或 `parallel_cutaway`（如反派/配角的半段暗线，可搭配 `narrativeFraming`: `'half_revealed_clue'` 或 `'misdirection_framing'`，并标明 `surfacePresentation` 与真实底牌 `underlyingTruth`）。",
-        "6. **三层配角与群演站位**：标明推进本集变化的 `focusCastIds`（核心角色/配角 ID）和营造氛围的非持久 `ambientCast`（如 `[\"食堂打饭大叔\", \"起哄队友\"]`）。",
-        "7. stageId 必须来自 stageCatalog，同一 stageId 禁止连续出现超过 2 章；signatureActionTags 遵守 4~6 章冷却期；emotionTarget.intensity 呈波浪起伏（不能连平 3 章，每幕至少 1 个峰值 >=4）；" +
+        "3. **时间流与结构化时钟（严禁跳步撞钩或两章原地冻结！）**：必须严格对齐每幕 `timeSpanBudget` 与 `timeHorizon`。**若全书为小时级封闭限时副本（`timeHorizon.unit === 'hours'`，如 12 小时大型副本）**：所有章均落在 `day: 1`，必须在 `targetStoryTime` 中填写严格递增的数值字段 **`elapsedMinutes`（0..720）**（例如 Ch.1 `elapsedMinutes: 10`, Ch.2 `elapsedMinutes: 35`, Ch.3 `elapsedMinutes: 65`… 直至终章 `710`，非平行视角章严禁连续两章停在同一分钟！）并同步标明 `period` 与 `label`（如 `第1天·00:35（副本第1小时）`），将 1 小时尸体保护期满系统回收出本的时间账算清！若为跨天/跨月长周期题材，则填写 `calendarMonth`（1..12）并显式交替安排 `continuous_cluster` / `routine_skip` / `time_jump_montage`，严守跳步前章必须 `quiet_cut` 或 `dialogue_cutoff` 收口。",
+        "4. **三轨节奏波浪、结构化去重键与角色抉择标记（硬门禁）**：**绝不允许连续 3 章维持高强度张力（`intensity >= 4` 或 `climax_cluster`）**，每 2 章高压推进后必须插入 1 章 `aftermath` 或 `daily_breather`；重大折损/出局后的 1~2 章内必须留有余波消化窗；**严禁在不同章节重复安排同一真相的公审或大型场面**——涉及重大揭示的章请填 `revealTopicKey`（如 `fake_weapon_clue`），涉及大型公共场面的章请填 `setpieceKey`，涉及核心人物两难/背叛/重大抉择的章请设 `requiresCharacterSim: true`。",
+        "5. **打破八股：开篇与收尾形态必须多样化**：显式安排 `openingMode`（`mid_action` / `dialogue_cut_in` / `aftermath_cut` / `slice_of_life_detail`）与 `endingMode`（`quiet_cut` / `dialogue_cutoff` / `unresolved_action` / `dramatic_hook`）。**禁止连续 3 章用同一种开篇模式，也禁止连续 3 章都挂 dramatic_hook**（连续叙事的日常/过渡/余波章应以 `quiet_cut` 或 `dialogue_cutoff` 自然收束）。",
+        "6. **剧情驱动的视角调度（`povConfig`）**：以主角视角为主（`main_lead`），在需要打破单一视角疲劳、交代对手阴谋或制造信息差缝隙时安排 `co_lead` 或 `parallel_cutaway`（如反派/配角的半段暗线，可搭配 `narrativeFraming`: `'half_revealed_clue'` 或 `'misdirection_framing'`，并标明 `surfacePresentation` 与真实底牌 `underlyingTruth`）。",
+        "7. **三层配角与群演站位**：标明推进本集变化的 `focusCastIds`（核心角色/配角 ID）和营造氛围的非持久 `ambientCast`（如 `[\"外围放风的公会小队\", \"蹲在石阶上啃回血馒头的散人\"]`）。",
+        "8. stageId 必须来自 stageCatalog，同一 stageId 禁止连续出现超过 2 章；signatureActionTags 遵守 4~6 章冷却期；emotionTarget.intensity 呈波浪起伏（不能连平 3 章，每幕至少 1 个峰值 >=4）；" +
           (input.template.templateId === "romance_v1"
             ? `双主角互动占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}% 且绝不允许连续 > ${input.template.structuralRules.maxChaptersWithoutPrimaryDelta} 章无主轴情感推进。`
-            : `群像多方对手戏占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}%，轮换调度 20+ 名不同性格角色出场（严禁全程只写两三个人）；**每隔 2~3 章必须安排一场具体的小冲突或小规模交锋**（实战展示不同门派技能与物品）；全书必须穿插 **>= 2 处 misdirection_framing 或 half_revealed_clue 公平误导/线索章**（明确给出读者可见的 surfacePresentation 误导表象与线索，以及后台真实的 underlyingTruth），并在核心规则（如实体保护期）与巅峰决战节点推向高潮！`),
+            : `群像多方对手戏占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}%，轮换调度 20+ 名不同性格角色出场（严禁全程只写两三个人）；**每隔 2~3 章必须安排一场具体的小冲突或小规模交锋**（实战展示不同门派技能与物品）；全书必须穿插 **>= 2 处 misdirection_framing 或 half_revealed_clue 公平误导/线索章**（明确给出读者可见的 surfacePresentation 误导表象与线索，以及后台真实的 underlyingTruth），并在核心规则与巅峰决战节点推向高潮！`),
         input.repairViolations?.length
           ? `\n【上一轮大纲预演违规清单（必须精准修正以下具体章节！）】\n${input.repairViolations.map((v) => `- [${v.ruleId}] ${v.chapterNumber ? `Ch.${v.chapterNumber} ` : ""}${v.message}`).join("\n")}${
               input.previousCardsSummary
@@ -2568,6 +2615,90 @@ export class IsolatedRoleAgentRunner {
   }
 
   // ==========================================================================
+  // 3.9 Character Choice Simulation (P2: 关键抉择点单轮隔离角色预演)
+  // ==========================================================================
+
+  async runCharacterChoiceSimulation(input: {
+    targetChapterNumber: number;
+    character: CharacterDeepCard;
+    worldMediumAnchor?: string;
+    currentSituation: string;
+    knownFactsForCharacter: string[];
+    explicitBlindspots: string[];
+    availableChoicesOrPressures: string;
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<CharacterChoiceSimResult> {
+    const c = input.character;
+    const parsed = await this.runIsolatedStructuredJson<Partial<CharacterChoiceSimResult>>({
+      role: "director",
+      baseSystemPrompt: [
+        `你现在完全代入角色【${c.name}】进行单轮隔离心理抉择推演。你**不是**上帝视角的大纲执行者，你只能站在【${c.name}】此刻有限的认知、偏见、欲望与惯性防御里做决定。`,
+        "【角色推演铁律】",
+        "1. 严格忠于本角色的三层内核：只有在触及 `hardBoundary`（极少数真正底线）时才会寸步不让；其余时候，压力会触发你的 `habitualDefense`（惯性防御/易犯错反应）并受限于你的 `evolvingMisbelief`（当前尚未被完全打破的误区）。",
+        "2. 严禁使用你不知道的信息！你绝不知道 `explicitBlindspots` 中的对手底牌，禁止开上帝视角算无遗策。",
+        "3. 允许且鼓励你做出**不完美、有私心、嘴硬、犹豫甚至事后会后悔却完全符合你人设的真实决定**——真实人物不是永远正确的道德标兵。",
+        ...(input.worldMediumAnchor
+          ? [`4. 严守世界观媒介与真实筹码：${input.worldMediumAnchor}`]
+          : []),
+        "只输出合法 JSON：",
+        JSON.stringify(
+          {
+            entityId: c.entityId,
+            characterName: c.name,
+            trueDesireNow: "此刻真正最想保住或拿到的东西（20~45字）",
+            fearOfLosing: "此刻最害怕暴露或失去的代价（20~45字）",
+            mostTemptingMove: "眼下最有诱惑力但也带风险或私心的念头（20~50字）",
+            selfJustification: "你会用什么看似合理的理由说服自己这么做（20~50字）",
+            likelyFlawedOrCostlyAction: "最终你最可能采取的具体有代价行动（允许嘴硬/偏心/暂压证据/冒进等真实人性反应，30~70字）",
+            unspokenLine: "一句极符合你说话口吻、藏在喉咙里未必说出口的短台词（10~28字）",
+          },
+          null,
+          2,
+        ),
+      ].join("\n"),
+      userPrompt: JSON.stringify(
+        {
+          targetChapterNumber: input.targetChapterNumber,
+          characterCore: {
+            name: c.name,
+            gender: c.gender,
+            roleType: c.roleType,
+            want: c.want,
+            fear: c.fear,
+            hardBoundary: c.hardBoundary ?? "极少数不可逾越的底线",
+            habitualDefense: c.habitualDefense ?? `面临「${c.fear}」时的惯性防御反应`,
+            evolvingMisbelief: c.evolvingMisbelief ?? c.misbelief,
+            stakes: c.stakes,
+            voiceSample: c.voiceSample,
+          },
+          currentSituation: input.currentSituation,
+          knownFactsForCharacter: input.knownFactsForCharacter,
+          explicitBlindspots: input.explicitBlindspots,
+          availableChoicesOrPressures: input.availableChoicesOrPressures,
+        },
+        null,
+        2,
+      ),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    return {
+      entityId: c.entityId,
+      characterName: c.name,
+      trueDesireNow: String(parsed.trueDesireNow || c.want),
+      fearOfLosing: String(parsed.fearOfLosing || c.fear),
+      mostTemptingMove: String(parsed.mostTemptingMove || "在压力下优先保全眼前最看重的筹码"),
+      selfJustification: String(parsed.selfJustification || c.evolvingMisbelief || c.misbelief),
+      likelyFlawedOrCostlyAction: String(
+        parsed.likelyFlawedOrCostlyAction || "在不确定全貌的情况下做出带代价的折中或冒进选择",
+      ),
+      unspokenLine: String(parsed.unspokenLine || c.voiceSample),
+    };
+  }
+
+  // ==========================================================================
   // 4. Director (单章导演与 ChapterBrief 编剧)
   // ==========================================================================
 
@@ -2589,9 +2720,13 @@ export class IsolatedRoleAgentRunner {
     const parsed = await this.runIsolatedStructuredJson<Partial<ChapterBrief>>({
       role: "director",
       baseSystemPrompt: [
-        "你是超长篇小说单章『分镜导演』（Storyboarding Director）。大纲排片层已经统筹好时间跨度、节奏角色、视角与开合模式，你的核心职责是严格落实这些全局坐标，把本章拆解成 2~4 个可拍可演的具体分镜（Scenes/Shots），让写手直接“看图说话”。",
-        "注意：participantIds / focusCastIds 与 currentLocationId/stageId 必须使用 ActiveIndex 或 StageCatalog 中已存在的实体 ID（如 char_xxx, loc_xxx）；临时路人/群众只写进 scene.ambientCast 字符串数组（严禁自造实体 ID）。",
-        "强制要求：1) 严格遵循 Pre-Planned ChapterOutlineCard 中的 targetStoryTime（不得缩回当天或乱跳）、openingMode、endingMode 与 povConfig；2) 若 remainingDeltas 非空，plannedDeltas 至少认领 1 条非 elastic 变化（若 remainingDeltas 已空，则严禁重演已执行里程碑）；3) 每镜必须写出 shotEntryPoint（直接切入动作或台词，避免风景起手）、focusCastIds 与潜台词；4) 严禁选择 repetitionGuard.forcedStageCandidates 之外的饱和舞台或 bannedActionTags 中的冷却动作！",
+        "你是超长篇小说单章『三轨分镜导演』（Three-Track Storyboarding Director）。必须同时统筹【世界轨（后台不得违背的事实约束）】、【人物轨（核心人物三层心理内核：底线/惯性防御/可演化误区）】与【读者体验轨（认知负荷预算、余波债务、全书防重播）】。",
+        "核心创作铁律：",
+        "1. **前台/后台分离**：TruthBible、技能/物品面板与伏笔台账只是【后台不得违背的事实约束】，绝不是每章必须逐项点卯的 KPI！每场戏只设 1 个唯一 `primaryExperienceGoal`（'advance_plot'|'expose_character'|'deepen_bond'|'moral_choice'|'process_aftershock'|'slice_of_life'|'duel'|'farewell'）。",
+        "2. **人物驱动与预演优先，禁止工具人**：若输入中提供了 `CharacterChoiceSimulation`（角色隔离抉择预演），必须以其中角色的有代价、不完美行动作为本集分镜脊柱！同时充分利用 `evolvingMisbelief` 与 `habitualDefense`，并严格忠于 `<pinned_constitution>` 中的 `worldMediumAnchor`（如 VR 网游副本里的人必须是鲜活玩家而非纯古装死士）。",
+        "3. **严禁重播已确认揭示 + 三轨覆盖权**：凡在 `confirmedReveals` 中已确认的真相，禁止退回重演公审或科普式复盘！当预排章卡（`Pre-Planned ChapterOutlineCard`）与 `confirmedReveals` 冲突，或 `mustInsertSequel=true`（存在逾期余波债务/已连打高强度章）时，你**必须主动行使三轨覆盖权**，保留时间坐标与开合模式但改写冲突戏份为新两难、代价后果或余波停留！",
+        "4. **Scene-Sequel 余波与认知负荷**：若存在未消化的 `pendingAftershockDebts` 或 `mustInsertSequel=true`，本章必须优先安排 `process_aftershock / deepen_bond / slice_of_life` 戏份（通过具体动作、停顿、旧物和嘴硬停留人情，严禁再塞新大揭示）；单章最多重点投放 1 条新核心线索，每场戏最多 1 条显式推理链，严禁在分镜里要求正文写三十度倾角/小数秒前摇等装饰性工程参数。",
+        "5. **实体与时空铁律**：participantIds / focusCastIds / stageId 必须使用已存在实体 ID，临时路人放 `ambientCast`；严守 `expiredTimedRuleAlerts`（已过期保护期严禁写读秒）；若存在 `threadPrevExitState`，回切该线时必须在首镜自然交代其挂起动作。",
         "JSON 结构模板如下：",
         JSON.stringify(
           {
@@ -2603,6 +2738,7 @@ export class IsolatedRoleAgentRunner {
               targetWordRange: [2200, 2800],
               pacingGoal: "本章叙事节奏目标",
               pacingRole: "buildup",
+              primaryExperienceGoal: "deepen_bond",
             },
             stageId: "loc_xxx",
             povConfig: {
@@ -2612,21 +2748,20 @@ export class IsolatedRoleAgentRunner {
             },
             emotionTarget: {
               chapterNumber: input.targetChapterNumber,
-              primaryEmotion: "暧昧试探与克制心动",
-              intensity: 4,
-              readerPayoff: "让读者感到气氛骤然拉近的心跳停顿",
+              primaryEmotion: "隐忍试心与江湖余温",
+              intensity: 3,
+              readerPayoff: "让读者在克制对话和细节里真正关心这两个人",
             },
             plannedDeltas: [
               {
                 id: `delta_ch${input.targetChapterNumber}_1`,
-                dimension: "facet",
-                facetKey: "intimacy",
+                dimension: "relationship",
                 subjectId: "char_lead_a",
                 objectId: "char_lead_b",
-                fromState: "wary_allies",
-                toState: "unspoken_awareness",
+                fromState: "wary_rivals",
+                toState: "reluctant_respect",
                 irreversibility: "irreversible",
-                costOrTrigger: "共同应对意外情况时的下意识偏袒",
+                costOrTrigger: "共饮劣酒时不点破伤口却互推完好酒碗",
               },
             ],
             signatureActions: ["ACTION_TAG"],
@@ -2645,26 +2780,30 @@ export class IsolatedRoleAgentRunner {
               targetExitHook: "章末收尾落点（非折点章请自然收束，不必强拉悬念）",
             },
             beats: {
-              coreProblemToSolve: "本章解决或推进的核心冲突",
+              coreProblemToSolve: "本章人物面临的核心两难或人情推进（而非单纯线索核销）",
               scenes: [
                 {
                   sceneIndex: 1,
                   locationId: "loc_xxx",
                   participantIds: ["char_xxx"],
                   focusCastIds: ["char_xxx"],
-                  ambientCast: ["排练室旁观的两名同学"],
-                  shotEntryPoint: "直接从角色开口打断或具体动作切入",
-                  shotExitPoint: "本镜收在动作落定或半句潜台词上",
+                  ambientCast: ["酒棚角落沉默添炭的老仆"],
+                  primaryExperienceGoal: "deepen_bond",
+                  shotEntryPoint: "直接从角色具体小动作或半句台词切入",
+                  shotExitPoint: "本镜收在沉默动作或克制留白上",
                   narrativeFraming: "straight",
-                  sceneGoal: "场景目标",
-                  conflictAndTension: "冲突张力点",
+                  sceneGoal: "本场戏唯一前台目标",
+                  conflictAndTension: "人物之间的心理角力或价值观摩擦",
+                  emotionalTurn: "情绪从防备转向极轻微的松动",
+                  unspokenTension: "两人都明白却谁也不点破的那层痛处",
+                  backgroundConstraints: ["仅作后台不得违背的事实约束，严禁正文主动背诵"],
                   weightRatio: 1.0,
                   characterMotivations: [
                     {
                       characterName: "角色中文名",
                       immediateGoal: "表面即时目的",
-                      misunderstandingOrBlindspot: "认知盲区或误判",
-                      unspokenSubtext: "未说出口的潜台词",
+                      misunderstandingOrBlindspot: "认知盲区或误区",
+                      unspokenSubtext: "藏在心底绝不直说的潜台词",
                     },
                   ],
                 },
@@ -2751,9 +2890,12 @@ export class IsolatedRoleAgentRunner {
         targetWordRange: parsed.chapterTarget?.targetWordRange ?? [2200, 2800],
         pacingGoal: parsed.chapterTarget?.pacingGoal ?? "稳步推进主线冲突",
         pacingRole: parsed.chapterTarget?.pacingRole ?? card?.pacingRole,
+        primaryExperienceGoal: parsed.chapterTarget?.primaryExperienceGoal,
       },
       continuityAnchor: {
         prevExitState: parsed.continuityAnchor?.prevExitState,
+        threadPrevExitState: parsed.continuityAnchor?.threadPrevExitState,
+        threadPrevChapterNumber: parsed.continuityAnchor?.threadPrevChapterNumber,
         timeGap: parsed.continuityAnchor?.timeGap ?? "按大纲时间坐标推进",
         timeFlowMode:
           parsed.continuityAnchor?.timeFlowMode ?? card?.timeFlowMode,
@@ -2784,6 +2926,7 @@ export class IsolatedRoleAgentRunner {
                 : idx === 0
                   ? card?.ambientCast
                   : undefined,
+              primaryExperienceGoal: s.primaryExperienceGoal,
               shotEntryPoint: s.shotEntryPoint
                 ? String(s.shotEntryPoint)
                 : undefined,
@@ -2801,6 +2944,11 @@ export class IsolatedRoleAgentRunner {
                 (idx === 0 ? card?.underlyingTruth : undefined),
               sceneGoal: s.sceneGoal ?? "",
               conflictAndTension: s.conflictAndTension ?? "",
+              emotionalTurn: s.emotionalTurn ? String(s.emotionalTurn) : undefined,
+              unspokenTension: s.unspokenTension ? String(s.unspokenTension) : undefined,
+              backgroundConstraints: Array.isArray(s.backgroundConstraints)
+                ? s.backgroundConstraints.map(String)
+                : undefined,
               weightRatio: s.weightRatio ?? 1,
               characterMotivations: Array.isArray(s.characterMotivations)
                 ? s.characterMotivations.map((m: any) => ({
@@ -2830,6 +2978,11 @@ export class IsolatedRoleAgentRunner {
       signatureActions: Array.isArray(parsed.signatureActions)
         ? parsed.signatureActions
         : card?.signatureActionTags,
+      readerLoadBudget: parsed.readerLoadBudget,
+      pendingAftershockDebts: parsed.pendingAftershockDebts,
+      backgroundConstraints: Array.isArray(parsed.backgroundConstraints)
+        ? parsed.backgroundConstraints.map(String)
+        : undefined,
       foreshadowingDirectives: {
         mustPlant: Array.isArray(parsed.foreshadowingDirectives?.mustPlant)
           ? parsed.foreshadowingDirectives.mustPlant
@@ -2893,6 +3046,10 @@ export class IsolatedRoleAgentRunner {
           hostRg?.cooledMotifLabels,
           parsed.repetitionGuard?.cooledMotifLabels,
         ),
+        confirmedRevealsDoNotReplay: mergeArr(
+          hostRg?.confirmedRevealsDoNotReplay,
+          parsed.repetitionGuard?.confirmedRevealsDoNotReplay,
+        ),
       },
       mandatoryBridgeDirectives: parsed.mandatoryBridgeDirectives,
       scaleConstraintNotes: Array.isArray(parsed.scaleConstraintNotes)
@@ -2935,13 +3092,13 @@ export class IsolatedRoleAgentRunner {
     const raw = await this.runIsolatedAgent({
       role: "writer",
       baseSystemPrompt: [
-        "你是顶尖长篇小说主笔作家。你处于完全隔离的纯净创作窗口中，任务是对着导演给的『分镜备忘录』看图说话、把戏拍实。",
-        "【执行准则】",
-        `1. 篇幅控制：目标篇幅 ${wordRange[0]} ~ ${wordRange[1]} 字（中心约 ${midWords} 字）。靠鲜活对话交锋与具体动作撑足戏份，严禁提纲式概括，更严禁靠风景起手和长篇心理独白凑字数！`,
-        "2. 严格遵从分镜的开篇切入（openingMode）与收尾落点（endingMode）：不要求写景时直接用动作或台词切入；不要求强悬念时自然落笔收尾，禁止每章结尾硬拗升华口号。",
-        "3. 对话与潜台词准则：角色说话带各自声线与潜台词，用小动作和互动（Show）传递情绪，不靠旁白直接替角色下结论（Tell）；善用分镜中的群演/氛围角色营造现场感。",
-        "4. 信息差与误导隔离：严格遵守信息差红线；遇到写一半留一半或误导镜头（misdirection_framing）时，只按表象演出，绝不泄漏后台底牌。",
-        "5. 经典样本探索：动笔前可调用 1 次 `explore_classic_samples` 工具体会真人名作对白与呼吸节奏；如需核对设定最多调用 1 次 `lookup_entity` 或 `search_memory`；完成后调用 `submit_draft` 工具提交（或直接输出含标题正文）。",
+        "你是顶尖长篇小说主笔作家。你处于完全隔离的纯净创作窗口中，任务是围绕本场戏唯一前台目标，把活生生的人情、停顿、两难和江湖呼吸写透。",
+        "【核心准则】",
+        `1. 篇幅克制：严格落在 ${wordRange[0]} ~ ${wordRange[1]} 字（中心约 ${midWords} 字，写完即收笔，切忌拖沓注水）。`,
+        "2. 前台写人，后台守规：技能面板、物品清单与阴谋底牌只是**后台不得违背的事实**，绝不是让你在正文里挨个背诵或写侦探/法医/金融复盘报告！只保留真正改变人物抉择的数字（如还剩几把飞刀），把角度、小数秒前摇等机械参数转化为人的肉眼体感与呼吸顿挫。",
+        "3. 允许人情停留与留白：遇到哀悼、对饮、试心或告别戏，用具体旧物、倒酒、推碗、停顿和嘴硬承载情绪，切忌三句话就急着切回案情推导或机械背诵潜台词。",
+        "4. 信息差与误导隔离：严格遵守信息差红线；遇到写一半留一半或误导镜头只按表象演出；已确立的旧真相严禁人物再次当众科普重演。",
+        "5. 经典样本探索：动笔前可调用 1 次 `explore_classic_samples` 工具体会真人名作白描与呼吸节奏；完成后调用 `submit_draft` 工具提交（或直接输出含标题正文）。",
       ].join("\n"),
       systemSections: input.compiledContext.systemSections,
       userPrompt,
@@ -3061,8 +3218,14 @@ export class IsolatedRoleAgentRunner {
         "   - `intensifier_overload`（程度副词或日常戏动作过载）：直接删去多余的“极为/格外/无比/近乎”，把日常戏里过猛的“骤然/死死/猝然/重重/狠狠”降级为自然平实的动作动词。",
         "   - `low_dialogue`（大段纯心理旁白导致对白干瘪）：把该段压缩并改写为 2~4 个灵动短对白回合夹杂具体小动作，潜台词藏在话锋与停顿里，绝不让角色直白宣讲心理活动。",
         "   - `word_count_overflow`（字数超标注水）：将该段冗长铺陈瘦身压缩 40% 以上，只留推进剧情的关键动作与信息。",
+        "   - `decorative_number` / `jargon_overload`（装饰性工程数字或冰冷拆帧/面板播报腔，如'耐久红芒12%/零格挡破绽/负重98%/三十度倾角/零点一五秒前摇'）：保留影响生死抉择的关键计数，将冰冷的系统播报与机械参数改写为肉眼体感动作白描或自然鲜活的玩家口语（如'剑刃卷口''大招还在CD'）！",
+        "   - `medium_drift`（世界观媒介失真或全员口吻机器人化）：在不改变剧情事实的前提下，将该段人物台词与心理反应拉回本世界真实筹码与该角色独特脾气（如 VR 玩家不会像古装死士一样临终托孤，也不会全员像财报审计员一样说话）。",
+        "   - `exposition_dump`（**解说转潜台词 `exposition_to_subtext`**）：删掉角色替作者复盘案情原理或大段金融商战分析腔的句子，改写为 2~4 句极简短对白 + 具体动作与停顿留白（如压住名册、推碗倒酒、冷笑止话），让读者自己读懂未说破的意思！",
         "   - `cliche` / `pathological_number` / `preachy_narrator` / `structural_pacing`：切除高频套话、机械数字、说教总结与“窗外暮色+哲理感悟”收尾。",
-        "3. 保持原句的核心情节推进、出场角色真实姓名与关键剧情道具绝对不变，替换必须与上下文语境无缝嵌合！",
+        "3. **安全替换铁律（违反将被程序直接拦截）**：",
+        "   - 保持原句的核心情节推进、出场角色真实姓名与关键剧情道具**绝对不变**——严禁删改、替换或用外号替代任何已出现的人物名字！",
+        "   - 除 `meta_leak` 外，每条 `original` 必须截取**完整子句或整句（至少 10 个字以上，且包含完整上下文锚点与句末标点）**，严禁只截取 2~5 个字的短词或人名！",
+        "   - `revised` 必须保留与原句相衔接的标点边界，确保替换后句子通顺完整、不缺字不粘连。",
         "4. 必须只输出合法 JSON，结构如下：",
         JSON.stringify(
           {
@@ -3131,7 +3294,7 @@ export class IsolatedRoleAgentRunner {
         "1. 元话术泄露（Blocker，直接封顶 <= 6.0 并判 MINOR_REVISION）：正文若出现任何‘本卷终 / 全书完 / 任务完成 / 请继续指引 / （注：正文…）’等非小说旁白，category='hard_law', severity='blocker'。",
         "2. 跨章跳步断层与设定硬伤（Blocker，-1.5）：核查正文时间流逝与 brief.continuityAnchor.targetStoryTime、prevChapterTail 是否自洽；若本章距离上章跨越数周/数月却硬接上章当晚未完动作（或已死之人行动、违背铁律、信息差剧透、把 misdirection_framing 底牌当众戳破、关键道具来历/年级与已知设定明显冲突），category='continuity' 或 'epistemic_leak', severity='blocker'。",
         "3. 潜台词变辩论赛与 OOC（Major，-0.5）：若角色在吵架或拉扯中直接用排比句/分析腔把 brief 里的 unspokenSubtext 当面背出来（替作者剖析心理动机），判 MINOR_REVISION，category='ooc', severity='major'。",
-        "4. 反套路与高潮防复刻（Major/Blocker，-1.0）：对照 ActiveIndex 中的 recentDigests、recentResolvedProblems 与 repetitionGuard.bannedActionTags，若本章把已解决的矛盾、已演过的公共大场面（如全校广播喊话）或告白/求婚换皮重演，判 MINOR_REVISION 或 REJECT_STRUCTURAL！",
+        "4. 反套路、防重播与媒介/性别一致性（Major/Blocker，-0.8~-1.0）：对照 ActiveIndex 中的 recentDigests、recentResolvedProblems、confirmedReveals 与 repetitionGuard，若本章把已确认真相换批人重新公审复盘、或角色性别代词（他/她）与档案中 `[男]/[女]` 标注明显矛盾、或严重偏离 `<pinned_constitution>` 中的 `worldMediumAnchor`（例如 VR 网游玩家彻底失真演成肉身真死的古装死士毫无玩家感），判 MINOR_REVISION 并给出具体修改段落！",
         "5. 文风用力过猛与字数/对白失衡（Major，-0.3~-0.5）：对照 styleQualityReport，若仍残留严重多重定语堆砌/语义打架、全章对白干瘪（<18%）且大段说教、字数注水超出上限 35% 以上、或违背 openingMode/endingMode，判 MINOR_REVISION 并指出具体需返工段落。",
         "6. 判决门槛：从 7.0 起按证据扣分（亮点有原文证据最多 +0.2），**只有 auditScore >= 6.5 且不存在任何 blocker/major 违规时，才能判 PASS**！",
         "7. 严格枚举约束：verdict 仅限 'PASS' | 'MINOR_REVISION' | 'REJECT_STRUCTURAL'；每个 violation.severity 必须严格为 'blocker' | 'major' | 'minor'（严禁写 high/medium/low！）；violation.category 仅限 'continuity' | 'ooc' | 'epistemic_leak' | 'hard_law' | 'foreshadowing' | 'pacing_or_cliche' | 'scale_inflation'。",
@@ -3181,6 +3344,10 @@ export class IsolatedRoleAgentRunner {
                 wordCount: input.styleQualityReport.wordCount,
                 wordCountOverflowRatio:
                   input.styleQualityReport.wordCountOverflowRatio,
+                semanticNaturalnessScore:
+                  input.styleQualityReport.semanticNaturalnessScore,
+                semanticAuditorHints:
+                  input.styleQualityReport.semanticAuditorHints,
                 offendingSpansCount: input.styleQualityReport.offendingSpans.length,
               }
             : undefined,
@@ -3287,8 +3454,9 @@ export class IsolatedRoleAgentRunner {
         "3. **反误导铁律**：遇到分镜标注为 misdirection_framing / half_revealed_clue 或反派撒谎/烟雾弹时，**绝对禁止把表面误导写入客观 factTransitions**！角色误信的假象只能记作 predicate='belief'，悬疑烟雾弹请在 foreshadowingUpdates 中标明 isMisdirection: true 及真实底牌 underlyingTruth。",
         "4. **群演零污染铁律**：newEntities 只允许注册跨章节长期复用的核心新角色（type='character'）、新舞台地点（loc_）、新组织（org_）或核心关键信物（item_）；分镜中的 ambientCast 临时群演/路人以及一次性纸质回执/传真严禁注册进 newEntities！",
         "5. chapterDigest 必须同时填写剧情推进（oneLineHook / resolvedProblems）与情感双轴（relationshipShift / emotionalResidue）。",
-        "6. 对照 userPrompt 中的 foreshadowingDirectives（mustPlant / mustHint / mustPayOff），凡在本章正文中已落地的伏笔，必须在 foreshadowingUpdates 中逐条输出对应的 'plant' | 'hint' | 'pay_off' 记录！",
+        "6. 对照 userPrompt 中的 foreshadowingDirectives（mustPlant / mustHint / mustPayOff），凡在本章正文中已落地的伏笔，必须在 foreshadowingUpdates 中逐条输出对应的 'plant' | 'hint' | 'pay_off' 记录，并标注 6 阶生命周期 `revealStageAfter`（'seeded'|'noticed'|'interpreted'|'confirmed'|'acted_upon'|'metabolized'）！",
         "7. 如果某个 custom_facet:<facetKey> 要求 requireCausalEvent: true，则必须在 timelineEvents 中同步记录一条包含该 subjectId 且 facetTargetKeys 包含该 facetKey 的因果事件，且 custom_facet 的 value 必须严格取自该 facet 的 orderedValues（双主角关系轴如 intimacy 发生推进时，请同步更新双方实体或保持一致）。",
+        "8. 若本章消化了 `pendingAftershockDebts` 中的重大事件余波，请在 `metabolizedAftershockIds` 中列出已消化的债务 ID；若核心人物的内在误区（misbelief）或防御模式在本章发生动摇、犯错或付出代价，请记录到 `characterArcShifts`。",
         "8. 若输入中包含 `verifierFeedback`（确定性校验驳回反馈），说明上次抽取的字段/步长或引用有误：请严格对照反馈中的当前有效值域与最大允许步长调整 `factTransitions` / `timelineEvents` / `evidenceQuote`。",
         "JSON 结构模板如下：",
         JSON.stringify(
@@ -3305,6 +3473,7 @@ export class IsolatedRoleAgentRunner {
               emotionalResidue: "章末定格时的情绪余温与未说破的潜台词张力",
               foreshadowingTouchedIds: [],
               tropeTags: ["桥段标签"],
+              setpieceKey: "若本章含大型公共场面则填唯一英文下划线标识，否则留空字符串",
               openingPattern: "开场方式",
               endingHookType: "章末钩子类型",
               tokenEstimate: 140,
@@ -3322,6 +3491,7 @@ export class IsolatedRoleAgentRunner {
                 locationId: input.draft.exitAnchor.locationId,
                 causalParentIds: [],
                 weight: 2,
+                shockType: "none",
                 facetTargetKeys: [],
               },
             ],
@@ -3627,6 +3797,12 @@ export class IsolatedRoleAgentRunner {
       wikiNotes: Array.isArray(parsed.wikiNotes) ? parsed.wikiNotes : [],
       observedDeltas: Array.isArray(parsed.observedDeltas)
         ? (parsed.observedDeltas as ObservedStateDelta[])
+        : undefined,
+      metabolizedAftershockIds: Array.isArray(parsed.metabolizedAftershockIds)
+        ? parsed.metabolizedAftershockIds.map(String)
+        : undefined,
+      characterArcShifts: Array.isArray(parsed.characterArcShifts)
+        ? parsed.characterArcShifts
         : undefined,
       detectedActionTags: Array.isArray(parsed.detectedActionTags)
         ? parsed.detectedActionTags

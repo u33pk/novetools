@@ -77,39 +77,23 @@ export function inferCanonicalEntityType(
     return "character";
   }
 
-  if (
-    /会议室|冷库|保管库|金库|大厦|走廊|中心|机场|公寓|老宅|病房|医院|餐厅|车库|高架|街道|房间|办公室/.test(
-      name,
-    )
-  ) {
-    return "location";
-  }
-  if (
-    /协议|备忘录|清单|质询函|动议|豁免书|副匙|说明书|硬盘|日志|凭条|副页|冻结指令|保证书|提单|秘钥|编码|U盘|U盾|反担保书|确认单|底稿|残卷|交割令|单据|存根|印章|私印/.test(
-      name,
-    )
-  ) {
-    return "artifact";
-  }
-  if (/资本|集团|环科|公司|银行|法院|委员会|律所|基金|执委会/.test(name)) {
-    return "faction";
-  }
-
-  if (rt === "organization" || rt === "faction" || rt === "group") {
+  // Strictly genre-agnostic type normalization (no hardcoded genre keyword regexes)
+  if (rt === "organization" || rt === "faction" || rt === "group" || rt === "guild") {
     return "faction";
   }
   if (
     rt === "document" ||
     rt === "item" ||
     rt === "artifact" ||
-    rt === "prop"
+    rt === "prop" ||
+    rt === "weapon"
   ) {
     return "artifact";
   }
-  if (rt === "location" || rt === "place" || rt === "stage") {
+  if (rt === "location" || rt === "place" || rt === "stage" || rt === "region") {
     return "location";
   }
-  if (rt === "concept") {
+  if (rt === "concept" || rt === "rule" || rt === "system") {
     return "concept";
   }
   if (VALID_ENTITY_TYPES.has(rt as EntityType)) {
@@ -120,18 +104,10 @@ export function inferCanonicalEntityType(
 
 export function isDisposablePaperArtifactName(
   id: string,
-  name: string,
+  _name: string,
 ): boolean {
   const lowerId = (id ?? "").toLowerCase();
-  if (lowerId.startsWith("ent_") || lowerId.startsWith("doc_")) {
-    if (
-      /凭条|回执|确认单|签到|初稿|传真|流水单据|申报|通知|副本/.test(name) &&
-      !/A-7|B9|私印|第七鉴证章|血印/.test(name)
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return lowerId.startsWith("tmp_") || lowerId.startsWith("disposable_");
 }
 
 export function normalizeCanonicalPredicate(
@@ -1321,6 +1297,7 @@ export class NovelSqliteStore {
             note: upd.note,
             evidenceQuote: upd.evidenceQuote,
             statusAfter: "open",
+            revealStageAfter: upd.revealStageAfter ?? "seeded",
           },
         ],
       };
@@ -1348,11 +1325,16 @@ export class NovelSqliteStore {
     }
 
     target.status = nextStatus;
+    const inferredStage =
+      upd.revealStageAfter ??
+      (nextStatus === "paid_off" ? "confirmed" : "noticed");
+    target.revealStage = inferredStage;
     target.updates.push({
       chapter: chapterNumber,
       note: upd.note,
       evidenceQuote: upd.evidenceQuote,
       statusAfter: nextStatus,
+      revealStageAfter: inferredStage,
     });
     this.upsertForeshadowingInTx(target);
   }

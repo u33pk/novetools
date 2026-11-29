@@ -14,6 +14,24 @@ export interface BookDeterministicMetrics {
   avgModifierStackPer1k: number;
   avgIntensifierPer1k: number;
   avgMelodramaVerbPer1k: number;
+  avgDecorativeNumberPer1k?: number;
+  totalExpositionDumps?: number;
+  /** P2 Three-Track metrics */
+  maxConsecutiveHighIntensity?: number;
+  aftershockCoverage?: {
+    triggeredCount: number;
+    metabolizedWithin2ChaptersCount: number;
+    avgLagChapters: number;
+  };
+  confirmedRevealReplayHits?: number;
+  costlyChoiceChapterCount?: number;
+  characterChoiceSimChapterCount?: number;
+  genderPronounDriftWarnings?: Array<{
+    entityName: string;
+    expectedGender: "male" | "female";
+    chapterNumber: number;
+    excerpt: string;
+  }>;
   metaLeakChapters: Array<{ chapterNumber: number; excerpts: string[] }>;
   timeJumpHookCollisions: Array<{
     prevChapter: number;
@@ -207,6 +225,8 @@ export function evaluateBookDeterministicMetrics(
   let totalMod1k = 0;
   let totalInt1k = 0;
   let totalMelo1k = 0;
+  let totalDecoNum1k = 0;
+  let totalExpositionDumps = 0;
   let onomatopoeiaOpeningCount = 0;
   let scenerySummaryEndingCount = 0;
   let cardDatedCount = 0;
@@ -237,6 +257,8 @@ export function evaluateBookDeterministicMetrics(
     totalMod1k += report.modifierStackPerThousandWords ?? 0;
     totalInt1k += report.intensifierPerThousandWords ?? 0;
     totalMelo1k += report.melodramaVerbPerThousandWords ?? 0;
+    totalDecoNum1k += report.decorativeNumberPerThousandWords ?? 0;
+    totalExpositionDumps += report.expositionDumpCount ?? 0;
 
     if (ch.wordCount > Math.round(targetWordRange[1] * 1.2)) {
       wordCountOverflowChapters.push(ch.chapterNumber);
@@ -363,6 +385,7 @@ export function evaluateBookDeterministicMetrics(
   const avgModifierStackPer1k = Math.round((totalMod1k / n) * 100) / 100;
   const avgIntensifierPer1k = Math.round((totalInt1k / n) * 100) / 100;
   const avgMelodramaVerbPer1k = Math.round((totalMelo1k / n) * 100) / 100;
+  const avgDecorativeNumberPer1k = Math.round((totalDecoNum1k / n) * 100) / 100;
   const cardDayMatchRate =
     cardDatedCount > 0 ? Math.round((cardDayMatched / cardDatedCount) * 100) / 100 : 1;
 
@@ -467,6 +490,204 @@ export function evaluateBookDeterministicMetrics(
       `高频复用词：${wildPropSpams.slice(0, 3).map((w) => `${w.phrase}(${w.chapterCount}/${n}章)`).join("、")}`,
     );
   }
+  if (avgDecorativeNumberPer1k > 0.6) {
+    addDeduction(
+      "装饰性工程数字过载",
+      Math.min(0.7, (avgDecorativeNumberPer1k - 0.6) * 0.5),
+      `全书均值 ${avgDecorativeNumberPer1k}/千字（如几何角度、拆帧读秒、尺分测量，破坏沉浸感）`,
+    );
+  }
+  if (totalExpositionDumps > Math.ceil(n * 0.35)) {
+    addDeduction(
+      "显式解说腔/复盘报告段落偏多",
+      Math.min(0.6, (totalExpositionDumps - Math.ceil(n * 0.35)) * 0.08),
+      `共检出 ${totalExpositionDumps} 段高密度因果/术语解说腔`,
+    );
+  }
+
+  // P2 Three-Track Deterministic Experience Metrics
+  let maxConsecutiveHighIntensity = 0;
+  let currentHighStreak = 0;
+  let costlyChoiceChapterCount = 0;
+  let characterChoiceSimChapterCount = 0;
+  const aftershockChaptersSet = new Set<number>();
+  const metabolizedDebtIdToChapter = new Map<string, number>();
+
+  for (const ch of chapters) {
+    const card = cardsByCh.get(ch.chapterNumber);
+    const committedRun = store
+      .listChapterRuns(ch.chapterNumber)
+      .find((r) => r.stage === "COMMITTED");
+    const intensity =
+      committedRun?.brief?.emotionTarget?.intensity ??
+      card?.emotionTarget?.intensity ??
+      2;
+    const pacingRole =
+      committedRun?.brief?.chapterTarget.pacingRole ?? card?.pacingRole;
+    const primaryGoal = committedRun?.brief?.chapterTarget.primaryExperienceGoal;
+    const isBreather =
+      primaryGoal === "process_aftershock" ||
+      primaryGoal === "slice_of_life" ||
+      primaryGoal === "farewell" ||
+      pacingRole === "aftermath" ||
+      pacingRole === "daily_breather";
+
+    if (!isBreather && (intensity >= 4 || pacingRole === "climax_cluster")) {
+      currentHighStreak += 1;
+      if (currentHighStreak > maxConsecutiveHighIntensity) {
+        maxConsecutiveHighIntensity = currentHighStreak;
+      }
+    } else {
+      currentHighStreak = 0;
+    }
+
+    if (
+      primaryGoal === "process_aftershock" ||
+      primaryGoal === "farewell" ||
+      pacingRole === "aftermath" ||
+      (committedRun?.memoryProposal?.metabolizedAftershockIds?.length ?? 0) > 0
+    ) {
+      aftershockChaptersSet.add(ch.chapterNumber);
+    }
+    for (const debtId of committedRun?.memoryProposal?.metabolizedAftershockIds ?? []) {
+      if (!metabolizedDebtIdToChapter.has(debtId)) {
+        metabolizedDebtIdToChapter.set(debtId, ch.chapterNumber);
+      }
+    }
+    if ((committedRun?.memoryProposal?.characterArcShifts?.length ?? 0) > 0) {
+      costlyChoiceChapterCount += 1;
+    }
+    if (
+      (committedRun?.characterChoiceSims?.length ?? 0) > 0 ||
+      (committedRun?.brief?.characterChoiceSims?.length ?? 0) > 0
+    ) {
+      characterChoiceSimChapterCount += 1;
+    }
+  }
+
+  // Aftershock coverage: major death/betrayal/collapse events (weight >= 3) followed by aftermath within 1-2 chapters
+  const allEvents = store.listTimelineEvents([1, chapters[chapters.length - 1]!.chapterNumber]);
+  const majorShockEvents = allEvents.filter(
+    (ev) =>
+      ev.weight >= 3 &&
+      /(?:身死|死亡|阵亡|殉|伏诛|击杀|出局|回收|背叛|陷害|崩塌|决裂|败露|重伤|误杀)/.test(
+        ev.summary,
+      ),
+  );
+  let metabolizedWithin2Count = 0;
+  let totalLag = 0;
+  let lagSamples = 0;
+  for (const ev of majorShockEvents) {
+    const explicitCh = metabolizedDebtIdToChapter.get(`aftershock_${ev.id}`);
+    let digestedCh = explicitCh;
+    if (digestedCh === undefined) {
+      for (const ac of Array.from(aftershockChaptersSet).sort((a, b) => a - b)) {
+        if (ac > ev.chapter && ac <= ev.chapter + 2) {
+          digestedCh = ac;
+          break;
+        }
+      }
+    }
+    if (digestedCh !== undefined && digestedCh - ev.chapter <= 2) {
+      metabolizedWithin2Count += 1;
+      totalLag += Math.max(0, digestedCh - ev.chapter);
+      lagSamples += 1;
+    }
+  }
+  const aftershockCoverage = {
+    triggeredCount: majorShockEvents.length,
+    metabolizedWithin2ChaptersCount: metabolizedWithin2Count,
+    avgLagChapters:
+      lagSamples > 0 ? Math.round((totalLag / lagSamples) * 100) / 100 : 0,
+  };
+
+  // Confirmed reveal replay detector: counts foreshadowing items updated again as public re-adjudication after already confirmed/paid_off
+  let confirmedRevealReplayHits = 0;
+  const allForeshadowing = store.listForeshadowing();
+  for (const fs of allForeshadowing) {
+    let firstConfirmedCh: number | undefined;
+    for (const u of fs.updates ?? []) {
+      const isConf =
+        u.revealStageAfter === "confirmed" || u.statusAfter === "paid_off";
+      if (firstConfirmedCh === undefined) {
+        if (isConf) firstConfirmedCh = u.chapter;
+      } else if (
+        u.chapter > firstConfirmedCh &&
+        (u.revealStageAfter === "noticed" ||
+          u.revealStageAfter === "interpreted" ||
+          u.revealStageAfter === "confirmed" ||
+          /(?:再次|重新|公审|再度揭穿|重新验证)/.test(u.note))
+      ) {
+        confirmedRevealReplayHits += 1;
+      }
+    }
+  }
+
+  // Gender pronoun drift detector (checks entities explicitly annotated with gender or [男]/[女] in briefCard)
+  const genderPronounDriftWarnings: NonNullable<
+    BookDeterministicMetrics["genderPronounDriftWarnings"]
+  > = [];
+  const genderedChars = entities
+    .filter((e) => e.type === "character" && e.canonicalName.length >= 2)
+    .map((e) => {
+      const deepCard = profile?.characterCards?.find(
+        (c) => c.entityId === e.id || c.name === e.canonicalName,
+      );
+      const explicitGender =
+        deepCard?.gender ??
+        e.gender ??
+        (e.briefCard.includes("[男]")
+          ? "male"
+          : e.briefCard.includes("[女]")
+            ? "female"
+            : undefined);
+      return explicitGender === "male" || explicitGender === "female"
+        ? { name: e.canonicalName, gender: explicitGender as "male" | "female" }
+        : undefined;
+    })
+    .filter((x): x is { name: string; gender: "male" | "female" } => Boolean(x));
+
+  for (const ch of chapters) {
+    if (genderPronounDriftWarnings.length >= 12) break;
+    const paras = getBodyParagraphs(ch.content);
+    for (const para of paras) {
+      if (genderPronounDriftWarnings.length >= 12) break;
+      for (const gc of genderedChars) {
+        if (!para.includes(gc.name)) continue;
+        // Look at immediate 18-char clause right after character name as subject (avoid multi-character dialogue mix)
+        const escaped = gc.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const wrongPronoun = gc.gender === "male" ? "她" : "他";
+        const wrongRe = new RegExp(
+          `${escaped}[^。！？\\n“”]{0,12}[，,]${wrongPronoun}(?:[一-龥]{1,6})`,
+        );
+        const hit = wrongRe.exec(para);
+        if (hit) {
+          genderPronounDriftWarnings.push({
+            entityName: gc.name,
+            expectedGender: gc.gender,
+            chapterNumber: ch.chapterNumber,
+            excerpt: hit[0].slice(0, 32),
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  if (maxConsecutiveHighIntensity >= 5) {
+    addDeduction(
+      "连续高强度章节缺乏余波呼吸",
+      Math.min(0.6, (maxConsecutiveHighIntensity - 4) * 0.2),
+      `全书最长连续高强度连击 ${maxConsecutiveHighIntensity} 章（建议 <= 2~3 章插入 Sequel 余波/呼吸）`,
+    );
+  }
+  if (confirmedRevealReplayHits >= 2) {
+    addDeduction(
+      "已确认真相疑似重复公审/重播",
+      Math.min(0.8, confirmedRevealReplayHits * 0.25),
+      `检测到 ${confirmedRevealReplayHits} 处已确认伏笔在后续章节再次触发揭露/公审`,
+    );
+  }
 
   // Layer 3 Hard Ceiling Caps (木桶封顶律)
   let hardCeilingCap = 10.0;
@@ -507,6 +728,14 @@ export function evaluateBookDeterministicMetrics(
     avgModifierStackPer1k,
     avgIntensifierPer1k,
     avgMelodramaVerbPer1k,
+    avgDecorativeNumberPer1k,
+    totalExpositionDumps,
+    maxConsecutiveHighIntensity,
+    aftershockCoverage,
+    confirmedRevealReplayHits,
+    costlyChoiceChapterCount,
+    characterChoiceSimChapterCount,
+    genderPronounDriftWarnings,
     metaLeakChapters,
     timeJumpHookCollisions,
     calendarDiscontinuities,
@@ -596,12 +825,15 @@ export function buildCalibratedAuditRubricPrompt(
     "   - 检出 1 处潜台词变辩论赛/排比说教吵架（角色替作者剖析动机）: -0.5",
     "   - 检出 1 处跨章动作悬念蒸发或大跳步硬接前晚即时动作: -1.5",
     "   - 检出 1 处前后硬设定矛盾（道具来历互斥、年级错乱、同卷重复大场面如两次全校广播喊话）: -1.0",
-    "   - 检出 1 处极具留白张力/非套路生动对话或真实心动细节: +0.2（每章封顶 +0.2）",
+    "   - 检出 1 处同一真相/伪证反复公审重播（已确认底牌换批人重新科普验证）: -0.8",
+    "   - 检出 1 处世界观媒介严重失真（如 VR 网游玩家完全演成肉身真死的古装死士、毫无玩家利害与规则感）: -0.6",
+    "   - 检出 1 处极具留白张力/非套路生动对话或有真实代价的人物弧光抉择: +0.2（每章封顶 +0.2）",
     "4. Layer 1 程序确定性底座已测出以下不可篡改客观指标（占最终总分 40%）：",
     `   - 底座分：${deterministicReport.deterministicBaseScore}/10 | 木桶硬封顶：${deterministicReport.hardCeilingCap}/10`,
     `   - 均字数 ${deterministicReport.avgWordCount}（上限 ${deterministicReport.targetWordRange[1]}，超标 ${deterministicReport.wordCountOverflowChapters.length} 章）| 对白均值 ${Math.round(deterministicReport.avgDialogueRatio * 100)}%`,
-    `   - 多重定语 ${deterministicReport.avgModifierStackPer1k}/千字 | 程度副词 ${deterministicReport.avgIntensifierPer1k}/千字 | 高烈度动词 ${deterministicReport.avgMelodramaVerbPer1k}/千字`,
-    `   - 元话术泄露 ${deterministicReport.metaLeakChapters.length} 章 | 跳步断层 ${deterministicReport.timeJumpHookCollisions.length} 处 | 日历断层 ${deterministicReport.calendarDiscontinuities.length} 处`,
+    `   - 多重定语 ${deterministicReport.avgModifierStackPer1k}/千字 | 程度副词 ${deterministicReport.avgIntensifierPer1k}/千字 | 高烈度动词 ${deterministicReport.avgMelodramaVerbPer1k}/千字 | 装饰数字 ${deterministicReport.avgDecorativeNumberPer1k ?? 0}/千字 | 解说腔 ${deterministicReport.totalExpositionDumps ?? 0} 段`,
+    `   - 三轨体验指标：最长高强度连击 ${deterministicReport.maxConsecutiveHighIntensity ?? 0} 章 | 余波 2 章内消化 ${deterministicReport.aftershockCoverage?.metabolizedWithin2ChaptersCount ?? 0}/${deterministicReport.aftershockCoverage?.triggeredCount ?? 0} | 已确认揭示重播 ${deterministicReport.confirmedRevealReplayHits ?? 0} 次 | 角色预演 ${deterministicReport.characterChoiceSimChapterCount ?? 0} 章 | 有代价弧光记录 ${deterministicReport.costlyChoiceChapterCount ?? 0} 章`,
+    `   - 元话术泄露 ${deterministicReport.metaLeakChapters.length} 章 | 跳步断层 ${deterministicReport.timeJumpHookCollisions.length} 处 | 日历断层 ${deterministicReport.calendarDiscontinuities.length} 处 | 性别代词漂移告警 ${deterministicReport.genderPronounDriftWarnings?.length ?? 0} 处`,
     ...(deterministicReport.ceilingReasons.length > 0
       ? [`   - 生效封顶项：${deterministicReport.ceilingReasons.join("；")}`]
       : []),

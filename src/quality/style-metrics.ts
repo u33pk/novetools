@@ -6,6 +6,8 @@ import type {
   ProseQualityReport,
 } from "../domain/index.js";
 import {
+  DECORATIVE_NUMBER_RULES,
+  detectExpositionDumps,
   detectMetaLeaks,
   FREQUENCY_CAPPED_CLICHES,
   INTENSIFIER_WORDS,
@@ -48,6 +50,9 @@ export class ProseStyleScanner {
         clicheCount: 0,
         clichePerThousandWords: 0,
         pathologicalNumberCount: 0,
+        decorativeNumberCount: 0,
+        decorativeNumberPerThousandWords: 0,
+        expositionDumpCount: 0,
         bannedPatternHits: 0,
         sentenceLengthStdDev: 0,
         singleSentenceParagraphRatio: 0,
@@ -168,6 +173,56 @@ export class ProseStyleScanner {
           });
         }
       }
+    }
+
+    // 3.2 装饰性工程数字扫描（区分决策数字 vs 装饰性角度/拆帧/尺分参数）
+    let decorativeNumberCount = 0;
+    if (!options.isHardSciFiTechnicalExcerpt) {
+      for (const rule of DECORATIVE_NUMBER_RULES) {
+        const regex = new RegExp(rule.regex.source, rule.regex.flags);
+        let match: RegExpExecArray | null;
+        while ((match = regex.exec(text)) !== null) {
+          decorativeNumberCount++;
+          if (decorativeNumberCount <= 6) {
+            const lineStart = Math.max(0, text.lastIndexOf("\n", match.index) + 1);
+            const sentStart = Math.max(
+              lineStart,
+              text.lastIndexOf("。", match.index) + 1,
+            );
+            const sentEnd = Math.min(
+              text.length,
+              Math.max(match.index + match[0].length + 12, text.indexOf("。", match.index) + 1 || text.length),
+            );
+            const snippet = text
+              .slice(sentStart, Math.min(sentEnd, sentStart + 90))
+              .trim();
+            offendingSpans.push({
+              start: match.index,
+              end: match.index + match[0].length,
+              originalText: snippet || match[0],
+              category: "decorative_number",
+              severity: rule.severity,
+              diagnostic: rule.diagnostic,
+            });
+          }
+        }
+      }
+    }
+    const decorativeNumberPerThousandWords =
+      Math.round((decorativeNumberCount / thousandWords) * 10) / 10;
+
+    // 3.3 显式解说腔/复盘报告段落检测（供 StyleEditor 执行 exposition_to_subtext）
+    const expositionHits = detectExpositionDumps(text);
+    const expositionDumpCount = expositionHits.length;
+    for (const hit of expositionHits.slice(0, 4)) {
+      offendingSpans.push({
+        start: hit.start,
+        end: hit.end,
+        originalText: hit.text.slice(0, 220),
+        category: "exposition_dump",
+        severity: expositionDumpCount >= 2 ? "major" : "minor",
+        diagnostic: hit.diagnostic,
+      });
     }
 
     // 3.5 句法减负：多重定语堆砌检测 (只在叙述层检查，不误伤角色口语对白)
@@ -502,10 +557,15 @@ export class ProseStyleScanner {
       }
     }
 
+    const decorativeNumPenalty = Math.min(14, decorativeNumberCount * 3.5);
+    const expositionPenalty = Math.min(12, expositionDumpCount * 4);
+
     const rawAiScore =
       metaPenalty +
       clicheScore +
       numberScore +
+      decorativeNumPenalty +
+      expositionPenalty +
       syntaxScore +
       modifierPenalty +
       intensifierPenalty +
@@ -522,7 +582,7 @@ export class ProseStyleScanner {
       `AI味与用力过猛指数：${aiToneScore}/100（${
         aiToneScore <= 22 ? "优秀，克制自然" : aiToneScore <= 42 ? "轻度AI/修饰过载" : "严重AI套路或用力过猛"
       }）`,
-      `字数：${wordCount}字${options.targetWordRange ? `（目标 ${options.targetWordRange[0]}~${options.targetWordRange[1]}）` : ""} | 口癖：${clichePerThousandWords}/千字（${clicheCount}处）| 元话术泄露：${metaHits.length}处`,
+      `字数：${wordCount}字${options.targetWordRange ? `（目标 ${options.targetWordRange[0]}~${options.targetWordRange[1]}）` : ""} | 口癖：${clichePerThousandWords}/千字（${clicheCount}处）| 装饰数字：${decorativeNumberPerThousandWords}/千字（${decorativeNumberCount}处）| 解说腔：${expositionDumpCount}段 | 元话术泄露：${metaHits.length}处`,
       `句法减负：多重定语 ${modifierStackPerThousandWords}/千字（${modifierStackCount}处）| 程度副词 ${intensifierPerThousandWords}/千字 | 高烈度动词 ${melodramaVerbPerThousandWords}/千字`,
       `节奏分布：句长均值 ${Math.round(meanLength)}，标准差 ${sentenceLengthStdDev} | 对白占比 ${Math.round(
         dialogueRatio * 100,
@@ -535,6 +595,9 @@ export class ProseStyleScanner {
       clicheCount,
       clichePerThousandWords,
       pathologicalNumberCount,
+      decorativeNumberCount,
+      decorativeNumberPerThousandWords,
+      expositionDumpCount,
       bannedPatternHits,
       sentenceLengthStdDev,
       singleSentenceParagraphRatio,

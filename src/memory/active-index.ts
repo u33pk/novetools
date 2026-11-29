@@ -1,10 +1,15 @@
 import type {
   ActiveIndexSnapshot,
+  AftershockDebt,
+  ConfirmedRevealRecord,
   ContextAndPipelineBudgets,
   EntityRecord,
+  ExpiredTimedRuleAlert,
   ForeshadowingRecord,
+  RevealLifecycleStage,
 } from "../domain/index.js";
 import { estimateTokens, type NovelSqliteStore } from "../storage/index.js";
+import { extractStoryMinutes, inferStoryPeriodOrder } from "./verifier.js";
 
 const TIER_WEIGHT: Record<EntityRecord["tier"], number> = {
   protagonist: 0,
@@ -241,10 +246,25 @@ export class ActiveIndexBuilder {
       })
       .slice(0, 28);
 
-    // Open / Hinted foreshadowing only
-    const openForeshadowing = this.store
-      .listForeshadowing()
-      .filter((f) => f.status === "open" || f.status === "hinted")
+    const allForeshadowing = this.store.listForeshadowing();
+
+    // Reconstruct foreshadowing status strictly as-of latestCh (supports accurate time-travel snapshots)
+    const inferStatusAsOf = (f: ForeshadowingRecord): ForeshadowingRecord["status"] => {
+      const upsAsOf = f.updates.filter((u) => u.chapter <= latestCh);
+      if (upsAsOf.length > 0) {
+        return upsAsOf[upsAsOf.length - 1]!.statusAfter;
+      }
+      if (f.updates.length === 0) return f.status;
+      return "open";
+    };
+
+    // Open / Hinted foreshadowing only (as of latestCh)
+    const openForeshadowing = allForeshadowing
+      .filter((f) => {
+        if (f.plantedChapter > latestCh) return false;
+        const st = inferStatusAsOf(f);
+        return st === "open" || st === "hinted";
+      })
       .sort((a, b) => {
         const prioDiff =
           PRIORITY_WEIGHT[a.priority] - PRIORITY_WEIGHT[b.priority];
@@ -252,6 +272,184 @@ export class ActiveIndexBuilder {
         return a.plantedChapter - b.plantedChapter;
       })
       .slice(0, 12);
+
+    // Book-wide confirmed reveals blacklist (prevents replaying already-adjudicated reveals)
+    const inferRevealStage = (f: ForeshadowingRecord): RevealLifecycleStage => {
+      if (latestCh <= 0) return "seeded";
+      const upsAsOf = f.updates.filter((u) => u.chapter <= latestCh);
+      const latestUp = upsAsOf.slice(-1)[0];
+      if (latestUp?.revealStageAfter) return latestUp.revealStageAfter;
+      const statusAsOf = inferStatusAsOf(f);
+      if (statusAsOf === "paid_off") return "confirmed";
+      if (
+        latestUp &&
+        /揭穿|证实|坐实|公审|曝光|拆穿|定罪|铁证|兑现|撕开/.test(latestUp.note)
+      ) {
+        return "confirmed";
+      }
+      if (statusAsOf === "hinted" && upsAsOf.length > 0) return "noticed";
+      return "seeded";
+    };
+
+    const confirmedReveals: ConfirmedRevealRecord[] = [];
+    if (latestCh > 0) {
+      for (const f of allForeshadowing) {
+        if (f.plantedChapter > latestCh) continue;
+        const statusAsOf = inferStatusAsOf(f);
+        if (statusAsOf === "abandoned") continue;
+        const stage = inferRevealStage(f);
+        if (
+          stage === "confirmed" ||
+          stage === "acted_upon" ||
+          stage === "metabolized"
+        ) {
+          const relevantUpdates = f.updates.filter((u) => u.chapter <= latestCh);
+          const confirmCh =
+            relevantUpdates.length > 0
+              ? relevantUpdates[relevantUpdates.length - 1]!.chapter
+              : f.plantedChapter;
+          if (confirmCh <= 0 || confirmCh > latestCh) continue;
+          confirmedReveals.push({
+            id: f.id,
+            title: f.title,
+            confirmedChapter: confirmCh,
+            stage,
+            semanticSummary: (
+              relevantUpdates[relevantUpdates.length - 1]?.note ||
+              f.underlyingTruth ||
+              f.plantedSummary
+            ).slice(0, 72),
+          });
+        }
+      }
+    }
+    confirmedReveals.sort((a, b) => b.confirmedChapter - a.confirmedChapter);
+
+    // Derive pending Scene-Sequel AftershockDebts: prefer structured `ev.shockType`, fallback to weight>=3
+    const pendingAftershockDebts: AftershockDebt[] = [];
+    if (latestCh > 0) {
+      const lookbackStart = Math.max(1, latestCh - 2);
+      const recentMajorEvents = this.store
+        .listTimelineEvents([lookbackStart, latestCh])
+        .filter((ev) =>
+          ev.shockType !== undefined
+            ? ev.shockType !== "none"
+            : ev.weight >= 3,
+        );
+
+      const metabolizedIds = new Set<string>();
+      const aftershockChapters = new Set<number>();
+      for (let ch = lookbackStart; ch <= latestCh; ch++) {
+        const committedRun = this.store
+          .listChapterRuns(ch)
+          .find((r) => r.stage === "COMMITTED");
+        for (const mid of committedRun?.memoryProposal?.metabolizedAftershockIds ?? []) {
+          metabolizedIds.add(mid);
+        }
+        const goal = committedRun?.brief?.chapterTarget.primaryExperienceGoal;
+        const hasAftershockScene =
+          goal === "process_aftershock" ||
+          goal === "farewell" ||
+          committedRun?.brief?.beats.scenes.some(
+            (s) => s.primaryExperienceGoal === "process_aftershock",
+          );
+        if (hasAftershockScene) {
+          aftershockChapters.add(ch);
+        }
+      }
+
+      for (const ev of recentMajorEvents) {
+        const debtId = `aftershock_${ev.id}`;
+        if (metabolizedIds.has(debtId)) continue;
+        const alreadyDigestedLater = Array.from(aftershockChapters).some(
+          (c) => c > ev.chapter,
+        );
+        if (alreadyDigestedLater) continue;
+        pendingAftershockDebts.push({
+          id: debtId,
+          triggerChapter: ev.chapter,
+          triggerSummary: ev.summary.slice(0, 72),
+          affectedEntityIds: ev.participantIds.slice(0, 5),
+          dueByChapter: ev.chapter + 2,
+          status: "pending",
+        });
+      }
+    }
+
+    // Count consecutive high-intensity chapters immediately preceding targetCh
+    let consecutiveHighIntensityCount = 0;
+    for (let ch = latestCh; ch >= Math.max(1, latestCh - 4); ch--) {
+      const committedRun = this.store
+        .listChapterRuns(ch)
+        .find((r) => r.stage === "COMMITTED");
+      const intensity = committedRun?.brief?.emotionTarget?.intensity ?? 0;
+      const pacingRole = committedRun?.brief?.chapterTarget.pacingRole;
+      const goal = committedRun?.brief?.chapterTarget.primaryExperienceGoal;
+      const isSequelOrBreather =
+        goal === "process_aftershock" ||
+        goal === "slice_of_life" ||
+        goal === "farewell" ||
+        pacingRole === "daily_breather" ||
+        pacingRole === "aftermath";
+      if (!isSequelOrBreather && (intensity >= 4 || pacingRole === "climax_cluster")) {
+        consecutiveHighIntensityCount += 1;
+      } else {
+        break;
+      }
+    }
+
+    // Derive expired timed-rule alerts (e.g. 1-hour corpse protection already elapsed)
+    const expiredTimedRuleAlerts: ExpiredTimedRuleAlert[] = [];
+    if (latestCh > 0 && lastChapterRecord?.storyTime) {
+      const curDay = lastChapterRecord.storyTime.day;
+      const curPeriod = inferStoryPeriodOrder(lastChapterRecord.storyTime);
+      for (const ent of allEntities) {
+        if (ent.type !== "character") continue;
+        const facts = this.store.listTemporalFacts({
+          subjectId: ent.id,
+          atChapter: latestCh,
+        });
+        const statusFact = facts.find((f) => f.predicate === "exists_status");
+        const isDead =
+          ent.lifecycle === "deceased" ||
+          statusFact?.value === "dead" ||
+          statusFact?.value === "deceased";
+        if (!isDead || !statusFact) continue;
+        const deathCh = statusFact.validFromChapter;
+        if (deathCh <= 0 || deathCh > latestCh) continue;
+        const deathChapterRec = this.store.getChapter(deathCh);
+        if (!deathChapterRec?.storyTime) continue;
+        const deathDay = deathChapterRec.storyTime.day;
+        const deathMin = extractStoryMinutes(deathChapterRec.storyTime);
+        const curMin = extractStoryMinutes(lastChapterRecord.storyTime);
+        const deathPeriod = inferStoryPeriodOrder(deathChapterRec.storyTime);
+        const minuteDiff =
+          curDay === deathDay && curMin !== undefined && deathMin !== undefined
+            ? curMin - deathMin
+            : undefined;
+        const isElapsed =
+          curDay > deathDay ||
+          (minuteDiff !== undefined
+            ? minuteDiff >= 60
+            : curDay === deathDay && curPeriod - deathPeriod >= 2);
+        if (isElapsed) {
+          const dayDiff = curDay - deathDay;
+          const elapsedDesc =
+            dayDiff >= 1
+              ? `已过去至少 ${dayDiff} 天（远超 1 小时）`
+              : minuteDiff !== undefined
+                ? `已过去约 ${minuteDiff} 分钟（已满 1 小时）`
+                : "已跨过数个时辰（远超 1 小时）";
+          expiredTimedRuleAlerts.push({
+            entityId: ent.id,
+            entityName: ent.canonicalName,
+            deathChapter: deathCh,
+            deathStoryTimeLabel: deathChapterRec.storyTime.label || `第${deathDay}天`,
+            alertText: `【${ent.canonicalName}】已于第 ${deathCh} 章（${deathChapterRec.storyTime.label}）阵亡/出局，距今${elapsedDesc}——其 1 小时尸体保护期早已届满失效（若副本/世界规则规定期满系统回收并移出副本，则其尸体早已消失且本人已出局无法重进），严禁再写保护期倒计时或遗体仍在现场！`,
+          });
+        }
+      }
+    }
 
     const scaleAlerts = this.store.getScaleAlerts();
 
@@ -281,12 +479,17 @@ export class ActiveIndexBuilder {
         id: f.id,
         title: f.title,
         priority: f.priority,
-        status: f.status,
+        status: inferStatusAsOf(f),
+        revealStage: inferRevealStage(f),
         plantedChapter: f.plantedChapter,
         plantedSummary: f.isMisdirection
           ? `${f.plantedSummary} [表面误导线索${f.underlyingTruth ? `·后台真实底牌: ${f.underlyingTruth}` : ""}]`
           : f.plantedSummary,
       })),
+      confirmedReveals: confirmedReveals.slice(0, 10),
+      pendingAftershockDebts: pendingAftershockDebts.slice(0, 4),
+      consecutiveHighIntensityCount,
+      expiredTimedRuleAlerts: expiredTimedRuleAlerts.slice(0, 6),
       scaleAlerts,
       tokenEstimate: 0,
     };

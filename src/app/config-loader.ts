@@ -149,6 +149,15 @@ export const DEFAULT_NOVE_CONFIG: NoveConfig = {
     enableTierBProseChunks: false,
     batchSize: 16,
   },
+  decision: {
+    enabled: false,
+    provider: "systemone",
+    baseUrl: "https://opencode.ai/inference/go/systemone/v1/systemone",
+    apiKey: "YOUR_OPENCODE_API_KEY_HERE",
+    apiKeyEnv: "OPENCODE_API_KEY",
+    modelId: "jev-1.14",
+    timeoutMs: 12000,
+  },
   budgets: {
     constitutionMaxTokens: 1200,
     activeIndexMaxTokens: 2500,
@@ -235,6 +244,10 @@ export function loadOrInitNoveConfig(options?: {
     embedding: {
       ...DEFAULT_NOVE_CONFIG.embedding,
       ...raw.embedding,
+    },
+    decision: {
+      ...DEFAULT_NOVE_CONFIG.decision!,
+      ...raw.decision,
     },
     budgets: {
       ...DEFAULT_NOVE_CONFIG.budgets,

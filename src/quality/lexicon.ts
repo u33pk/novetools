@@ -144,8 +144,8 @@ export const META_LEAK_RULES: Array<{
 }> = [
   {
     name: "volume_or_book_end_meta",
-    regex: /(?:^|\n)\s*(?:第[零一二三四五六七八九十百千\d]+卷完|本卷终|全书完|正文完|本章完)[。！!.\s]*(?:\n|$)/g,
-    diagnostic: "正文泄露AI章节/卷末元标记（本卷终/第X卷完），严禁出现在小说正文中",
+    regex: /(?:^|\n)\s*(?:第[零一二三四五六七八九十百千\d]+(?:卷|部|篇|幕)(?:完|终|结束)|本(?:卷|书|章)(?:完|终)|全书(?:完|终)|正文(?:完|终)|(?:卷|书|章)终|【(?:本卷终|全书完|本章完|未完待续)】|（(?:本卷终|全书完|完)）)[。！!.\s]*(?:\n|$)/g,
+    diagnostic: "正文泄露AI章节/卷末元标记（本卷终/第一卷终/第X卷完），严禁出现在小说正文中",
   },
   {
     name: "assistant_task_prompt_meta",
@@ -185,6 +185,8 @@ export interface PatternRule {
   category:
     | "cliche"
     | "pathological_number"
+    | "decorative_number"
+    | "exposition_dump"
     | "preachy_narrator"
     | "repetitive_syntax"
     | "modifier_overload";
@@ -273,3 +275,76 @@ export const PATHOLOGICAL_PRECISION_RULES: PatternRule[] = [
     diagnostic: "非必要精准到分钟的钟点报时，带有公文或实验报告腔调",
   },
 ];
+
+/**
+ * Decorative engineering numbers (P1 ReaderLoadBudget):
+ * Distinguishes operative numbers (remaining knives, countdown before shield breaks)
+ * from decorative precision (exact geometric angles, decimal-second skill windups, ruler fractions).
+ */
+export const DECORATIVE_NUMBER_RULES: PatternRule[] = [
+  {
+    name: "decorative_angle_precision",
+    category: "decorative_number",
+    regex: /(?:(?:下倾|倾斜|偏角|斜向|斜角|仰角|俯刺)[约莫整整]?(?:[一二三四五六七八九十\d]{1,3}度)|(?:[一二三四五六七八九十\d]{1,3}度)的?(?:倾角|斜角|下倾|偏角|仰角|俯刺|斜孔))/g,
+    severity: "major",
+    diagnostic: "装饰性几何角度数字（如'三十度倾角/下倾四十五度'），属于后台策划参数而非自然体感，请改用肉眼可见的方位/力道白描",
+  },
+  {
+    name: "decorative_decimal_seconds",
+    category: "decorative_number",
+    regex: /(?:[零一二三四五六七八九\d]+点[零一二三四五六七八九\d]+秒|[\d]+\.[\d]+秒|两秒沉默判定|极短前摇|时间窗口|硬直判定)/g,
+    severity: "major",
+    diagnostic: "游戏拆帧/秒表量化腔（如'零点一五秒前摇/一点二秒'），破坏文学沉浸感，请改为呼吸、衣角、剑势微顿等体感表达",
+  },
+  {
+    name: "decorative_ruler_fractions",
+    category: "decorative_number",
+    regex: /(?:[一二三四五六七八九十\d]+丈[一二三四五六七八九十\d]+尺|[一二三四五六七八九十\d]+尺[一二三四五六七八九十\d]+寸|[一二三四五六七八九十\d]+寸[一二三四五六七八九十\d]+分)/g,
+    severity: "minor",
+    diagnostic: "过度精细的尺丈寸分测量数字（如'两尺七寸/三寸七分'），请简化为大致体感距离",
+  },
+];
+
+export interface ExpositionDumpHit {
+  start: number;
+  end: number;
+  text: string;
+  diagnostic: string;
+}
+
+// Strictly genre-agnostic explicit logic-lecture connectors (deep semantic exposition detection is handled by System One DecisionProvider)
+const EXPOSITION_LOGIC_MARKERS_RE =
+  /(?:因为|所以|因此|可见|由此可见|恰恰说明|足以证明|逻辑上|换言之|也就是说|本质上)/g;
+
+/**
+ * Pure-code deterministic baseline detector for paragraphs densely packed with explicit
+ * lecture connectors. Complex semantic exposition / jargon / medium drift is handled by
+ * `TypedDecisionProvider.scanProseParagraphsSemantically`.
+ */
+export function detectExpositionDumps(prose: string): ExpositionDumpHit[] {
+  const hits: ExpositionDumpHit[] = [];
+  const paragraphs = prose.split(/\n+/);
+  let cursor = 0;
+
+  for (const para of paragraphs) {
+    const start = prose.indexOf(para, cursor);
+    if (start === -1) continue;
+    cursor = start + para.length;
+    const trimmed = para.trim();
+    if (trimmed.length < 70) continue;
+
+    const matches = trimmed.match(EXPOSITION_LOGIC_MARKERS_RE);
+    const markerCount = matches ? matches.length : 0;
+
+    if (markerCount >= 3) {
+      hits.push({
+        start,
+        end: start + para.length,
+        text: trimmed,
+        diagnostic:
+          "段落密集堆砌因果解说连接词，存在替作者讲道理/复盘的倾向，请执行 exposition_to_subtext 手术：拆成短对白、停顿与具体动作留白",
+      });
+    }
+  }
+  return hits;
+}

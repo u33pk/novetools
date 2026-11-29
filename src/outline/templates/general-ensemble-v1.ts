@@ -199,10 +199,10 @@ export const GENERAL_ENSEMBLE_V1_TEMPLATE: GenreBeatTemplate = {
     {
       beatId: "clue_convergence_before_duel",
       orderIndex: 6,
-      name: "决战前夜线索拼合与底牌摊明",
+      name: "决战前夜价值观对撞与带代价抉择",
       relativeWindow: [0.68, 0.82],
       narrativePurpose:
-        "前期散布在各章节的技能破绽、物品出处、时间差与外观痕迹逐步汇流，有心人看穿两家各自真正的算盘；两位顶级高手在明知背后暗流汹涌的情况下，仍各自带着自己的执念与杀招赴约",
+        "前期线索汇流后严禁再次公审复述，而是把真相转化为刺向两位顶级高手的价值观与现实筹码两难；严格贴合作者给定的世界媒介与时间跨度，在高压间歇留出对峙试心与情绪余波，让人物做出不够完美却有血有肉的抉择",
       requiredDeltaPatterns: [
         {
           dimension: "knowledge",
@@ -212,12 +212,12 @@ export const GENERAL_ENSEMBLE_V1_TEMPLATE: GenreBeatTemplate = {
         },
       ],
       emotionTarget: {
-        primaryEmotion: "宿命对撞与寒光出鞘",
-        intensityRange: [4, 5],
-        readerPayoff: "前期零散线索严丝合缝闭环，决战张力拉到极点",
+        primaryEmotion: "宿命对撞与人心试探",
+        intensityRange: [3, 4],
+        readerPayoff: "真相关闭旧退路、迫使人物直面自己的内在误区与代价",
       },
-      stageHint: "山道阻击点、山门前夜营地或绝壁亭台",
-      antiPatterns: ["临时抛出前面没铺垫的新设定破局"],
+      stageHint: "渡口破酒棚、雪夜驿站或山道营地",
+      antiPatterns: ["把已确认的旧证据重新科普公审一遍", "主角全程正确零挣扎"],
     },
     {
       beatId: "grand_duel_climax",
@@ -244,10 +244,10 @@ export const GENERAL_ENSEMBLE_V1_TEMPLATE: GenreBeatTemplate = {
     {
       beatId: "jianghu_aftermath_and_echo",
       orderIndex: 8,
-      name: "尘埃落定与江湖余响",
+      name: "尘埃落定、现实代价与江湖余响",
       relativeWindow: [0.94, 1.0],
       narrativePurpose:
-        "交代一小时尸体保护期结束或战局尘埃落定后的各方结局、阴谋代价与存活角色的江湖去向，以克制而有余味的武侠落笔收束全卷",
+        "严禁在收官章重新复述已破译的阴谋细节与机关参数；聚焦战后损耗、余波承责、阵营/公会洗牌、弃置旧立场付出的真实代价与后续去向，以克制有后劲的白描收束全卷",
       requiredDeltaPatterns: [
         {
           dimension: "standing",
@@ -256,12 +256,12 @@ export const GENERAL_ENSEMBLE_V1_TEMPLATE: GenreBeatTemplate = {
         },
       ],
       emotionTarget: {
-        primaryEmotion: "江湖苍凉与余韵悠长",
+        primaryEmotion: "江湖苍凉、承责与余韵悠长",
         intensityRange: [2, 3],
-        readerPayoff: "全卷两家阴谋与核心伏笔干净闭环，余味绵长",
+        readerPayoff: "刀剑之后仍要活下去的人情重量与留白余韵",
       },
       stageHint: "战后残台、清晨酒肆或登出前的江湖一角",
-      antiPatterns: ["强行拔高说教式总结", "遗漏关键暗线收尾"],
+      antiPatterns: ["找配角在结尾重新科普全书谜底", "强行拔高说教式总结", "零代价潇洒离场"],
     },
   ],
 };

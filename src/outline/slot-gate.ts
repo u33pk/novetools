@@ -190,7 +190,10 @@ function parseArcCalendarMonth(label?: string): number | undefined {
   const timeHorizon = profile.timeHorizon ?? draft.bookRoadmap.timeHorizon;
   const hasTimeHorizon = Boolean(
     timeHorizon &&
-      timeHorizon.estimatedTotalDays >= 1 &&
+      timeHorizon.totalValue > 0 &&
+      (timeHorizon.unit === "hours"
+        ? timeHorizon.estimatedTotalDays > 0
+        : timeHorizon.estimatedTotalDays >= 1) &&
       timeHorizon.startCalendarLabel?.trim(),
   );
   const arcsHaveTimeBudget = firstTwoArcs.every(

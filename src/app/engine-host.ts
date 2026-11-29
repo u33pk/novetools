@@ -23,6 +23,10 @@ import type {
   WorkspaceSyncFacade,
   WorkspaceSyncReport,
 } from "../domain/index.js";
+import {
+  createDecisionProvider,
+  type TypedDecisionProvider,
+} from "../decision/index.js";
 import { DerivedEmbeddingIndexer } from "../embedding/index.js";
 import { MemoryService } from "../memory/index.js";
 import {
@@ -39,6 +43,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
   readonly store: NovelSqliteStore;
   readonly outboxProjector: OutboxProjector;
   readonly embeddingIndexer: DerivedEmbeddingIndexer;
+  readonly decisionProvider: TypedDecisionProvider;
   readonly memoryService: MemoryService;
   readonly contextCompiler: ContextCompiler;
   readonly modelRuntime: NovelModelRuntime;
@@ -80,6 +85,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
       this.store,
       this.config.embedding,
     );
+    this.decisionProvider = createDecisionProvider(this.config.decision);
     this.memoryService = new MemoryService(
       this.store,
       this.embeddingIndexer,
@@ -102,6 +108,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
       this.embeddingIndexer,
       this.eventBus,
       this.config,
+      this.decisionProvider,
     );
     this.chapterMachine = new ChapterStateMachine(
       this.store,
@@ -113,6 +120,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
       this.eventBus,
       this.config,
       this.blueprintMachine,
+      this.decisionProvider,
     );
     this.dreamingMachine = new DreamingStateMachine(
       this.store,

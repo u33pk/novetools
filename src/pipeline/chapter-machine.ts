@@ -5,11 +5,14 @@ import type {
   AuditReport,
   AuditViolation,
   ChapterDraftPayload,
+  ChapterOutlineCard,
   ChapterRecord,
   ChapterRunRecord,
   ChapterRunStage,
+  CharacterChoiceSimResult,
   NoveConfig,
 } from "../domain/index.js";
+import type { TypedDecisionProvider } from "../decision/index.js";
 import type { DerivedEmbeddingIndexer } from "../embedding/index.js";
 import type { MemoryService } from "../memory/index.js";
 import {
@@ -31,7 +34,11 @@ import {
   createToolOutputGuardrailHook,
   createWriterReadOnlyTools,
 } from "../tools/index.js";
-import { detectMetaLeaks, ProseStyleScanner } from "../quality/index.js";
+import {
+  applySafeStyleReplacements,
+  detectMetaLeaks,
+  ProseStyleScanner,
+} from "../quality/index.js";
 import type { BlueprintStateMachine } from "./blueprint-machine.js";
 import type { EngineEventBus } from "./event-bus.js";
 
@@ -48,6 +55,7 @@ export class ChapterStateMachine {
     private readonly eventBus: EngineEventBus,
     private readonly config: NoveConfig,
     private readonly blueprintMachine?: BlueprintStateMachine,
+    private readonly decisionProvider?: TypedDecisionProvider,
   ) {}
 
   private readonly styleScanner = new ProseStyleScanner();
@@ -235,6 +243,7 @@ export class ChapterStateMachine {
             const prevChNum = run.chapterNumber - 1;
             const prevChForGuard =
               prevChNum > 0 ? this.memory.getChapter(prevChNum) : undefined;
+            const activeSnapshot = this.memory.getActiveIndex(prevChNum);
             const hostRepetitionGuard =
               this.contextCompiler.repetitionAnalyzer.computeRepetitionGuard({
                 targetChapterNumber: run.chapterNumber,
@@ -249,10 +258,29 @@ export class ChapterStateMachine {
                 constitution: this.memory.getConstitution(),
                 stageCatalog: this.memory.getAuthorProfile()?.stageCatalog,
                 motifBudget: this.memory.getAuthorProfile()?.motifBudget,
+                confirmedReveals: activeSnapshot.confirmedReveals,
               });
+
+            // P2: Isolated single-round CharacterChoiceSimulation at key decision points (<=2 core characters)
+            const characterChoiceSims =
+              run.characterChoiceSims && run.characterChoiceSims.length > 0
+                ? run.characterChoiceSims
+                : await this.runKeyDecisionCharacterSims({
+                    targetChapterNumber: run.chapterNumber,
+                    prePlannedCard,
+                    pendingAftershockDebts: activeSnapshot.pendingAftershockDebts ?? [],
+                    prevChapter: prevChForGuard,
+                    runId: run.runId,
+                    signal,
+                  });
+            if (characterChoiceSims.length > 0) {
+              run.characterChoiceSims = characterChoiceSims;
+              this.store.saveChapterRun(run);
+            }
 
             const directorInput = this.contextCompiler.compileDirectorInput(
               run.chapterNumber,
+              { characterChoiceSims },
             );
             const brief = await this.roleRunner.runDirector({
               targetChapterNumber: run.chapterNumber,
@@ -266,6 +294,10 @@ export class ChapterStateMachine {
               onStream: (delta) => this.emitStreamDelta(run.runId, delta),
             });
             rejectionFeedbackForDirector = undefined;
+
+            if (characterChoiceSims.length > 0) {
+              brief.characterChoiceSims = characterChoiceSims;
+            }
 
             // 1. Force host hydration of prevExitState for Ch.2+ so Writer & Extractor never lose continuity or storyTime
             if (prevChForGuard?.exitAnchor) {
@@ -401,6 +433,37 @@ export class ChapterStateMachine {
               targetWordRange: run.brief?.chapterTarget?.targetWordRange,
               recentOpeningSnippets: recentOpenings,
             });
+
+            // System One semantic prose gate (e.g. jev-1.14): catches robotic jargon,
+            // exposition lectures, and world-medium drift that regex cannot distinguish.
+            if (this.decisionProvider?.isEnabled()) {
+              const worldMediumAnchor =
+                this.memory.getAuthorProfile()?.readerContract?.worldMediumAnchor;
+              const semRes = await this.decisionProvider.scanProseParagraphsSemantically(
+                run.draft.content,
+                { worldMediumAnchor, maxChunks: 8 },
+                signal,
+              );
+              if (semRes) {
+                const existingStarts = new Set(
+                  qualityReport.offendingSpans.map((s) => s.start),
+                );
+                for (const sp of semRes.spans) {
+                  if (!existingStarts.has(sp.start)) {
+                    qualityReport.offendingSpans.push(sp);
+                    existingStarts.add(sp.start);
+                  }
+                }
+                if (semRes.auditorHints.length > 0) {
+                  qualityReport.semanticAuditorHints = semRes.auditorHints;
+                }
+                if (semRes.avgNaturalnessScore !== undefined) {
+                  qualityReport.semanticNaturalnessScore =
+                    semRes.avgNaturalnessScore;
+                }
+              }
+            }
+
             run.styleQualityReport = qualityReport;
             if (run.initialAiToneScore === undefined) {
               run.initialAiToneScore = qualityReport.aiToneScore;
@@ -439,24 +502,21 @@ export class ChapterStateMachine {
             });
             run.styleEditRound = (run.styleEditRound ?? 0) + 1;
 
-            let revisedContent = run.draft.content;
-            const appliedList = [...(run.styleReplacements ?? [])];
-            for (const rep of proposal.replacements) {
-              if (
-                rep.original &&
-                typeof rep.revised === "string" &&
-                revisedContent.includes(rep.original)
-              ) {
-                revisedContent = revisedContent.replaceAll(
-                  rep.original,
-                  rep.revised,
-                );
-                appliedList.push(rep);
-              }
-            }
-            // Strip excessive blank lines left after deleting meta-leak lines
-            revisedContent = revisedContent.replace(/\n{3,}/g, "\n\n").trim();
-            run.styleReplacements = appliedList;
+            const protectedEntityNames = this.store
+              .listEntities()
+              .filter((e) => e.type === "character")
+              .flatMap((e) => [e.canonicalName, ...(e.aliases ?? [])])
+              .filter((n) => n && n.trim().length >= 2);
+            const patchResult = applySafeStyleReplacements(
+              run.draft.content,
+              proposal.replacements,
+              protectedEntityNames,
+            );
+            const revisedContent = patchResult.content;
+            run.styleReplacements = [
+              ...(run.styleReplacements ?? []),
+              ...patchResult.applied,
+            ];
 
             run.draft = {
               ...run.draft,
@@ -1172,6 +1232,173 @@ export class ChapterStateMachine {
       interactionMode,
       signal,
     });
+  }
+
+  /**
+   * P2: Runs isolated single-round CharacterChoiceSimulation for 1-2 core characters
+   * at key decision points (high-intensity turns, aftermath/aftershock digestion,
+   * irreversible belief/relationship/vitality shifts, or dilemma chapters).
+   */
+  private async runKeyDecisionCharacterSims(input: {
+    targetChapterNumber: number;
+    prePlannedCard?: ChapterOutlineCard;
+    pendingAftershockDebts: Array<{
+      triggerChapter: number;
+      triggerSummary: string;
+      affectedEntityIds: string[];
+      dueByChapter: number;
+    }>;
+    prevChapter?: ChapterRecord;
+    runId: string;
+    signal?: AbortSignal;
+  }): Promise<CharacterChoiceSimResult[]> {
+    const authorProfile = this.memory.getAuthorProfile();
+    const cards = authorProfile?.characterCards ?? [];
+    if (cards.length === 0) return [];
+
+    const card = input.prePlannedCard;
+    const hasDueAftershock = input.pendingAftershockDebts.some(
+      (d) => input.targetChapterNumber >= d.dueByChapter,
+    );
+    const hasIrreversibleCoreDelta = (card?.plannedDeltas ?? []).some(
+      (d) =>
+        d.irreversibility === "irreversible" &&
+        (d.dimension === "belief" ||
+          d.dimension === "relationship" ||
+          d.dimension === "vitality"),
+    );
+    let isDecisionByCard =
+      card?.requiresCharacterSim === true ||
+      (card?.emotionTarget?.intensity ?? 0) >= 4 ||
+      card?.pacingRole === "climax_cluster" ||
+      card?.pacingRole === "aftermath";
+
+    if (
+      !hasDueAftershock &&
+      !hasIrreversibleCoreDelta &&
+      !isDecisionByCard &&
+      card &&
+      this.decisionProvider?.isEnabled()
+    ) {
+      const semChoice = await this.decisionProvider.shouldTriggerCharacterChoiceSim(
+        `第${input.targetChapterNumber}章《${card.workingTitle}》 冲突:${card.conflictType} 梗概:${card.summary}`,
+        input.signal,
+      );
+      if (semChoice?.trigger) {
+        isDecisionByCard = true;
+      }
+    }
+
+    if (!hasDueAftershock && !hasIrreversibleCoreDelta && !isDecisionByCard) {
+      return [];
+    }
+
+    // Select 1~2 core characters participating in this chapter (POV lead first, then focusCast/participants)
+    const preferredIds = [
+      ...(card?.povConfig?.povEntityId ? [card.povConfig.povEntityId] : []),
+      ...(card?.focusCastIds ?? []),
+      ...(card?.participantIds ?? []),
+      ...input.pendingAftershockDebts.flatMap((d) => d.affectedEntityIds),
+    ];
+    const selectedCards: typeof cards = [];
+    const seen = new Set<string>();
+    for (const pid of preferredIds) {
+      const match = cards.find((c) => c.entityId === pid);
+      if (match && !seen.has(match.entityId)) {
+        seen.add(match.entityId);
+        selectedCards.push(match);
+        if (selectedCards.length >= 2) break;
+      }
+    }
+    if (selectedCards.length === 0) {
+      const lead = cards.find((c) => c.roleType === "protagonist") ?? cards[0];
+      if (lead) selectedCards.push(lead);
+    }
+    if (selectedCards.length === 0) return [];
+
+    const prevChNum = input.targetChapterNumber - 1;
+    const recentDigests =
+      prevChNum > 0
+        ? this.memory.listChapterDigests([Math.max(1, prevChNum - 2), prevChNum])
+        : [];
+    const worldMediumAnchor = authorProfile?.readerContract?.worldMediumAnchor;
+    const openForeshadowing = this.store
+      .listForeshadowing()
+      .filter((f) => f.status !== "paid_off" && f.status !== "abandoned");
+
+    const currentSituation = [
+      card
+        ? `本章局势：《${card.workingTitle}》(${card.conflictType}) — ${card.summary}`
+        : `第 ${input.targetChapterNumber} 章关键局势转折`,
+      input.prevChapter
+        ? `上一章定格：${input.prevChapter.exitAnchor.ongoingAction}（情绪：${input.prevChapter.exitAnchor.emotionalTone}）`
+        : "全书开局初遇/对峙节点",
+      ...(input.pendingAftershockDebts.length > 0
+        ? [
+            `近期尚未消化的重创余波：${input.pendingAftershockDebts
+              .map((d) => `第${d.triggerChapter}章「${d.triggerSummary}」`)
+              .join("；")}`,
+          ]
+        : []),
+    ].join("\n");
+
+    const availableChoicesOrPressures =
+      card?.plannedDeltas && card.plannedDeltas.length > 0
+        ? card.plannedDeltas
+            .map(
+              (d) =>
+                `压力/抉择方向：${d.dimension} (${d.fromState} -> ${d.toState}，诱因：${d.costOrTrigger})`,
+            )
+            .join("；")
+        : "面临立场、信任与真实筹码的两难取舍";
+
+    return await Promise.all(
+      selectedCards.map(async (charCard) => {
+        const charFacts = this.store.listTemporalFacts({
+          subjectId: charCard.entityId,
+          atChapter: prevChNum,
+        });
+        const knownFactsForCharacter = [
+          ...charFacts
+            .filter((f) => f.predicate !== "custom_facet:character_loadout")
+            .slice(0, 8)
+            .map((f) => `${f.predicate}=${JSON.stringify(f.value)}`),
+          ...recentDigests.map(
+            (d) => `第${d.chapterNumber}章公开动态：${d.oneLineHook}`,
+          ),
+        ];
+
+        // Strictly withhold secrets this character has NOT confirmed yet
+        const knownText = charFacts
+          .filter((f) => f.predicate === "knows")
+          .map((f) => JSON.stringify(f.value))
+          .join(" ");
+        const explicitBlindspots = openForeshadowing
+          .filter(
+            (f) =>
+              f.revealStage !== "confirmed" &&
+              f.revealStage !== "acted_upon" &&
+              !knownText.includes(f.title),
+          )
+          .slice(0, 5)
+          .map(
+            (f) =>
+              `你目前并不知晓「${f.title}」的幕后底牌（只看到表面疑点，禁止开上帝视角全知推演）`,
+          );
+
+        return await this.roleRunner.runCharacterChoiceSimulation({
+          targetChapterNumber: input.targetChapterNumber,
+          character: charCard,
+          worldMediumAnchor,
+          currentSituation,
+          knownFactsForCharacter,
+          explicitBlindspots,
+          availableChoicesOrPressures,
+          signal: input.signal,
+          onStream: (delta) => this.emitStreamDelta(input.runId, delta),
+        });
+      }),
+    );
   }
 
   private requireRun(runId: string): ChapterRunRecord {

@@ -202,6 +202,91 @@ export function checkOutlineDryRun(
     }
   }
 
+  // 4.5 Three-Track pacing & Scene-Sequel checks (prevent high-intensity burnout & duplicate public reveals)
+  let consecutiveHighIntensity = 0;
+  for (const card of sortedCards) {
+    const intensity = card.emotionTarget?.intensity ?? 2;
+    const isBreather =
+      card.pacingRole === "aftermath" || card.pacingRole === "daily_breather";
+    if (!isBreather && (intensity >= 4 || card.pacingRole === "climax_cluster")) {
+      consecutiveHighIntensity += 1;
+      if (consecutiveHighIntensity >= 3) {
+        violations.push({
+          ruleId: "CONSECUTIVE_HIGH_INTENSITY_OVERLOAD",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `连续 ${consecutiveHighIntensity} 章维持高强度张力 (intensity>=4/climax_cluster) 且未穿插 aftermath 或 daily_breather 缓冲呼吸章，易造成读者认知疲劳，必须插入余波/试心/休整章`,
+        });
+      }
+    } else {
+      consecutiveHighIntensity = 0;
+    }
+  }
+
+  // Check major death/elimination has an aftermath/breather beat within 1~2 chapters
+  const DEATH_OR_EXIT_RE = /(?:阵亡|身死|死亡|击杀|伏诛|出局|被回收|淘汰|牺牲|殉)/;
+  for (let i = 0; i < sortedCards.length; i++) {
+    const card = sortedCards[i]!;
+    const hasMajorVitalityLoss =
+      (card.plannedDeltas ?? []).some(
+        (d) => d.dimension === "vitality" && d.irreversibility === "irreversible",
+      ) || DEATH_OR_EXIT_RE.test(`${card.workingTitle} ${card.summary}`);
+    if (!hasMajorVitalityLoss || i >= sortedCards.length - 1) continue;
+    const nextTwo = sortedCards.slice(i + 1, i + 3);
+    const hasSequelBeat = nextTwo.some(
+      (n) =>
+        n.pacingRole === "aftermath" ||
+        n.pacingRole === "daily_breather" ||
+        (n.emotionTarget?.intensity ?? 3) <= 3,
+    );
+    if (!hasSequelBeat) {
+      violations.push({
+        ruleId: "DEATH_WITHOUT_AFTERSHOCK_WINDOW",
+        chapterNumber: card.chapterNumber,
+        arcId: card.arcId,
+        severity: "warning",
+        message: `第 ${card.chapterNumber} 章出现重大折损/出局事件，但后续 1~2 章全为高烈度推进且无 aftermath/daily_breather 消化余波与人物反应`,
+      });
+    }
+  }
+
+  // Check duplicate major reveal/setpiece cards via structured keys first, then token overlap fallback
+  const seenRevealKeys = new Map<string, number>();
+  const seenSetpieceKeys = new Map<string, number>();
+  for (const card of sortedCards) {
+    const rKey = card.revealTopicKey?.trim().toLowerCase();
+    if (rKey) {
+      const prevCh = seenRevealKeys.get(rKey);
+      if (prevCh !== undefined && card.chapterNumber - prevCh > 1) {
+        violations.push({
+          ruleId: "DUPLICATE_MAJOR_REVEAL_CARD",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章与第 ${prevCh} 章共享同一揭示主题键 "${rKey}"，严禁重演同一底牌，必须升级为真相关闭退路后的新两难或代价后果`,
+        });
+      } else {
+        seenRevealKeys.set(rKey, card.chapterNumber);
+      }
+    }
+    const sKey = card.setpieceKey?.trim().toLowerCase();
+    if (sKey) {
+      const prevCh = seenSetpieceKeys.get(sKey);
+      if (prevCh !== undefined) {
+        violations.push({
+          ruleId: "DUPLICATE_MAJOR_SETPIECE",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章与第 ${prevCh} 章安排了同构大型场面 "${sKey}"，同卷严禁换皮重演`,
+        });
+      } else {
+        seenSetpieceKeys.set(sKey, card.chapterNumber);
+      }
+    }
+  }
+
   // Per-arc emotion peak check
   for (const arc of arcs) {
     const arcCards = sortedCards.filter(
@@ -359,9 +444,13 @@ export function checkOutlineDryRun(
           });
         }
 
-        // Check calendarHint month vs dayGap consistency
-        const prevM = parseCalendarMonth(prevCard.targetStoryTime?.calendarHint);
-        const currM = parseCalendarMonth(card.targetStoryTime?.calendarHint);
+        // Check calendarMonth vs dayGap consistency (prefer structured calendarMonth)
+        const prevM =
+          prevCard.targetStoryTime?.calendarMonth ??
+          parseCalendarMonth(prevCard.targetStoryTime?.calendarHint);
+        const currM =
+          card.targetStoryTime?.calendarMonth ??
+          parseCalendarMonth(card.targetStoryTime?.calendarHint);
         if (prevM !== undefined && currM !== undefined) {
           const mGap = forwardMonthDiff(prevM, currM);
           if (dayGap <= 5 && mGap >= 2 && mGap <= 10) {
@@ -371,6 +460,33 @@ export function checkOutlineDryRun(
               arcId: card.arcId,
               severity: "blocker",
               message: `第 ${prevCard.chapterNumber} 章 (${prevCard.targetStoryTime?.calendarHint}, Day ${prevTargetDay}) 到第 ${card.chapterNumber} 章 (${card.targetStoryTime?.calendarHint}, Day ${tDay}) 仅隔 ${dayGap} 天却跨越 ${mGap} 个月，日历标签与天数断层`,
+            });
+          }
+        }
+
+        // Check intra-day elapsedMinutes progression on same-day hour-scale arcs (prevents Ch.1 & Ch.2 freezing at 00:00)
+        const prevElapsed = prevCard.targetStoryTime?.elapsedMinutes;
+        const currElapsed = card.targetStoryTime?.elapsedMinutes;
+        if (
+          dayGap === 0 &&
+          typeof prevElapsed === "number" &&
+          typeof currElapsed === "number"
+        ) {
+          if (currElapsed < prevElapsed) {
+            violations.push({
+              ruleId: "OUTLINE_TIME_REGRESSION",
+              chapterNumber: card.chapterNumber,
+              arcId: card.arcId,
+              severity: "blocker",
+              message: `第 ${card.chapterNumber} 章同日分钟时钟倒退 (${currElapsed}分 < 第 ${prevCard.chapterNumber} 章 ${prevElapsed}分)`,
+            });
+          } else if (currElapsed === prevElapsed) {
+            violations.push({
+              ruleId: "OUTLINE_TIME_STAGNATION",
+              chapterNumber: card.chapterNumber,
+              arcId: card.arcId,
+              severity: "warning",
+              message: `第 ${card.chapterNumber} 章与第 ${prevCard.chapterNumber} 章停留在同一分钟 (${currElapsed}分)，限时副本非平行视角章应向前推进时间`,
             });
           }
         }

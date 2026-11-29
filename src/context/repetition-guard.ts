@@ -1,6 +1,7 @@
 import type {
   ChapterDigestRecord,
   ChapterRecord,
+  ConfirmedRevealRecord,
   ConstitutionRecord,
   MotifBudgetItem,
   RepetitionGuardReport,
@@ -33,6 +34,7 @@ export class RepetitionGuardAnalyzer {
     stageCatalog?: StageLocationSpec[];
     motifBudget?: MotifBudgetItem[];
     maxConsecutiveSameStage?: number;
+    confirmedReveals?: ConfirmedRevealRecord[];
   }): RepetitionGuardReport {
     const tropeCounts = new Map<string, number>();
     const recentOpenings: string[] = [];
@@ -87,6 +89,11 @@ export class RepetitionGuardAnalyzer {
       overusedPhrasesToBan.add(`${motif} (意象冷却期内，本章禁止出现)`);
     }
 
+    const confirmedRevealsDoNotReplay = (options.confirmedReveals ?? []).map(
+      (r) =>
+        `[Ch.${r.confirmedChapter}已确认/${r.stage}] ${r.title}：${r.semanticSummary}（严禁退回重新公审或科普解说，只可写后续后果与人物代价）`,
+    );
+
     return {
       recentTropeTagsToAvoid,
       recentOpeningPatternsToAvoid: recentOpenings.slice(-3),
@@ -95,6 +102,9 @@ export class RepetitionGuardAnalyzer {
       bannedActionTags: outlineGuards.bannedActionTags,
       forcedStageCandidates: outlineGuards.forcedStageCandidates,
       cooledMotifLabels: outlineGuards.cooledMotifLabels,
+      ...(confirmedRevealsDoNotReplay.length > 0
+        ? { confirmedRevealsDoNotReplay }
+        : {}),
     };
   }
 }

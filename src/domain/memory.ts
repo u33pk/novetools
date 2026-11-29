@@ -15,12 +15,17 @@ export interface StoryTimeCoordinate {
   period?: string;
   /** Monotonic intra-day ordinal: 0=清晨/早, 1=上午, 2=中午, 3=下午, 4=傍晚, 5=夜晚/深夜 */
   periodOrder?: number;
+  /** Structured elapsed minutes within an hour-scale event/day (e.g. 0..720 for a 12-hour dungeon) */
+  elapsedMinutes?: number;
+  /** Structured calendar month (1..12) for deterministic continuity checks without regex guessing */
+  calendarMonth?: number;
   label: string;
   /** Optional genre-agnostic calendar/season/era anchor, e.g. "九月下旬·初秋" or "太初历三千二百年" */
   calendarHint?: string;
 }
 
 export type TimeHorizonUnit =
+  | "hours"
   | "days"
   | "months"
   | "years"
@@ -187,17 +192,26 @@ export interface ReaderContract {
   coreEmotionalPayoff: string;
   highlightScenes: string[];
   toneBenchmarks: string[];
+  /** Genre-agnostic anchor defining the world medium, real stakes of failure/death, and diegetic character behavior norm */
+  worldMediumAnchor?: string;
   tabooDirectivePairs: TabooDirectivePair[];
   source?: ProvenanceTag;
 }
 
+export type CharacterGender = "male" | "female" | "other" | "unspecified";
+
 export interface CharacterDeepCard {
   entityId: string;
   name: string;
+  gender?: CharacterGender;
   roleType: "protagonist" | "love_interest" | "antagonist" | "ally_or_foil";
   want: string;
   fear: string;
   misbelief: string;
+  /** Three-layer psychological core (P0 three-track upgrade, backward-compatible with `misbelief`) */
+  hardBoundary?: string;
+  habitualDefense?: string;
+  evolvingMisbelief?: string;
   stakes: string;
   voiceSample: string;
   quirkOrSubtext?: string;
@@ -363,6 +377,12 @@ export interface ChapterOutlineCard {
   narrativeFraming?: NarrativeFramingMode;
   surfacePresentation?: string;
   underlyingTruth?: string;
+  /** Optional genre-agnostic key identifying a major public set-piece to prevent same-volume replay */
+  setpieceKey?: string;
+  /** Optional topic key identifying a major truth reveal to prevent duplicate public trials */
+  revealTopicKey?: string;
+  /** Explicit flag indicating a key character dilemma/turning point warranting P2 CharacterChoiceSimulation */
+  requiresCharacterSim?: boolean;
 }
 
 export interface AuthorProfile {
@@ -515,6 +535,7 @@ export interface EntityRecord {
   type: EntityType;
   canonicalName: string;
   aliases: string[];
+  gender?: CharacterGender;
   tier: EntityTier;
   lifecycle: EntityLifecycle;
   homeRegionId?: string;
@@ -566,11 +587,65 @@ export type ForeshadowingStatus =
 
 export type ForeshadowingPriority = "main_plot" | "arc" | "flavor";
 
+export type RevealLifecycleStage =
+  | "seeded"
+  | "noticed"
+  | "interpreted"
+  | "confirmed"
+  | "acted_upon"
+  | "metabolized";
+
+export type SceneExperienceGoal =
+  | "advance_plot"
+  | "expose_character"
+  | "deepen_bond"
+  | "moral_choice"
+  | "process_aftershock"
+  | "slice_of_life"
+  | "duel"
+  | "farewell";
+
+export interface AftershockDebt {
+  id: string;
+  triggerChapter: number;
+  triggerSummary: string;
+  affectedEntityIds: string[];
+  dueByChapter: number;
+  status: "pending" | "metabolized";
+  metabolizedAtChapter?: number;
+}
+
+export interface ConfirmedRevealRecord {
+  id: string;
+  title: string;
+  confirmedChapter: number;
+  stage: RevealLifecycleStage;
+  semanticSummary: string;
+}
+
+export interface ReaderLoadBudget {
+  maxNewCoreClues: number;
+  maxExplicitDeductionsPerScene: number;
+  maxDecorativeNumbers: number;
+  consecutiveHighIntensityChapters: number;
+  mustInsertSequel: boolean;
+  confirmedRevealsDoNotReplay: string[];
+}
+
+export interface ExpiredTimedRuleAlert {
+  entityId: string;
+  entityName: string;
+  deathChapter: number;
+  deathStoryTimeLabel: string;
+  alertText: string;
+}
+
 export interface ForeshadowingUpdateItem {
   chapter: number;
   note: string;
   evidenceQuote: string;
   statusAfter: ForeshadowingStatus;
+  revealStageAfter?: RevealLifecycleStage;
 }
 
 export interface ForeshadowingRecord {
@@ -586,11 +661,19 @@ export interface ForeshadowingRecord {
   isMisdirection?: boolean;
   underlyingTruth?: string;
   status: ForeshadowingStatus;
+  revealStage?: RevealLifecycleStage;
   priority: ForeshadowingPriority;
   updates: ForeshadowingUpdateItem[];
 }
 
 export type TimelineEventWeight = 1 | 2 | 3;
+
+export type TimelineShockType =
+  | "none"
+  | "loss_or_exit"
+  | "betrayal"
+  | "rupture"
+  | "major_reversal";
 
 export interface TimelineEventRecord {
   id: string;
@@ -601,6 +684,8 @@ export interface TimelineEventRecord {
   locationId?: string;
   causalParentIds: string[];
   weight: TimelineEventWeight;
+  /** Structured emotional/dramatic shock marker replacing keyword regex heuristics */
+  shockType?: TimelineShockType;
   facetTargetKeys?: string[];
 }
 
@@ -643,6 +728,8 @@ export interface ChapterDigestRecord {
   exploredSampleRefs?: string[];
   foreshadowingTouchedIds: string[];
   tropeTags: string[];
+  /** Genre-agnostic key of any major public set-piece staged in this chapter */
+  setpieceKey?: string;
   openingPattern: string;
   endingHookType: string;
   tokenEstimate: number;
@@ -694,9 +781,18 @@ export interface ActiveIndexSnapshot {
     title: string;
     priority: ForeshadowingPriority;
     status: ForeshadowingStatus;
+    revealStage?: RevealLifecycleStage;
     plantedChapter: number;
     plantedSummary: string;
   }>;
+  /** Book-wide confirmed reveals that must NOT be replayed/re-adjudicated as new discoveries */
+  confirmedReveals?: ConfirmedRevealRecord[];
+  /** Unmetabolized Scene-Sequel aftershock debts from recent major events */
+  pendingAftershockDebts?: AftershockDebt[];
+  /** Number of consecutive high-intensity chapters immediately preceding asOfChapter */
+  consecutiveHighIntensityCount?: number;
+  /** Expired timed rules (e.g., 1-hour corpse protection already elapsed days ago) */
+  expiredTimedRuleAlerts?: ExpiredTimedRuleAlert[];
   scaleAlerts: string[];
   tokenEstimate: number;
 }

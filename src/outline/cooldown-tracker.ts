@@ -21,37 +21,6 @@ const DEFAULT_ACTION_COOLDOWNS: Record<string, number> = {
   HOSPITAL_OR_RESCUE: 6,
 };
 
-/**
- * Volume-level signature set-piece patterns (genre-agnostic structural archetypes)
- * to prevent repeating the exact same public spectacle twice in one volume.
- */
-const VOLUME_SET_PIECE_PATTERNS: Array<{
-  tag: string;
-  label: string;
-  regex: RegExp;
-}> = [
-  {
-    tag: "PUBLIC_BROADCAST_ADDRESS",
-    label: "公开广播/全员扩音喊话或表白",
-    regex: /(?:全校广播|校园广播|广播喊话|广播表白|广播告白|全员广播|扩音器公开)/,
-  },
-  {
-    tag: "STAGE_POWER_OUTAGE_RESCUE",
-    label: "舞台断电/设备故障临场救场",
-    regex: /(?:断电救场|拾音器.{0,6}故障|调音台.{0,6}失灵|舞台突发事故救场|停电救场)/,
-  },
-  {
-    tag: "PUBLIC_STAGE_PROPOSAL",
-    label: "大庭广众/舞台公开求婚或示爱",
-    regex: /(?:当众求婚|舞台求婚|公开求婚|礼堂求婚)/,
-  },
-  {
-    tag: "HOSPITAL_EMERGENCY_VIGIL",
-    label: "急诊/医院病房彻夜守候",
-    regex: /(?:急诊室|病房守候|医院抢救|发烧输液守夜)/,
-  },
-];
-
 const WILD_PROP_STOP_WORDS = new Set([
   "的声音",
   "的时候",
@@ -182,15 +151,20 @@ export function computeRuntimeOutlineGuards(options: {
     }
   }
 
-  // 1.5 Volume-level major set-piece deduplication ledger
+  // 1.5 Genre-agnostic volume-level major set-piece deduplication via structured `setpieceKey` & `SETPIECE:*` tags
   const ledgerDigests = options.volumeDigests ?? options.recentDigests;
   for (const digest of ledgerDigests) {
     if (digest.chapterNumber >= targetCh) continue;
-    const textBlob = `${digest.title} ${digest.oneLineHook} ${(digest.tropeTags ?? []).join(" ")} ${(digest.resolvedProblems ?? []).join(" ")}`;
-    for (const sp of VOLUME_SET_PIECE_PATTERNS) {
-      if (sp.regex.test(textBlob)) {
+    if (digest.setpieceKey?.trim()) {
+      bannedActions.add(
+        `SETPIECE:${digest.setpieceKey.trim()} (本卷第 ${digest.chapterNumber} 章已演过该大型公共场面，同卷严禁换皮重演！)`,
+      );
+    }
+    for (const tag of digest.tropeTags ?? []) {
+      const upper = tag.trim().toUpperCase();
+      if (upper.startsWith("SETPIECE:") || upper.startsWith("MAJOR_REVEAL:")) {
         bannedActions.add(
-          `${sp.tag} (本卷第 ${digest.chapterNumber} 章已演过“${sp.label}”，同卷严禁换皮重演！)`,
+          `${upper} (本卷第 ${digest.chapterNumber} 章已使用，同卷严禁重复上演！)`,
         );
       }
     }

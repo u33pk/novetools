@@ -1,5 +1,6 @@
 import type {
   ChapterBrief,
+  CharacterChoiceSimResult,
   CompiledContextBundle,
   ContextAndPipelineBudgets,
   EntityTemporalView,
@@ -107,6 +108,11 @@ export class ContextCompiler {
       ...(p?.readerContract
         ? [
             `- 读者情绪契约（核心爽感/心动承诺）：${p.readerContract.coreEmotionalPayoff}`,
+            ...(p.readerContract.worldMediumAnchor
+              ? [
+                  `- 【世界观媒介与角色行为常态锚定（硬红线，绝不可漂移）】：${p.readerContract.worldMediumAnchor}`,
+                ]
+              : []),
           ]
         : []),
       ...(p?.styleDna
@@ -189,6 +195,31 @@ export class ContextCompiler {
       }
     }
 
+    if (snapshot.expiredTimedRuleAlerts && snapshot.expiredTimedRuleAlerts.length > 0) {
+      lines.push("", "【已过期定时规则硬警示（严禁再写刚体读秒或保护期未解）】");
+      for (const ex of snapshot.expiredTimedRuleAlerts) {
+        lines.push(`- ${ex.alertText}`);
+      }
+    }
+
+    if (snapshot.pendingAftershockDebts && snapshot.pendingAftershockDebts.length > 0) {
+      lines.push("", "【未消化情绪余波债务 (Pending Aftershock Debts —— 必须在 1~2 章内消化反应与两难)】");
+      for (const debt of snapshot.pendingAftershockDebts) {
+        lines.push(
+          `- [${debt.id}] 触发于第${debt.triggerChapter}章（最迟第${debt.dueByChapter}章消化）：${debt.triggerSummary}`,
+        );
+      }
+    }
+
+    if (snapshot.confirmedReveals && snapshot.confirmedReveals.length > 0) {
+      lines.push("", "【全书已确认揭示黑名单 (Confirmed Reveals —— 严禁退回重新公审或科普复述，只能推进新代价/余波)】");
+      for (const rev of snapshot.confirmedReveals.slice(0, 8)) {
+        lines.push(
+          `- [${rev.id}] (Ch.${rev.confirmedChapter}已确认/${rev.stage}) ${rev.title}：${rev.semanticSummary}`,
+        );
+      }
+    }
+
     if (snapshot.recentDigests.length > 0) {
       lines.push("", "【近期章节梗概 (Recent Digests —— 事件推进 + 情感/关系变化双轴)】");
       for (const d of snapshot.recentDigests) {
@@ -226,7 +257,12 @@ export class ContextCompiler {
   /**
    * Clean-slate compilation for the Director Agent before planning Chapter N.
    */
-  compileDirectorInput(targetChapterNumber: number): {
+  compileDirectorInput(
+    targetChapterNumber: number,
+    options?: {
+      characterChoiceSims?: CharacterChoiceSimResult[];
+    },
+  ): {
     invariantsSection: string;
     activeIndexSection: string;
     userPrompt: string;
@@ -273,6 +309,7 @@ export class ContextCompiler {
       constitution: this.memory.getConstitution(),
       stageCatalog: authorProfile?.stageCatalog,
       motifBudget: authorProfile?.motifBudget,
+      confirmedReveals: snapshot.confirmedReveals,
     });
     const dormantAlerts = this.memory.detectDormantForeshadowing(prevChNum);
     const pendingBridges = this.memory.store.getPendingDiegeticBridges();
@@ -299,19 +336,127 @@ export class ContextCompiler {
       authorProfile?.timeHorizon ?? this.memory.getBookRoadmap()?.timeHorizon;
     const truthBible = this.memory.getBookRoadmap()?.truthBible;
 
+    // P0: Reader Load Budget & Aftershock Debt tracking (Reader Experience Track)
+    const consecutiveHighIntensity = snapshot.consecutiveHighIntensityCount ?? 0;
+    const pendingDebts = snapshot.pendingAftershockDebts ?? [];
+    const mustInsertSequel =
+      pendingDebts.some((d) => targetChapterNumber >= d.dueByChapter) ||
+      consecutiveHighIntensity >= 2;
+    const readerLoadBudget = {
+      maxNewCoreClues: 1,
+      maxExplicitDeductionsPerScene: 1,
+      maxDecorativeNumbers: 0,
+      consecutiveHighIntensityChapters: consecutiveHighIntensity,
+      mustInsertSequel,
+      confirmedRevealsDoNotReplay:
+        repetitionGuard.confirmedRevealsDoNotReplay ?? [],
+    };
+
+    // P0: Thread-level exit anchor lookup (prevents dropping a suspended cliffhanger after parallel cutaway chapters)
+    let threadPrevExitState: { chapterNumber: number; exitAnchor: NonNullable<typeof prevChapter>["exitAnchor"] } | undefined;
+    if (prevChapter && prePlannedCard) {
+      const targetPovId = prePlannedCard.povConfig?.povEntityId;
+      const targetStageId = prePlannedCard.stageId;
+      const prevAnchor = prevChapter.exitAnchor;
+      const prevMatchesThread =
+        (targetStageId && prevAnchor.locationId === targetStageId) ||
+        (targetPovId && prevAnchor.presentEntityIds.includes(targetPovId));
+      if (!prevMatchesThread) {
+        const earlierCandidates = recentChapters
+          .filter((c) => c.chapterNumber < prevChapter.chapterNumber)
+          .sort((a, b) => b.chapterNumber - a.chapterNumber);
+        const matchedEarlier = earlierCandidates.find(
+          (c) =>
+            (targetStageId && c.exitAnchor.locationId === targetStageId) ||
+            (targetPovId && c.exitAnchor.presentEntityIds.includes(targetPovId)),
+        );
+        if (matchedEarlier) {
+          threadPrevExitState = {
+            chapterNumber: matchedEarlier.chapterNumber,
+            exitAnchor: matchedEarlier.exitAnchor,
+          };
+        }
+      }
+    }
+
+    // P0: Core characters' Three-Layer Psychological Core injected UPFRONT into Director
+    const coreCharacterTrack = (authorProfile?.characterCards ?? [])
+      .filter(
+        (c) =>
+          c.roleType === "protagonist" ||
+          c.roleType === "antagonist" ||
+          c.roleType === "love_interest" ||
+          (prePlannedCard?.povConfig?.povEntityId &&
+            c.entityId === prePlannedCard.povConfig.povEntityId),
+      )
+      .slice(0, 6)
+      .map((c) => ({
+        entityId: c.entityId,
+        name: c.name,
+        gender: c.gender,
+        roleType: c.roleType,
+        want: c.want,
+        fear: c.fear,
+        hardBoundary:
+          c.hardBoundary ??
+          "极少数绝不可逾越的核心底线（其余规则在高压下允许被现实动摇）",
+        habitualDefense:
+          c.habitualDefense ??
+          `在受挫或恐惧「${c.fear}」时容易触发的惯性防御或犯错倾向`,
+        evolvingMisbelief: c.evolvingMisbelief ?? c.misbelief,
+        stakes: c.stakes,
+        voiceSample: c.voiceSample,
+      }));
+
+    const choiceSims = options?.characterChoiceSims ?? [];
+
     const promptLines: string[] = [
-      `请为第 ${targetChapterNumber} 章拆分镜，输出结构化 ChapterBrief JSON（你现在是“分镜导演”，严格落实大纲章卡定下的时间坐标、视角、开合形态与节奏角色，将戏拆成 2~4 个具体分镜）。`,
-      `当前所属卷：${snapshot.volumeProgressText ?? `第 ${snapshot.currentVolume} 卷`} ${volumePlan ? `（核心冲突：${volumePlan.coreConflict}，关系目标：${volumePlan.relationshipExitGoal ?? "推进感情主轴"}，卷级属性锁：${JSON.stringify(volumePlan.facetCaps)}）` : ""}`,
+      `请为第 ${targetChapterNumber} 章做【三轨叙事分镜编排】（世界轨退为后台不得违背的事实约束，人物轨与读者体验轨升格为前台目标），输出结构化 ChapterBrief JSON（2~4 个分镜，每场戏只设 1 个唯一 primaryExperienceGoal）。`,
+      `当前所属卷：${snapshot.volumeProgressText ?? `第 ${snapshot.currentVolume} 卷`} ${volumePlan ? `（核心冲突：${volumePlan.coreConflict}，关系目标：${volumePlan.relationshipExitGoal ?? "推进人物关系与代价"}，卷级属性锁：${JSON.stringify(volumePlan.facetCaps)}）` : ""}`,
       `当前所属幕：${snapshot.arcProgressText ?? snapshot.currentArcId} ${arcPlan ? `（核心问题：${arcPlan.coreProblem}，出幕目标：${arcPlan.exitGoal}）` : ""}`,
       ...(timeHorizon || volumePlan?.timeSpanBudget || arcPlan?.timeSpanBudget
         ? [
             `时间跨度盘子：${timeHorizon ? `全书=${timeHorizon.totalValue}${timeHorizon.unit}(起点:${timeHorizon.startCalendarLabel})` : ""} ${volumePlan?.timeSpanBudget ? `| 本卷=[Day ${volumePlan.timeSpanBudget.expectedStartDay}..${volumePlan.timeSpanBudget.expectedEndDay}, ${volumePlan.timeSpanBudget.startCalendarLabel}->${volumePlan.timeSpanBudget.endCalendarLabel}]` : ""} ${arcPlan?.timeSpanBudget ? `| 本幕=[Day ${arcPlan.timeSpanBudget.expectedStartDay}..${arcPlan.timeSpanBudget.expectedEndDay}, ${arcPlan.timeSpanBudget.startCalendarLabel}->${arcPlan.timeSpanBudget.endCalendarLabel}]` : ""}`,
           ]
         : []),
+      ...(coreCharacterTrack.length > 0
+        ? [
+            "",
+            "【人物轨 · 核心人物三层心理内核（必须由此驱动人物选择、动摇、犯错与代价，而非把人物当走流程棋子！）】",
+            JSON.stringify(coreCharacterTrack, null, 2),
+          ]
+        : []),
+      ...(choiceSims.length > 0
+        ? [
+            "",
+            "【人物轨 P2 · 关键抉择点隔离角色预演（CharacterChoiceSimulation —— 请直接以此作为本章核心分镜驱动力，允许角色在信息差与弱点下做出有代价、不完美却像真人的抉择！）】",
+            JSON.stringify(choiceSims, null, 2),
+          ]
+        : []),
+      "",
+      "【读者体验轨 · 认知负荷预算与 Scene-Sequel 余波债务（必须严格遵守）】",
+      JSON.stringify(
+        {
+          readerLoadBudget,
+          pendingAftershockDebts: pendingDebts,
+          directive: mustInsertSequel
+            ? "【强制 Sequel / 余波呼吸指令】前方已积累未消化重大余波或已连打高强度章，本章必须安排至少 1 场核心的 process_aftershock / deepen_bond / slice_of_life 戏份（通过具体动作、停顿与两难呈现人情停留与现实代价），严禁再叠加新一轮同级大揭示！"
+            : "每场戏只设定 1 个唯一主导体验目标（primaryExperienceGoal），把技能冷却、门派面板与真相底牌退为后台不得违背约束，禁止让角色在对话里背诵推理报告或复述已确认真相。",
+        },
+        null,
+        2,
+      ),
+      ...(snapshot.expiredTimedRuleAlerts && snapshot.expiredTimedRuleAlerts.length > 0
+        ? [
+            "",
+            "【世界轨 · 已过期定时规则硬拦截（严禁在分镜里再次编写已失效的保护期/刚体读秒）】",
+            ...snapshot.expiredTimedRuleAlerts.map((ex) => `- ${ex.alertText}`),
+          ]
+        : []),
       ...(truthBible
         ? [
             "",
-            "【编剧室真相圣经与公平线索投放台账（仅供分镜导演统筹排戏，严禁整份透传给写手！）】",
+            "【后台世界轨 · 编剧室真相圣经（仅作后台不得违背之事实参照，严禁当成每章必交 KPI 强行倾倒，严禁整份透传给写手！）】",
             JSON.stringify(
               {
                 coreRuleExploits: truthBible.coreRuleExploits,
@@ -332,26 +477,35 @@ export class ContextCompiler {
       ...(prePlannedCard
         ? [
             "",
-            "【本章大纲俯瞰排片基准卡 (Pre-Planned ChapterOutlineCard —— 必须严格遵循其 targetStoryTime、timeFlowMode、openingMode、endingMode、povConfig 与 plannedDeltas！)】",
+            mustInsertSequel
+              ? "【本章大纲俯瞰排片基准卡（三轨覆盖权已激活：请保留 targetStoryTime、openingMode、endingMode、povConfig，但因当前存在强制 Sequel/余波债务或已确认揭示冲突，你拥有最高优先权改写旧章卡事件，将本章重心切换为余波停留/新两难抉择，严禁机械照搬旧章卡重演公审或连续高强度轰炸！）】"
+              : "【本章大纲俯瞰排片基准卡 (Pre-Planned ChapterOutlineCard —— 严格遵循 targetStoryTime、openingMode、endingMode、povConfig；但若章卡与 confirmedReveals 黑名单冲突，你必须主动行使三轨覆盖权，把重演公审升级为新两难或代价后果！)】",
             JSON.stringify(prePlannedCard, null, 2),
           ]
         : []),
       ...(remainingDeltas.length > 0
         ? [
             "",
-            "【当前幕剩余待完成的状态变化池 (Remaining Arc StateDeltas —— 本章必须从中认领并完成至少 1 条非 elastic 不可逆变化)】",
+            "【当前幕剩余待完成的状态变化池（若本章主打 process_aftershock/deepen_bond/farewell，可暂缓世界轨推进，优先兑现人物信念/余波变化）】",
             JSON.stringify(remainingDeltas, null, 2),
           ]
         : [
             "",
             "【本幕核心 StateDelta 已全部推进完成】",
-            "- 本幕既定 `requiredDeltas` 已在先前章节消耗完毕！严禁把已求婚/已告白/已解决的旧里程碑翻出来再演一遍；本章请围绕未决情感余温、伏笔暗示或出幕收束拆解分镜（仅补充本章真实发生的小步推进或信息差 Delta）。",
+            "- 本幕既定 `requiredDeltas` 已在先前章节消耗完毕！严禁把已解决的旧里程碑翻出来再演一遍；本章请围绕人物代价、未决余波或出幕告别拆解分镜。",
           ]),
       ...(snapshot.recentResolvedProblems && snapshot.recentResolvedProblems.length > 0
         ? [
             "",
-            "【近期已销账事项黑名单 (Resolved Checklist —— 以下事项已在前章解决，严禁在本章再次当作核心矛盾重复上演！)】",
+            "【近期已销账事项黑名单 (Resolved Checklist —— 严禁在本章再次当作核心矛盾重复上演！)】",
             ...snapshot.recentResolvedProblems.map((p) => `- ${p}`),
+          ]
+        : []),
+      ...(threadPrevExitState
+        ? [
+            "",
+            `【同叙事线程上一次挂起锚点（来自第 ${threadPrevExitState.chapterNumber} 章 —— 本章回切本线时必须先交代/承接该挂起动作，严禁悬念蒸发！）】`,
+            JSON.stringify(threadPrevExitState.exitAnchor, null, 2),
           ]
         : []),
       ...(runtimeGuards.forceTimeSkipDirective
@@ -566,9 +720,28 @@ export class ContextCompiler {
             `- 本章叙事视角 (POV)：由【${resolveName(pov.povEntityId)}】主视角推进（模式：${pov.povMode}${pov.reason ? `，用途：${pov.reason}` : ""}）`,
           ]
         : []),
-      `- 建议正文字数：${brief.chapterTarget.targetWordRange[0]} ~ ${brief.chapterTarget.targetWordRange[1]} 字（中心目标约 ${targetMidWords} 字；靠对话交锋与具体动作撑足戏份，严禁靠心理独白和景物凑字数）`,
+      `- 建议正文字数：${brief.chapterTarget.targetWordRange[0]} ~ ${brief.chapterTarget.targetWordRange[1]} 字（中心目标约 ${targetMidWords} 字；靠对话交锋、具体小动作与留白撑足戏份，严禁靠心理独白和景物凑字数）`,
       `- 节奏基调：${brief.chapterTarget.pacingGoal}${brief.chapterTarget.pacingRole ? `（节拍角色：${brief.chapterTarget.pacingRole}）` : ""}`,
+      ...(brief.chapterTarget.primaryExperienceGoal
+        ? [
+            `- 【本章前台唯一主导体验目标】：${brief.chapterTarget.primaryExperienceGoal}（请把笔墨重心放在这一件事上：写活人情、抉择或余波；下方的阴谋线索、技能物品与世界规则仅作【后台不得违背的事实约束】，绝不要在正文里逐项背诵或做侦探报告！）`,
+          ]
+        : []),
       `- 本章核心戏剧矛盾：${brief.beats.coreProblemToSolve}`,
+      ...(brief.pendingAftershockDebts && brief.pendingAftershockDebts.length > 0
+        ? [
+            `- 本章须留出呼吸承接的近期重创余波（用小动作、停顿、旧物或嘴硬表达，严禁写成空洞心理说教）：${brief.pendingAftershockDebts.map((d) => `第${d.triggerChapter}章「${d.triggerSummary}」`).join("；")}`,
+          ]
+        : []),
+      ...(brief.characterChoiceSims && brief.characterChoiceSims.length > 0
+        ? [
+            "- 本章核心人物真实内驱抉择底色（仅供把握动作、停顿与不完美的人性反应，绝不可让角色直白宣讲心理分析）：",
+            ...brief.characterChoiceSims.map(
+              (s) =>
+                `  * 【${s.characterName}】此刻最想护住/得到：${s.trueDesireNow}；有代价的真实行动倾向：${s.likelyFlawedOrCostlyAction}；藏在嘴边的潜台词质感：“${s.unspokenLine}”`,
+            ),
+          ]
+        : []),
       ...(brief.emotionTarget
         ? [
             `- 本章核心情绪与读者体验：${brief.emotionTarget.primaryEmotion}（张力强度 ${brief.emotionTarget.intensity}/5）—— 必须让读者感受到：${brief.emotionTarget.readerPayoff}`,
@@ -594,9 +767,11 @@ export class ContextCompiler {
       `- 开头接点：${
         isBigTimeJump
           ? `【大时间跨越切入 · 严禁原地续写】距第 ${lastChapter?.chapterNumber ?? prevChNum} 章已过去 ${dayGap >= 7 ? `${dayGap} 天` : "数周/数月"}（新时间坐标：第 ${targetTime?.day ?? "?"} 天${targetTime?.calendarHint ? ` · ${targetTime.calendarHint}` : ""}）。上一章的场景与即时动作早已结束，请直接在新时间点与新舞台起戏，严禁把上一章最后一秒的动作或倒计时硬接到本章开头！`
-          : brief.continuityAnchor.prevExitState
-            ? `承接上一章定格（地点：${resolveName(brief.continuityAnchor.prevExitState.locationId)}，在场：${brief.continuityAnchor.prevExitState.presentEntityIds.map(resolveName).join("、")}，状态：${brief.continuityAnchor.prevExitState.ongoingAction}）`
-            : "卷首开篇切入"
+          : brief.continuityAnchor.threadPrevExitState
+            ? `【跨线回切承接】上一章切去别处，但本叙事线上一次（第 ${brief.continuityAnchor.threadPrevChapterNumber ?? "?"} 章）挂起在「${resolveName(brief.continuityAnchor.threadPrevExitState.locationId)}」（状态：${brief.continuityAnchor.threadPrevExitState.ongoingAction}，末刻：${brief.continuityAnchor.threadPrevExitState.lastLineOrMoment}），开篇必须自然交代本线如何走出该险境/僵局，严禁悬念蒸发！`
+            : brief.continuityAnchor.prevExitState
+              ? `承接上一章定格（地点：${resolveName(brief.continuityAnchor.prevExitState.locationId)}，在场：${brief.continuityAnchor.prevExitState.presentEntityIds.map(resolveName).join("、")}，状态：${brief.continuityAnchor.prevExitState.ongoingAction}）`
+              : "卷首开篇切入"
       }`,
       `- 章末收尾（${endingMode}）：${endingDirectiveMap[endingMode] ?? endingDirectiveMap.quiet_cut}（落点：${brief.continuityAnchor.targetExitHook}）`,
       "",
@@ -618,6 +793,9 @@ export class ContextCompiler {
       const sceneStage = stageCatalogById.get(s.locationId);
       memoLines.push(
         `#### 分镜 ${idx + 1}：${resolveName(s.locationId)}（建议篇幅约 ${sceneWords} 字）`,
+        ...(s.primaryExperienceGoal
+          ? [`- 本镜唯一前台主导任务：${s.primaryExperienceGoal}`]
+          : []),
         `- 核心焦点人物：${(focusIds.length > 0 ? focusIds : s.participantIds).map(resolveName).join("、") || "主角"}`,
         ...(supportParticipants.length > 0
           ? [`- 同场配角：${supportParticipants.map(resolveName).join("、")}`]
@@ -631,6 +809,13 @@ export class ContextCompiler {
         ...(sceneStage ? [`- 空间可借力支点：${sceneStage.dramaticAffordance}`] : []),
         `- 场景戏剧目标：${s.sceneGoal}`,
         `- 核心冲突与张力：${s.conflictAndTension}`,
+        ...(s.emotionalTurn ? [`- 人物情绪/态度微转折：${s.emotionalTurn}`] : []),
+        ...(s.unspokenTension ? [`- 不可挑明的关系暗流：${s.unspokenTension}`] : []),
+        ...(s.backgroundConstraints && s.backgroundConstraints.length > 0
+          ? [
+              `- 【后台不得违背的事实约束（不需主动播报，只须不写穿帮）】：${s.backgroundConstraints.join("；")}`,
+            ]
+          : []),
         ...(s.shotExitPoint ? [`- 镜头切出点：${s.shotExitPoint}`] : []),
       );
 
@@ -711,7 +896,9 @@ export class ContextCompiler {
       (rg?.recentTropeTagsToAvoid?.length ?? 0) > 0 ||
       (rg?.cooledMotifLabels?.length ?? 0) > 0 ||
       (rg?.bannedActionTags?.length ?? 0) > 0 ||
-      (activeIndex.recentResolvedProblems?.length ?? 0) > 0;
+      (activeIndex.recentResolvedProblems?.length ?? 0) > 0 ||
+      (activeIndex.confirmedReveals?.length ?? 0) > 0 ||
+      (activeIndex.expiredTimedRuleAlerts?.length ?? 0) > 0;
     if (hasGuardItems) {
       memoLines.push("### 6. 开篇/收尾节奏、意象新鲜度与禁重演清单");
       if (rg?.bannedActionTags?.length) {
@@ -746,6 +933,19 @@ export class ContextCompiler {
           `- 前章已彻底解决的旧事项（本章严禁翻出来重签/重演）：${activeIndex.recentResolvedProblems.slice(-4).join("；")}`,
         );
       }
+      if (activeIndex.confirmedReveals?.length) {
+        memoLines.push(
+          `- 全书已确立真相（读者早已知道，严禁人物再次当众科普或重演公审，只写它带来的新困境与人情代价）：${activeIndex.confirmedReveals
+            .slice(0, 6)
+            .map((r) => `Ch.${r.confirmedChapter}「${r.title}」`)
+            .join("、")}`,
+        );
+      }
+      if (activeIndex.expiredTimedRuleAlerts?.length) {
+        memoLines.push(
+          `- 【已失效规则硬红线】：${activeIndex.expiredTimedRuleAlerts.map((e) => e.alertText).join("；")}`,
+        );
+      }
       memoLines.push("");
     }
 
@@ -753,16 +953,27 @@ export class ContextCompiler {
     brief.authorSceneMemo = naturalMemo;
 
     // Build Classic Sample Pointers (Pointers + Emotional Demand + Line Range, NO direct raw text dump!)
+    const primaryGoal =
+      brief.chapterTarget.primaryExperienceGoal ??
+      brief.beats.scenes[0]?.primaryExperienceGoal;
     const firstSceneType =
-      brief.beats.scenes[0]?.conflictAndTension.includes("打") ||
-      brief.beats.scenes[0]?.conflictAndTension.includes("战") ||
-      brief.beats.scenes[0]?.conflictAndTension.includes("奔")
-        ? "action"
-        : brief.beats.scenes[0]?.conflictAndTension.includes("谈") ||
-            brief.beats.scenes[0]?.conflictAndTension.includes("审") ||
-            brief.beats.scenes[0]?.conflictAndTension.includes("怼")
-          ? "dialogue"
-          : "tension";
+      primaryGoal === "process_aftershock"
+        ? "aftershock"
+        : primaryGoal === "farewell"
+          ? "farewell"
+          : primaryGoal === "deepen_bond" || primaryGoal === "slice_of_life"
+            ? "bond"
+            : primaryGoal === "duel"
+              ? "action"
+              : brief.beats.scenes[0]?.conflictAndTension.includes("打") ||
+                  brief.beats.scenes[0]?.conflictAndTension.includes("战") ||
+                  brief.beats.scenes[0]?.conflictAndTension.includes("奔")
+                ? "action"
+                : brief.beats.scenes[0]?.conflictAndTension.includes("谈") ||
+                    brief.beats.scenes[0]?.conflictAndTension.includes("审") ||
+                    brief.beats.scenes[0]?.conflictAndTension.includes("怼")
+                  ? "dialogue"
+                  : "tension";
     const recentExploredRefs = activeIndex.recentDigests.flatMap(
       (d) => d.exploredSampleRefs ?? [],
     );
@@ -810,6 +1021,13 @@ export class ContextCompiler {
         ? sanitizeStaticLocationCard(view.entity.briefCard)
         : view.entity.briefCard;
 
+      const genderTag =
+        (deepCard?.gender ?? view.entity.gender) === "male"
+          ? " [男]"
+          : (deepCard?.gender ?? view.entity.gender) === "female"
+            ? " [女]"
+            : "";
+
       if (view.entity.type === "character" && !isCoreCharacter) {
         // Lightweight supporting / minor card: preserve ALL loadout/affiliation/item/status facts so combat & intrigue never hallucinate
         const criticalFacts = view.activeFacts.filter(
@@ -832,7 +1050,7 @@ export class ContextCompiler {
                 .join("；")
             : "常规日常态";
         payloadLines.push(
-          `### 【${view.entity.canonicalName}】(配角/${view.entity.tier})`,
+          `### 【${view.entity.canonicalName}】${genderTag}(配角/${view.entity.tier})`,
           `- 定位与性格：${briefCardText}${deepCard?.voiceSample ? ` | 声线：${deepCard.voiceSample}` : ""}`,
           `- 实时状态与完整配置（技能/物品/所属/生死）：${stateSummary}`,
           "",
@@ -842,11 +1060,11 @@ export class ContextCompiler {
 
       const includeQuirk = chNum % 3 === 1 || chNum <= 2;
       payloadLines.push(
-        `### 【${view.entity.canonicalName}】(${view.entity.type} / 阶位:${view.entity.tier})`,
+        `### 【${view.entity.canonicalName}】${genderTag}(${view.entity.type} / 阶位:${view.entity.tier})`,
         `- 设定定位：${briefCardText}`,
         ...(deepCard && isCoreCharacter
           ? [
-              `- 欲望与弱点：渴望「${deepCard.want}」| 恐惧「${deepCard.fear}」| 内在误区「${deepCard.misbelief}」`,
+              `- 三层心理内核：渴望「${deepCard.want}」| 恐惧「${deepCard.fear}」| 可演化误区「${deepCard.evolvingMisbelief ?? deepCard.misbelief}」${deepCard.habitualDefense ? ` | 压力下惯性防御/易错点「${deepCard.habitualDefense}」` : ""}${deepCard.hardBoundary ? ` | 真正底线「${deepCard.hardBoundary}」` : ""}`,
               `- 说话腔调样本：${deepCard.voiceSample}${includeQuirk && deepCard.quirkOrSubtext ? `（偶用微习惯，切勿每章重复：${deepCard.quirkOrSubtext}）` : ""}`,
             ]
           : []),

@@ -16,7 +16,7 @@ export interface ExemplarSnippet {
   author: string;
   year: number;
   category: "romance" | "transmigration" | "wuxia" | "mystery" | "general";
-  sceneType: "dialogue" | "action" | "tension" | "scene";
+  sceneType: "dialogue" | "action" | "tension" | "scene" | "aftershock" | "farewell" | "bond";
   emotionTags?: string[];
   intensityRange?: [number, number];
   relativePath?: string;
@@ -31,7 +31,7 @@ export interface SampleRangeDescriptor {
   lineRange: [number, number];
   emotionTags: string[];
   intensityRange: [number, number];
-  sceneType: "dialogue" | "action" | "tension" | "scene";
+  sceneType: "dialogue" | "action" | "tension" | "scene" | "aftershock" | "farewell" | "bond";
   rhythmNotes: string;
 }
 
@@ -395,6 +395,67 @@ const BUILTIN_SAMPLE_NOVELS: BuiltinNovelSeed[] = [
       },
     ],
   },
+  {
+    novelId: "wuxia_human_aftershock_bond",
+    subPath: "wuxia/gulong_jin_human_cadence.md",
+    sourceWork: "古龙/金庸派传统武侠白描（余波、对饮与诀别节奏样本）",
+    author: "传统武侠经典节奏示范",
+    year: 1978,
+    category: "wuxia",
+    sections: [
+      {
+        rangeId: "wuxia_aftershock_1",
+        sectionTitle: "第一段：死后余波与不肯说破的哀悼",
+        emotionTags: ["余波", "哀悼", "死后", "收尸", "愧疚", "隐忍", "江湖苍凉"],
+        intensityRange: [2, 4],
+        sceneType: "aftershock",
+        rhythmNotes: "绝不直接写‘他悲痛欲绝’，而是借收拾遗物、留酒、嘴硬与短暂停顿，让悲伤沉在沉默和寻常动作里。",
+        lines: [
+          "尸首已经停在堂屋门板上。外头风雪早停了，檐下滴着化开的雪水，一滴一滴砸在青石阶上。",
+          "没人先动他的衣裳。老四拿了把剪子站在门边，站了足有一盏茶工夫，又把剪子插回腰带里。",
+          "“他这件棉袄是前年腊月刚絮的新棉。”老四嗓子发哑，“剪坏了，路上冷。”",
+          "桌上还摆着两只海碗。老大提壶斟满，把那只没有缺口的推到空凳子前头。",
+          "旁人劝他：“人都去了，留着也是凉。”",
+          "老大没抬头，只伸手把碗往灯边挪了挪：“别废话，他生前最嫌人抠门。倒掉才叫糟蹋。”",
+          "炭盆里爆出一星红火星。满屋子七八个汉子，谁也没再出声。",
+        ],
+      },
+      {
+        rangeId: "wuxia_bond_2",
+        sectionTitle: "第二段：宿敌破棚对饮与不言而喻的试心",
+        emotionTags: ["对饮", "试心", "宿敌", "知己", "默契", "留白", "酒肆"],
+        intensityRange: [2, 4],
+        sceneType: "bond",
+        rhythmNotes: "没有推理报告与数字参数，两人在倒酒、看旧物、三言两语的停顿中完成从敌意到相认的缓慢偏移。",
+        lines: [
+          "泥炉上的粗陶壶噗噗冒着白汽，酒劣得很，烧得人鼻尖发酸。",
+          "他先把那本翻烂的旧簿摊在案上，拿一只缺了口的粗瓷碗压住卷起的页角。",
+          "对面的人看了一眼：“上面记的人，你都认得？”",
+          "“认不全。”他伸出粗糙的指腹，顺着发黑的页边摸了摸，“这一个怕苦，吃药总要抓把枣。那一个欠我半斤高粱，赖了五年。”",
+          "炉子底下的松木噼啪一响。",
+          "对面的人没有接话，提起酒壶，先替他把空碗斟满，才给自己倒了半碗。",
+          "“那人死的时候，刀还在鞘里。”",
+          "端碗的手停在半空。他抬眼看过来，笑了笑，笑意却没进眼里：“我若要杀他，总得给他拔刀的工夫。连刀都没拔，杀他的就不是外人。”",
+          "这一回，两人都端起碗喝了一口。酒又辣又涩，谁也没再多说一个字。",
+        ],
+      },
+      {
+        rangeId: "wuxia_farewell_3",
+        sectionTitle: "第三段：弃令诀别与战后留白",
+        emotionTags: ["告别", "诀别", "弃令", "承责", "苍凉", "余韵", "收官"],
+        intensityRange: [2, 3],
+        sceneType: "farewell",
+        rhythmNotes: "不再复盘前面发生过的阴谋与机关，只写弃置旧身份的动作、必须承担的现实重量，以及雪道远去的留白。",
+        lines: [
+          "天将明未明，渡口只剩一盏残灯在风里打晃。",
+          "他从怀里摸出那块温润的白玉令，在指尖摩挲片刻，顺手丢进泥炉正旺的炭火里。玉石受热，发出极细的一声轻裂。",
+          "“扔了它，山下三百号人的饭碗谁管？”身后有人低声问。",
+          "“账房里留了我的私印和契书，够他们分完这一冬。”他系紧马鞍上的皮囊，“至于往后，人总得学会不靠一块牌子活命。”",
+          "两匹瘦马踩碎渡口薄冰，并辔上了荒寒官道。风雪渐小，谁也没有回头看一眼山顶那座高楼。",
+        ],
+      },
+    ],
+  },
 ];
 
 export const PRE_2015_HUMAN_EXEMPLARS: ExemplarSnippet[] =
@@ -630,9 +691,10 @@ export function recommendSamplePointers(options: {
           ) * 3;
       }
 
-      // Scene type match
+      // Scene type match (strong bonus for targeted experience goals like aftershock / bond / farewell)
       if (st && r.sceneType === st) {
-        score += 5;
+        score +=
+          st === "aftershock" || st === "farewell" || st === "bond" ? 22 : 6;
       }
 
       // Deterministic chapter rotation jitter so adjacent chapters naturally diversify

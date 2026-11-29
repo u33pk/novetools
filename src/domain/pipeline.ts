@@ -1,5 +1,6 @@
 import type {
   ActiveIndexSnapshot,
+  AftershockDebt,
   ArcPlan,
   ArcSummaryRecord,
   AuthorProfile,
@@ -26,6 +27,9 @@ import type {
   ObservedStateDelta,
   PersonalityPhaseNote,
   ProvenanceTag,
+  ReaderLoadBudget,
+  RevealLifecycleStage,
+  SceneExperienceGoal,
   StateDeltaSpec,
   StoryTimeCoordinate,
   TemporalFactRecord,
@@ -322,14 +326,34 @@ export interface CharacterMotivation {
   unspokenSubtext?: string;
 }
 
+/**
+ * Single-round isolated role-play simulation output at key decision points (P2).
+ * Generated before Director finalizes scenes so characters drive plot choices rather than executing outlines mechanically.
+ */
+export interface CharacterChoiceSimResult {
+  entityId: string;
+  characterName: string;
+  trueDesireNow: string;
+  fearOfLosing: string;
+  mostTemptingMove: string;
+  selfJustification: string;
+  likelyFlawedOrCostlyAction: string;
+  unspokenLine: string;
+}
+
 export interface SceneBeat {
   sceneIndex: number;
   locationId: string;
   participantIds: string[];
   focusCastIds?: string[];
   ambientCast?: string[];
+  /** Single primary foreground goal for this scene (P0 Three-Track) */
+  primaryExperienceGoal?: SceneExperienceGoal;
   sceneGoal: string;
   conflictAndTension: string;
+  emotionalTurn?: string;
+  unspokenTension?: string;
+  backgroundConstraints?: string[];
   weightRatio: number;
   shotEntryPoint?: string;
   shotExitPoint?: string;
@@ -377,6 +401,7 @@ export interface RepetitionGuardReport {
   cooledMotifLabels?: string[];
   recentOpeningModesToAvoid?: ChapterOpeningMode[];
   recentEndingModesToAvoid?: ChapterEndingMode[];
+  confirmedRevealsDoNotReplay?: string[];
 }
 
 export interface ChapterBrief {
@@ -388,9 +413,13 @@ export interface ChapterBrief {
     targetWordRange: [number, number];
     pacingGoal: string;
     pacingRole?: ChapterPacingRole;
+    primaryExperienceGoal?: SceneExperienceGoal;
   };
   continuityAnchor: {
     prevExitState?: ContinuityExitState;
+    /** If previous chapter switched away to another thread/location, the latest exit anchor on THIS thread */
+    threadPrevExitState?: ContinuityExitState;
+    threadPrevChapterNumber?: number;
     timeGap: string;
     timeFlowMode?: TimeFlowMode;
     targetStoryTime?: StoryTimeCoordinate;
@@ -407,6 +436,10 @@ export interface ChapterBrief {
   emotionTarget?: ChapterEmotionTarget;
   stageId?: string;
   signatureActions?: string[];
+  readerLoadBudget?: ReaderLoadBudget;
+  pendingAftershockDebts?: AftershockDebt[];
+  characterChoiceSims?: CharacterChoiceSimResult[];
+  backgroundConstraints?: string[];
   foreshadowingDirectives: {
     mustPlant: ForeshadowingDirectiveItem[];
     mustHint: ForeshadowingDirectiveItem[];
@@ -428,6 +461,10 @@ export interface OffendingSpan {
   category:
     | "cliche"
     | "pathological_number"
+    | "decorative_number"
+    | "exposition_dump"
+    | "jargon_overload"
+    | "medium_drift"
     | "preachy_narrator"
     | "repetitive_syntax"
     | "low_dialogue"
@@ -446,6 +483,9 @@ export interface ProseQualityReport {
   clicheCount: number;
   clichePerThousandWords: number;
   pathologicalNumberCount: number;
+  decorativeNumberCount?: number;
+  decorativeNumberPerThousandWords?: number;
+  expositionDumpCount?: number;
   bannedPatternHits: number;
   sentenceLengthStdDev: number;
   singleSentenceParagraphRatio: number;
@@ -456,6 +496,8 @@ export interface ProseQualityReport {
   melodramaVerbPerThousandWords?: number;
   metaLeakHits?: number;
   wordCountOverflowRatio?: number;
+  semanticAuditorHints?: string[];
+  semanticNaturalnessScore?: number;
   offendingSpans: OffendingSpan[];
   summary: string;
 }
@@ -528,6 +570,7 @@ export interface ForeshadowingUpdateProposal {
   expectedArcHint?: string;
   isMisdirection?: boolean;
   underlyingTruth?: string;
+  revealStageAfter?: RevealLifecycleStage;
   note: string;
   evidenceQuote: string;
 }
@@ -536,6 +579,13 @@ export interface WikiNoteProposal {
   entityId: string;
   appendObservation: string;
   personalityPhaseChange?: PersonalityPhaseNote;
+}
+
+export interface CharacterArcShiftProposal {
+  entityId: string;
+  beliefOrDefenseShift: string;
+  costPaid: string;
+  evidenceQuote: string;
 }
 
 export interface ChapterMemoryProposal {
@@ -551,6 +601,8 @@ export interface ChapterMemoryProposal {
   foreshadowingUpdates: ForeshadowingUpdateProposal[];
   wikiNotes: WikiNoteProposal[];
   observedDeltas?: ObservedStateDelta[];
+  metabolizedAftershockIds?: string[];
+  characterArcShifts?: CharacterArcShiftProposal[];
   detectedActionTags?: string[];
   detectedMotifLabels?: string[];
 }
@@ -603,6 +655,7 @@ export interface ChapterRunRecord {
   revisionCount: number;
   replanCount: number;
   extractRepairCount?: number;
+  characterChoiceSims?: CharacterChoiceSimResult[];
   brief?: ChapterBrief;
   compiledContext?: CompiledContextBundle;
   draft?: ChapterDraftPayload;

@@ -20,6 +20,7 @@ import type {
   TruthBibleRecord,
   WritersRoomCritiqueReport,
 } from "../domain/index.js";
+import type { TypedDecisionProvider } from "../decision/index.js";
 import type { DerivedEmbeddingIndexer } from "../embedding/index.js";
 import type { MemoryService } from "../memory/index.js";
 import {
@@ -50,6 +51,7 @@ export class BlueprintStateMachine {
     private readonly embeddingIndexer: DerivedEmbeddingIndexer,
     private readonly eventBus: EngineEventBus,
     private readonly config: NoveConfig,
+    private readonly decisionProvider?: TypedDecisionProvider,
   ) {}
 
   private transitionStage(
@@ -122,13 +124,30 @@ export class BlueprintStateMachine {
       this.config.genesis?.creativeLiberty ??
       "expansive";
 
-    const templateId =
+    let templateId =
       options.templateId ??
       (options.initialInput
         ? inferTemplateIdFromSeed(options.initialInput)
         : undefined) ??
       this.config.genesis?.defaultTemplateId ??
       "romance_v1";
+
+    // Semantic seed triage via System One decision model (overrides brittle keyword regex when confident)
+    const semanticTriage =
+      options.mode === "genesis" &&
+      options.initialInput?.trim() &&
+      this.decisionProvider?.isEnabled()
+        ? await this.decisionProvider.triageGenesisSeed(
+            options.initialInput.trim(),
+            signal,
+          )
+        : null;
+    if (!options.templateId && semanticTriage && semanticTriage.archetypeConfidence >= 0.7) {
+      templateId =
+        semanticTriage.archetype === "romance_dual_lead"
+          ? "romance_v1"
+          : "general_ensemble_v1";
+    }
 
     const now = Date.now();
     const run: BlueprintRunRecord = {
@@ -182,6 +201,20 @@ export class BlueprintStateMachine {
           intentDelta: generated.intentDelta,
           templateId,
         });
+        if (semanticTriage) {
+          if (semanticTriage.needsWritersRoomProb >= 0.75) {
+            initialTriage.recommendedDepth = "writers_room";
+            initialTriage.score = Math.max(initialTriage.score, 6);
+            initialTriage.hardTriggers.push(
+              `System One 语义分诊触发编剧室 (p=${semanticTriage.needsWritersRoomProb.toFixed(2)}, archetype=${semanticTriage.archetype}, timeScale=${semanticTriage.timeHorizonScale})`,
+            );
+          }
+          if (semanticTriage.requiresPerCharLoadoutProb >= 0.75) {
+            initialTriage.softSignals.push(
+              `System One 语义分诊确认全员技能/物品/特性追踪需求 (p=${semanticTriage.requiresPerCharLoadoutProb.toFixed(2)})`,
+            );
+          }
+        }
         run.complexityTriage = initialTriage;
         this.store.saveBlueprintRun(run);
 

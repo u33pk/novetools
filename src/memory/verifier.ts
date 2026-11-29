@@ -11,7 +11,113 @@ import type {
 } from "../domain/index.js";
 import { estimateTokens, type NovelSqliteStore } from "../storage/index.js";
 
+function parseCnOrArabicInt(raw: string): number | undefined {
+  if (/^\d+$/.test(raw)) return Number(raw);
+  const map: Record<string, number> = {
+    零: 0,
+    〇: 0,
+    一: 1,
+    二: 2,
+    两: 2,
+    三: 3,
+    四: 4,
+    五: 5,
+    六: 6,
+    七: 7,
+    八: 8,
+    九: 9,
+    十: 10,
+  };
+  if (raw in map) return map[raw];
+  if (raw.startsWith("十") && raw.length === 2 && raw[1] && raw[1] in map) {
+    return 10 + map[raw[1]]!;
+  }
+  if (raw.endsWith("十") && raw.length === 2 && raw[0] && raw[0] in map) {
+    return map[raw[0]]! * 10;
+  }
+  if (raw.length === 3 && raw[1] === "十" && raw[0] && raw[2] && raw[0] in map && raw[2] in map) {
+    return map[raw[0]]! * 10 + map[raw[2]]!;
+  }
+  return undefined;
+}
+
+/**
+ * Extracts elapsed intra-day minutes.
+ * Priority 1: structured `coord.elapsedMinutes` (zero regex guessing).
+ * Priority 2: fallback parsing for legacy/freeform `HH:MM`, `第X小时Y分`, or Chinese clock expressions (`零点五十分`, `一点半`, `三点一刻`).
+ */
+export function extractStoryMinutes(coord: StoryTimeCoordinate): number | undefined {
+  if (
+    typeof coord.elapsedMinutes === "number" &&
+    Number.isFinite(coord.elapsedMinutes) &&
+    coord.elapsedMinutes >= 0
+  ) {
+    return coord.elapsedMinutes;
+  }
+
+  const rawText = `${coord.period ?? ""} ${coord.label ?? ""} ${coord.calendarHint ?? ""}`;
+  // Strip explicit countdown clauses so "倒计时10:30" is not confused with elapsed time
+  const cleaned = rawText.replace(/(?:倒计时|剩余|还剩)[^，,。；;）)\s]*/g, " ");
+
+  const hhmm = /(?:^|[^\d])(\d{1,2})\s*[:：]\s*(\d{2})(?!\d)/.exec(cleaned);
+  if (hhmm && hhmm[1] && hhmm[2]) {
+    const h = Number(hhmm[1]);
+    const m = Number(hhmm[2]);
+    if (h >= 0 && h <= 48 && m >= 0 && m < 60) {
+      return h * 60 + m;
+    }
+  }
+
+  // Chinese clock expressions: e.g. "午夜零点五十分", "凌晨一点二十分", "两点半", "三点一刻"
+  const cnClock = /(?:午夜|子夜|凌晨|清晨|上午|中午|下午|傍晚|晚上|深夜)?\s*([零〇一二两三四五六七八九十\d]{1,3})\s*点(?:\s*(半|一刻|三刻|([零〇一二两三四五六七八九十\d]{1,3})\s*分?))?/.exec(
+    cleaned,
+  );
+  if (cnClock && cnClock[1]) {
+    const h = parseCnOrArabicInt(cnClock[1]);
+    if (h !== undefined && h >= 0 && h <= 24) {
+      let m = 0;
+      if (cnClock[2] === "半") m = 30;
+      else if (cnClock[2] === "一刻") m = 15;
+      else if (cnClock[2] === "三刻") m = 45;
+      else if (cnClock[3]) m = parseCnOrArabicInt(cnClock[3]) ?? 0;
+      if (m >= 0 && m < 60) {
+        return h * 60 + m;
+      }
+    }
+  }
+
+  const nthHour = /(?:第\s*)([零〇一二两三四五六七八九十\d]{1,3})\s*(?:小时|个?时辰)(?:\s*([零〇一二两三四五六七八九十\d]{1,3})\s*分)?/.exec(
+    cleaned,
+  );
+  if (nthHour && nthHour[1]) {
+    const h = parseCnOrArabicInt(nthHour[1]);
+    const m = nthHour[2] ? (parseCnOrArabicInt(nthHour[2]) ?? 0) : 0;
+    if (h !== undefined) {
+      const baseHour = Math.max(0, h - 1);
+      return baseHour * 60 + m;
+    }
+  }
+
+  const elapsedHour = /(?:开本|进入|已过|耗时)\s*([零〇一二两三四五六七八九十\d]{1,3})\s*小时(?:\s*([零〇一二两三四五六七八九十\d]{1,3})\s*分)?/.exec(
+    cleaned,
+  );
+  if (elapsedHour && elapsedHour[1]) {
+    const h = parseCnOrArabicInt(elapsedHour[1]);
+    const m = elapsedHour[2] ? (parseCnOrArabicInt(elapsedHour[2]) ?? 0) : 0;
+    if (h !== undefined) {
+      return h * 60 + m;
+    }
+  }
+
+  return undefined;
+}
+
 export function inferStoryPeriodOrder(coord: StoryTimeCoordinate): number {
+  const mins = extractStoryMinutes(coord);
+  if (mins !== undefined) {
+    // Preserve high-resolution monotonic ordering (1000+ namespace separates minute clocks from 0..6 coarse periods)
+    return 1000 + mins;
+  }
   if (typeof coord.periodOrder === "number" && !Number.isNaN(coord.periodOrder)) {
     return coord.periodOrder;
   }
@@ -78,13 +184,24 @@ export class CanonVerifier {
           message: `故事内时间倒流：上一章(第${chapterNumber - 1}章)为第 ${prevDay} 天，本章提案为第 ${nextDay} 天`,
         });
       } else if (nextDay === prevDay) {
-        const prevPeriod = inferStoryPeriodOrder(prevChapter.exitAnchor.storyTime);
-        const nextPeriod = inferStoryPeriodOrder(proposal.exitAnchor.storyTime);
-        if (nextPeriod < prevPeriod) {
-          issues.push({
-            code: "STORY_TIME_PERIOD_REGRESSION",
-            message: `同一天内时段倒流：第 ${prevDay} 天上一章结束于 "${prevChapter.exitAnchor.storyTime.period ?? prevChapter.exitAnchor.storyTime.label}" (序数 ${prevPeriod})，本章却退回至 "${proposal.exitAnchor.storyTime.period ?? proposal.exitAnchor.storyTime.label}" (序数 ${nextPeriod})`,
-          });
+        const prevMin = extractStoryMinutes(prevChapter.exitAnchor.storyTime);
+        const nextMin = extractStoryMinutes(proposal.exitAnchor.storyTime);
+        if (prevMin !== undefined && nextMin !== undefined) {
+          if (nextMin < prevMin) {
+            issues.push({
+              code: "STORY_TIME_PERIOD_REGRESSION",
+              message: `同日小时/分钟时钟倒流：上一章结束于 "${prevChapter.exitAnchor.storyTime.label}" (${prevMin}分)，本章却退回至 "${proposal.exitAnchor.storyTime.label}" (${nextMin}分)`,
+            });
+          }
+        } else if (prevMin === undefined && nextMin === undefined) {
+          const prevPeriod = inferStoryPeriodOrder(prevChapter.exitAnchor.storyTime);
+          const nextPeriod = inferStoryPeriodOrder(proposal.exitAnchor.storyTime);
+          if (nextPeriod < prevPeriod) {
+            issues.push({
+              code: "STORY_TIME_PERIOD_REGRESSION",
+              message: `同一天内时段倒流：第 ${prevDay} 天上一章结束于 "${prevChapter.exitAnchor.storyTime.period ?? prevChapter.exitAnchor.storyTime.label}" (序数 ${prevPeriod})，本章却退回至 "${proposal.exitAnchor.storyTime.period ?? proposal.exitAnchor.storyTime.label}" (序数 ${nextPeriod})`,
+            });
+          }
         }
       }
     }
@@ -102,10 +219,32 @@ export class CanonVerifier {
     }
 
     // 1.5 Planned vs Observed StateDelta reconciliation (anti-loop check)
+    //     Exempt Scene-Sequel / human-breath chapters when they genuinely metabolize aftershock or shift character arc.
     const plannedNonElastic = (brief?.plannedDeltas ?? []).filter(
       (d) => d.irreversibility !== "elastic",
     );
-    if (plannedNonElastic.length > 0) {
+    const chapterGoal = brief?.chapterTarget.primaryExperienceGoal;
+    const isHumanExperienceChapter =
+      chapterGoal === "process_aftershock" ||
+      chapterGoal === "slice_of_life" ||
+      chapterGoal === "farewell" ||
+      chapterGoal === "deepen_bond" ||
+      Boolean(
+        brief?.beats.scenes.some(
+          (s) =>
+            s.primaryExperienceGoal === "process_aftershock" ||
+            s.primaryExperienceGoal === "slice_of_life" ||
+            s.primaryExperienceGoal === "farewell",
+        ),
+      );
+    const hasHumanMeaningProgress =
+      (proposal.metabolizedAftershockIds?.length ?? 0) > 0 ||
+      (proposal.characterArcShifts?.length ?? 0) > 0 ||
+      (isHumanExperienceChapter &&
+        (proposal.wikiNotes.length > 0 ||
+          Boolean(proposal.chapterDigest.emotionalResidue?.trim())));
+
+    if (plannedNonElastic.length > 0 && !hasHumanMeaningProgress) {
       const observedCount =
         (proposal.observedDeltas?.length ?? 0) +
         proposal.factTransitions.length +

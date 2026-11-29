@@ -1,6 +1,7 @@
 export * from "./agents/index.js";
 export * from "./app/index.js";
 export * from "./context/index.js";
+export * from "./decision/index.js";
 export * from "./domain/index.js";
 export * from "./embedding/index.js";
 export * from "./gui/index.js";
