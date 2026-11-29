@@ -131,6 +131,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
       this.embeddingIndexer,
       this.eventBus,
       this.config,
+      this.decisionProvider,
     );
 
     // Recover any unmaterialized outbox files left from prior interrupted sessions

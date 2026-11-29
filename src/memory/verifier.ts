@@ -116,6 +116,41 @@ export function extractStoryMinutes(coord: StoryTimeCoordinate): number | undefi
   return undefined;
 }
 
+/**
+ * Deterministically converts elapsed minutes (0..1440) into exact HH:MM, optional remaining minutes,
+ * and accurate traditional Chinese shichen + ke (初/正 + 整/一刻/二刻/三刻) so LLMs never miscalculate
+ * e.g. 09:45 ("巳初三刻", NOT "巳正").
+ */
+export function formatElapsedMinutesToChineseShichen(
+  elapsedMinutes: number,
+  startHour = 0,
+  totalHours?: number,
+): { hhmm: string; shichen: string; remainingMinutes?: number } {
+  const safeMin = Math.max(0, Math.round(elapsedMinutes));
+  const totalClockMins = (startHour * 60 + safeMin) % 1440;
+  const hh = Math.floor(totalClockMins / 60);
+  const mm = totalClockMins % 60;
+  const hhmm = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+
+  // Traditional 12 shichen: 23:00-00:59 子, 01:00-02:59 丑, 03:00-04:59 寅, ...
+  const branches = ["子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥"];
+  const shiftedMins = (totalClockMins + 60) % 1440;
+  const branchIdx = Math.floor(shiftedMins / 120) % 12;
+  const inBranchMins = shiftedMins % 120;
+  const half = inBranchMins < 60 ? "初" : "正";
+  const inHourMins = inBranchMins % 60;
+  const keLabels = ["整", "一刻", "二刻", "三刻"];
+  const ke = keLabels[Math.floor(inHourMins / 15)] ?? "整";
+  const shichen = `${branches[branchIdx]}${half}${ke}`;
+
+  const remainingMinutes =
+    typeof totalHours === "number" && totalHours > 0
+      ? Math.max(0, Math.round(totalHours * 60 - safeMin))
+      : undefined;
+
+  return { hhmm, shichen, remainingMinutes };
+}
+
 export function inferStoryPeriodOrder(coord: StoryTimeCoordinate): number {
   const mins = extractStoryMinutes(coord);
   if (mins !== undefined) {

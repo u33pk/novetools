@@ -168,12 +168,16 @@ export class NovelModelRuntime {
     return this.config.providers[providerId];
   }
 
-  resolveModelForRole(role: AgentRoleName): Model<Api> {
+  resolveModelForRole(
+    role: AgentRoleName,
+    modelIdOverride?: string,
+  ): Model<Api> {
     const profile = this.config.roles[role];
+    const effectiveModelId = modelIdOverride?.trim() || profile.modelId;
     const providerCfg = this.config.providers[profile.provider];
-    const found = this.models.getModel(profile.provider, profile.modelId);
+    const found = this.models.getModel(profile.provider, effectiveModelId);
 
-    const isGeminiModel = /gemini/i.test(profile.modelId);
+    const isGeminiModel = /gemini/i.test(effectiveModelId);
     const defaultContextWindow = isGeminiModel ? 1048576 : 262144;
     const defaultMaxTokens = 131072;
 
@@ -197,8 +201,8 @@ export class NovelModelRuntime {
         : "openai-completions");
 
     return {
-      id: profile.modelId,
-      name: profile.modelId,
+      id: effectiveModelId,
+      name: effectiveModelId,
       api: apiKind,
       provider: profile.provider,
       baseUrl:
@@ -224,10 +228,17 @@ export class NovelModelRuntime {
   resolveRoleExecution(
     role: AgentRoleName,
     runSessionId?: string,
+    overrides?: {
+      thinkingLevel?: RoleModelProfile["thinkingLevel"];
+      modelIdOverride?: string;
+    },
   ): ResolvedRoleExecutionConfig {
-    const profile = this.config.roles[role];
+    const baseProfile = this.config.roles[role];
+    const profile: RoleModelProfile = overrides?.thinkingLevel
+      ? { ...baseProfile, thinkingLevel: overrides.thinkingLevel }
+      : baseProfile;
     const providerCfg = this.config.providers[profile.provider];
-    const model = this.resolveModelForRole(role);
+    const model = this.resolveModelForRole(role, overrides?.modelIdOverride);
     const sessionId =
       runSessionId ??
       profile.sessionId ??

@@ -299,4 +299,32 @@ export class MemoryService implements MemoryQueryFacade {
 
     return alerts;
   }
+
+  /**
+   * v7.5 (3.3): Retrieves cross-volume main-plot foreshadowing held in cold LongArcVault
+   * that are either approaching their payoff window or untouched for >= 50 chapters,
+   * so Inter-Volume Genesis and rolling arc outline runs periodically awaken them.
+   */
+  getLongArcVaultCandidates(
+    atChapter = this.store.getLatestCommittedChapterNumber(),
+    lookaheadChapters = 30,
+  ): ForeshadowingRecord[] {
+    const allOpen = this.store
+      .listForeshadowing()
+      .filter((f) => f.status === "open" || f.status === "hinted");
+    return allOpen
+      .filter((f) => {
+        if (f.priority !== "main_plot") return false;
+        const lastTouch =
+          f.updates.length > 0
+            ? Math.max(...f.updates.map((u) => u.chapter))
+            : f.plantedChapter;
+        const untouchedLong = atChapter - lastTouch >= 50;
+        const approachingWindow =
+          f.expectedPayoffMinChapter !== undefined &&
+          f.expectedPayoffMinChapter <= atChapter + lookaheadChapters;
+        return untouchedLong || approachingWindow;
+      })
+      .sort((a, b) => a.plantedChapter - b.plantedChapter);
+  }
 }

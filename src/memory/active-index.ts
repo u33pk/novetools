@@ -262,20 +262,34 @@ export class ActiveIndexBuilder {
       return "open";
     };
 
-    // Open / Hinted foreshadowing only (as of latestCh)
-    const openForeshadowing = allForeshadowing
-      .filter((f) => {
-        if (f.plantedChapter > latestCh) return false;
-        const st = inferStatusAsOf(f);
-        return st === "open" || st === "hinted";
-      })
+    // v7.5 (3.3): Two-tier foreshadowing ledger:
+    // - LongArcVault (cold ledger): main_plot threads whose payoff window is > 15 chapters away AND not touched in last 10 chapters
+    // - ActiveArcForeshadowing (hot ledger): current-arc / imminent / recently touched threads (max 10)
+    const allOpenOrHinted = allForeshadowing.filter((f) => {
+      if (f.plantedChapter > latestCh) return false;
+      const st = inferStatusAsOf(f);
+      return st === "open" || st === "hinted";
+    });
+    const isColdLongArc = (f: ForeshadowingRecord): boolean => {
+      if (f.priority !== "main_plot") return false;
+      const minPayoff = f.expectedPayoffMinChapter;
+      if (minPayoff === undefined || minPayoff <= targetCh + 15) return false;
+      const lastTouchCh =
+        f.updates.length > 0
+          ? f.updates[f.updates.length - 1]!.chapter
+          : f.plantedChapter;
+      return targetCh - lastTouchCh > 10;
+    };
+    const longArcVaultItems = allOpenOrHinted.filter(isColdLongArc);
+    const openForeshadowing = allOpenOrHinted
+      .filter((f) => !isColdLongArc(f))
       .sort((a, b) => {
         const prioDiff =
           PRIORITY_WEIGHT[a.priority] - PRIORITY_WEIGHT[b.priority];
         if (prioDiff !== 0) return prioDiff;
         return a.plantedChapter - b.plantedChapter;
       })
-      .slice(0, 12);
+      .slice(0, 10);
 
     // Book-wide confirmed reveals blacklist (prevents replaying already-adjudicated reveals)
     const inferRevealStage = (f: ForeshadowingRecord): RevealLifecycleStage => {
@@ -564,6 +578,9 @@ export class ActiveIndexBuilder {
       ...(isolatedGroups.length > 0 ? { isolatedGroups } : {}),
       ...(deceasedOrEliminatedEntities.length > 0
         ? { deceasedOrEliminatedEntities: deceasedOrEliminatedEntities.slice(0, 12) }
+        : {}),
+      ...(longArcVaultItems.length > 0
+        ? { longArcVaultCount: longArcVaultItems.length }
         : {}),
       scaleAlerts,
       tokenEstimate: 0,

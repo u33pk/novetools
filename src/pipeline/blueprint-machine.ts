@@ -18,6 +18,7 @@ import type {
   GenreBeatTemplate,
   NoveConfig,
   TruthBibleRecord,
+  VolumeBalanceSheet,
   WritersRoomCritiqueReport,
 } from "../domain/index.js";
 import type { TypedDecisionProvider } from "../decision/index.js";
@@ -167,9 +168,9 @@ export class BlueprintStateMachine {
 
     this.store.saveBlueprintRun(run);
 
-    // Proposal-First & Autopilot Genesis v2 entry
+    // Proposal-First & Autopilot Genesis / Inter-Volume Fractal Genesis v2 entry
     if (
-      options.mode === "genesis" &&
+      (options.mode === "genesis" || options.mode === "inter_volume_genesis") &&
       (interactionMode === "proposal_first" || interactionMode === "autopilot_test")
     ) {
       const seedInput =
@@ -1340,6 +1341,145 @@ export class BlueprintStateMachine {
     }
 
     return run;
+  }
+
+  /**
+   * v7.5 (3.1 & 3.4): Builds the completed volume's Balance Sheet (surviving core cast,
+   * deceased blacklist, cold LongArcVault hooks to awaken, and recent 3 volumes' macro archetype
+   * signatures blacklisted against structural repetition) for Inter-Volume Fractal Genesis.
+   */
+  buildVolumeBalanceSheet(completedVolumeNumber: number): VolumeBalanceSheet {
+    const latestCh = this.store.getLatestCommittedChapterNumber();
+    const volPlan = this.store
+      .getVolumePlans()
+      .find((v) => v.volumeNumber === completedVolumeNumber);
+    const completedRange: [number, number] = volPlan?.chapterRange ?? [
+      1,
+      Math.max(1, latestCh),
+    ];
+
+    const allEntities = this.store.listEntities();
+    const survivingCoreEntities = allEntities
+      .filter(
+        (e) =>
+          e.type === "character" &&
+          e.lifecycle === "active" &&
+          (e.tier === "protagonist" || e.tier === "major"),
+      )
+      .slice(0, 16)
+      .map((e) => ({
+        id: e.id,
+        name: e.canonicalName,
+        tier: e.tier,
+        briefCard: e.briefCard,
+      }));
+    const deceasedEntityIds = allEntities
+      .filter((e) => e.lifecycle === "deceased")
+      .map((e) => e.id);
+
+    const longArcVaultToAwaken = this.memory
+      .getLongArcVaultCandidates(latestCh, 60)
+      .slice(0, 5)
+      .map((f) => ({
+        id: f.id,
+        title: f.title,
+        plantedChapter: f.plantedChapter,
+        plantedSummary: f.plantedSummary,
+        expectedPayoffMinChapter: f.expectedPayoffMinChapter,
+        expectedPayoffMaxChapter: f.expectedPayoffMaxChapter,
+      }));
+
+    const volumeSummaries = this.store.listVolumeSummaries();
+    const recentVolumeArchetypeBlacklist = volumeSummaries
+      .slice(-3)
+      .filter((vs) => Boolean(vs.archetypeSignature))
+      .map((vs) => ({
+        volumeNumber: vs.volumeNumber,
+        structureArchetype: vs.archetypeSignature!.structureArchetype,
+        conflictEngine: vs.archetypeSignature!.conflictEngine,
+        antagonistTactic: vs.archetypeSignature!.antagonistTactic,
+        payoffStyle: vs.archetypeSignature!.payoffStyle,
+      }));
+
+    const prevSummary = volumeSummaries.find(
+      (vs) => vs.volumeNumber === completedVolumeNumber,
+    )?.summary;
+
+    return {
+      completedVolumeNumber,
+      nextVolumeNumber: completedVolumeNumber + 1,
+      completedChapterRange: completedRange,
+      survivingCoreEntities,
+      deceasedEntityIds,
+      longArcVaultToAwaken,
+      recentVolumeArchetypeBlacklist,
+      scaleAlerts: this.store.getScaleAlerts(),
+      ...(prevSummary ? { previousVolumeSummary: prevSummary } : {}),
+    };
+  }
+
+  /**
+   * v7.5 (3.1): Starts an Inter-Volume Fractal Genesis run to plan Volume V+1
+   * based on Volume V's Balance Sheet, awakened LongArcVault hooks, and anti-repetition archetype blacklist.
+   */
+  async startNextVolumeGenesis(
+    options: {
+      completedVolumeNumber: number;
+      authorNextVolumeDirection?: string;
+      interactionMode?: GenesisInteractionMode;
+      blueprintDepth?: BlueprintDepthMode;
+      creativeLiberty?: CreativeLibertyLevel;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    balanceSheet: VolumeBalanceSheet;
+    run: BlueprintRunRecord;
+  }> {
+    const balanceSheet = this.buildVolumeBalanceSheet(
+      options.completedVolumeNumber,
+    );
+    const seedLines = [
+      `【分形跨卷立项 · 规划第 ${balanceSheet.nextVolumeNumber} 卷（承接第 ${balanceSheet.completedVolumeNumber} 卷 Ch.${balanceSheet.completedChapterRange[0]}..${balanceSheet.completedChapterRange[1]}）】`,
+      ...(options.authorNextVolumeDirection?.trim()
+        ? [`作者对新一卷的方向指示：${options.authorNextVolumeDirection.trim()}`]
+        : []),
+      ...(balanceSheet.previousVolumeSummary
+        ? [`上一卷终结梗概：${balanceSheet.previousVolumeSummary}`]
+        : []),
+      `存活核心角色（延续成长与关系债务）：${balanceSheet.survivingCoreEntities.map((e) => `${e.name}(${e.id})`).join("、") || "无"}`,
+      ...(balanceSheet.deceasedEntityIds.length > 0
+        ? [
+            `已死亡/不可复活黑名单（严禁新卷重用）：${balanceSheet.deceasedEntityIds.join("、")}`,
+          ]
+        : []),
+      ...(balanceSheet.longArcVaultToAwaken.length > 0
+        ? [
+            `需在本卷优先呼应或回收的跨卷主线伏笔（来自 LongArcVault）：${balanceSheet.longArcVaultToAwaken.map((f) => `[${f.id}] ${f.title}(埋于Ch.${f.plantedChapter})`).join("；")}`,
+          ]
+        : []),
+      ...(balanceSheet.recentVolumeArchetypeBlacklist.length > 0
+        ? [
+            `【跨卷结构防同构黑名单 —— 本卷严禁重复以下前卷桥段原型！】：${balanceSheet.recentVolumeArchetypeBlacklist.map((b) => `第${b.volumeNumber}卷=${b.structureArchetype}(${b.conflictEngine} / ${b.antagonistTactic})`).join("；")}`,
+          ]
+        : []),
+      ...(balanceSheet.scaleAlerts.length > 0
+        ? [`尺度防通胀告警：${balanceSheet.scaleAlerts.join("；")}`]
+        : []),
+    ];
+
+    const run = await this.startRun(
+      {
+        mode: "inter_volume_genesis",
+        triggerSource: "author",
+        initialInput: seedLines.join("\n"),
+        interactionMode: options.interactionMode ?? "proposal_first",
+        blueprintDepth: options.blueprintDepth ?? "auto",
+        creativeLiberty: options.creativeLiberty ?? "expansive",
+        templateId: this.store.getAuthorProfile()?.templateId,
+      },
+      signal,
+    );
+    return { balanceSheet, run };
   }
 
   abortRun(runId: string): BlueprintRunRecord {

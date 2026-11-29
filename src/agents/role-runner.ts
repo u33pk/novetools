@@ -90,6 +90,10 @@ export class IsolatedRoleAgentRunner {
     userPrompt: string;
     tools?: AgentTool<any>[];
     afterToolCall?: AgentOptions["afterToolCall"];
+    executionOverrides?: {
+      thinkingLevel?: "off" | "low" | "medium" | "high";
+      modelIdOverride?: string;
+    };
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
   }): Promise<string> {
@@ -97,7 +101,11 @@ export class IsolatedRoleAgentRunner {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       options.signal?.throwIfAborted();
 
-      const execCfg = this.runtime.resolveRoleExecution(options.role);
+      const execCfg = this.runtime.resolveRoleExecution(
+        options.role,
+        undefined,
+        options.executionOverrides,
+      );
       const leadingSystemMessage: SystemMessage = {
         role: "system",
         content: options.baseSystemPrompt,
@@ -207,6 +215,10 @@ export class IsolatedRoleAgentRunner {
     userPrompt: string;
     tools?: AgentTool<any>[];
     afterToolCall?: AgentOptions["afterToolCall"];
+    executionOverrides?: {
+      thinkingLevel?: "off" | "low" | "medium" | "high";
+      modelIdOverride?: string;
+    };
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
     maxJsonAttempts?: number;
@@ -1775,7 +1787,7 @@ export class IsolatedRoleAgentRunner {
         "   - `sectTraits`: 1~2条独特门派被动特性或机制优势/短板",
         "   - `skills`: 3~4个具名技能/招式数组，每项含 `{ name, cooldownOrCost, effect, counterOrFlaw }`",
         "   - `items`: 3~4件随身装备/暗器/丹药/关键道具数组，每项含 `{ name, kind, effect, qty }`",
-        "3. **严禁撞名与撞 ID**：所有新角色 ID 必须以 `char_` 开头且使用全英文下划线，绝不与已有列表冲突。",
+        "3. **严禁撞名、高同构名字与撞 ID**：所有新角色 ID 必须以 `char_` 开头且使用全英文下划线，绝不与已有列表冲突；**更严禁给两个不同角色起句式/前缀高度雷同的名字（例如绝不同时出现“别碰我披风”与“别摸我裤衩”，也不同时出现“青霜/青衣”），确保任意两名角色的首字、句式与听感高度区隔，从源头杜绝跨章串名笔误！**",
         "4. 为防止超长截断，**必须输出单行紧凑无缩进 JSON（不要换行缩进空格）**，单条描述凝练有力。",
         "严格按以下 JSON 结构输出：",
         JSON.stringify(
@@ -2742,7 +2754,7 @@ export class IsolatedRoleAgentRunner {
         "2. **人物驱动与预演优先，禁止工具人**：若输入中提供了 `CharacterChoiceSimulation`（角色隔离抉择预演），必须以其中角色的有代价、不完美行动作为本集分镜脊柱！同时充分利用 `evolvingMisbelief` 与 `habitualDefense`，并严格忠于 `<pinned_constitution>` 中的 `worldMediumAnchor`（如 VR 网游副本里的人必须是鲜活玩家而非纯古装死士）。",
         "3. **严禁重播已确认揭示 + 三轨覆盖权**：凡在 `confirmedReveals` 中已确认的真相，禁止退回重演公审或科普式复盘！当预排章卡（`Pre-Planned ChapterOutlineCard`）与 `confirmedReveals` 冲突，或 `mustInsertSequel=true`（存在逾期余波债务/已连打高强度章）时，你**必须主动行使三轨覆盖权**，保留时间坐标与开合模式但改写冲突戏份为新两难、代价后果或余波停留！",
         "4. **Scene-Sequel 余波与认知负荷**：若存在未消化的 `pendingAftershockDebts` 或 `mustInsertSequel=true`，本章必须优先安排 `process_aftershock / deepen_bond / slice_of_life` 戏份（通过具体动作、停顿、旧物和嘴硬停留人情，严禁再塞新大揭示）；单章最多重点投放 1 条新核心线索，每场戏最多 1 条显式推理链，严禁在分镜里要求正文写三十度倾角/小数秒前摇等装饰性工程参数。",
-        "5. **实体与时空红线铁律（v6.5 硬拦截）**：participantIds / focusCastIds / stageId 必须使用已存在实体 ID，临时路人放 `ambientCast`；严守 `expiredTimedRuleAlerts`（已过期保护期严禁写读秒）；**严格遵守『未来存活与未到高潮红线』（protectedSurvivalEntities 中在后章还有关键戏份的角色，本章严禁安排其死亡/血条归零/系统回收出局，也严禁提前抢演其后章标志事件！）**；**严格遵守『已死亡/已淘汰出局角色黑名单』，绝不可让已死/出局角色复活参战**；**严格遵守『当前物理阻隔分组（isolatedGroups）』，未安排明确破壁/绕行/机关重开合流分镜前，严禁将不同隔绝组的角色排入同一物理场景**；若存在 `threadPrevExitState`，回切该线时必须在首镜自然交代其挂起动作；若输入有『群像全员轮换覆盖提醒』，请自然抽调 1~2 名未登场建档角色入戏。",
+        "5. **实体与时空红线铁律（v6.5/v7 硬拦截）**：participantIds / focusCastIds / stageId 必须使用已存在实体 ID，临时路人放 `ambientCast`；严守 `expiredTimedRuleAlerts`（已过期保护期严禁写读秒）；**严格核对每个角色的所属阵营（belongs_to），安排独立阵营闭门密谋或分头行动分镜时，严禁把敌对阵营角色错派入本方隐秘场景（若需窃听/潜入必须在分镜明确写出潜行过程）！** **严格遵守『未来存活与未到高潮红线』（protectedSurvivalEntities 中在后章还有关键戏份的角色，本章严禁安排其死亡/血条归零/系统回收出局，也严禁提前抢演其后章标志事件！）**；**严格遵守『已死亡/已淘汰出局角色黑名单』，绝不可让已死/出局角色复活参战**；**严格遵守『当前物理阻隔分组（isolatedGroups）』，未安排明确破壁/绕行/机关重开合流分镜前，严禁将不同隔绝组的角色排入同一物理场景**；若存在 `threadPrevExitState`，回切该线时必须在首镜自然交代其挂起动作；若输入有『群像全员轮换覆盖提醒』，请自然抽调 1~2 名未登场建档角色入戏。",
         "JSON 结构模板如下：",
         JSON.stringify(
           {
@@ -3214,6 +3226,125 @@ export class IsolatedRoleAgentRunner {
       return { replacements: [], overallRationale: "无违规病灶，无需修改" };
     }
 
+    const baseStyleSystemPrompt = [
+      "你是专注于消除小说'AI味'与'描写用力过猛'的资深文学总监。你的任务是对纯代码风格扫描器检测出的具体病灶句子进行手术刀式的局部精修。",
+      "【修文绝对铁律】",
+      "1. 严禁整段大改或重写情节！你必须且只能针对下面给出的 offendingSpans 违规句子输出局部替换补丁。",
+      "2. 按病灶分类精准施治：",
+      "   - `meta_leak`（元话术泄露，如'本卷终/任务完成/注：'）：将 `revised` 设为 `\"\"`（空字符串）彻底切除！",
+      "   - `modifier_overload`（多重定语堆砌/语义冲突）：执行**定语剥壳**！砍掉连串的“……的……的”，每个名词最多留 1 个核心特征，大胆使用干净的裸名词和短句，严禁换一批更华丽的形容词凑数！",
+      "   - `intensifier_overload`（程度副词或日常戏动作过载）：直接删去多余的“极为/格外/无比/近乎”，把日常戏里过猛的“骤然/死死/猝然/重重/狠狠”降级为自然平实的动作动词。",
+      "   - `low_dialogue`（大段纯心理旁白导致对白干瘪）：把该段压缩并改写为 2~4 个灵动短对白回合夹杂具体小动作，潜台词藏在话锋与停顿里，绝不让角色直白宣讲心理活动。",
+      "   - `word_count_overflow`（字数超标注水）：将该段冗长铺陈瘦身压缩 40% 以上，只留推进剧情的关键动作与信息。",
+      "   - `decorative_number` / `jargon_overload`（装饰性工程数字或冰冷拆帧/面板播报腔）：保留影响生死抉择的关键计数，将冰冷的系统播报与机械参数改写为肉眼体感动作白描或自然鲜活的玩家口语！",
+      "   - `medium_drift`（世界观媒介失真或全员口吻机器人化）：在不改变剧情事实的前提下，将该段人物台词与心理反应拉回本世界真实筹码与该角色独特脾气。",
+      "   - `exposition_dump`（**解说转潜台词 `exposition_to_subtext`**）：删掉角色替作者复盘原理、简历式介绍外号或大段说教的句子，改写为 2~4 句极简短对白 + 具体动作与停顿留白！",
+      "   - `cliche` / `pathological_number` / `preachy_narrator` / `structural_pacing`：切除高频套话、机械数字、说教总结与“窗外暮色+哲理感悟”收尾。",
+      "3. **安全替换铁律（违反将被程序直接拦截）**：",
+      "   - 保持原句的核心情节推进、出场角色真实姓名与关键剧情道具**绝对不变**——严禁删改、替换或用外号替代任何已出现的人物名字！",
+      "   - 除 `meta_leak` 外，每条 `original` 必须截取**完整子句或整句（至少 10 个字以上，且包含完整上下文锚点与句末标点）**，严禁只截取 2~5 个字的短词或人名！",
+      "   - `revised` 必须保留与原句相衔接的标点边界，确保替换后句子通顺完整、不缺字不粘连。",
+      "4. 必须只输出合法 JSON，结构如下：",
+      JSON.stringify(
+        {
+          replacements: [
+            {
+              original: "原违规句子片段（必须精确匹配草稿中存在的子串）",
+              revised: "修润后的自然简洁表达（切除 meta_leak 时传空字符串 \"\"）",
+              reason: "修改依据说明",
+            },
+          ],
+          overallRationale: "局部修润说明",
+        },
+        null,
+        2,
+      ),
+    ].join("\n");
+
+    // P-3: Partition non-overlapping offendingSpans by paragraph and edit each target paragraph
+    // in parallel with a tight +/-1 neighbor paragraph window (~400 chars) instead of sending the whole chapter.
+    const paragraphs: Array<{ idx: number; start: number; end: number; text: string }> = [];
+    let scanPos = 0;
+    for (const rawLine of input.draft.content.split(/\n/)) {
+      const start = scanPos;
+      const end = start + rawLine.length;
+      scanPos = end + 1;
+      if (rawLine.trim().length > 0) {
+        paragraphs.push({ idx: paragraphs.length, start, end, text: rawLine });
+      }
+    }
+
+    const spansByParaIdx = new Map<number, ProseQualityReport["offendingSpans"]>();
+    for (const span of input.report.offendingSpans.slice(0, 18)) {
+      const matched =
+        paragraphs.find((p) => span.start >= p.start && span.start <= p.end) ??
+        paragraphs.find(
+          (p) => span.originalText.length >= 4 && p.text.includes(span.originalText),
+        );
+      if (!matched) continue;
+      const list = spansByParaIdx.get(matched.idx) ?? [];
+      list.push(span);
+      spansByParaIdx.set(matched.idx, list);
+    }
+
+    const targetParaEntries = Array.from(spansByParaIdx.entries())
+      .sort((a, b) => a[0] - b[0])
+      .slice(0, 6);
+
+    if (targetParaEntries.length >= 2) {
+      const parallelResults = await Promise.all(
+        targetParaEntries.map(async ([pIdx, pSpans]) => {
+          const prevPara = pIdx > 0 ? paragraphs[pIdx - 1]?.text : undefined;
+          const curPara = paragraphs[pIdx]!.text;
+          const nextPara =
+            pIdx + 1 < paragraphs.length ? paragraphs[pIdx + 1]?.text : undefined;
+          const spansText = pSpans
+            .map(
+              (s, i) =>
+                `[病灶 ${i + 1}] 原文：“${s.originalText}” | 分类：${s.category} | 严重度：${s.severity} | 诊断：${s.diagnostic}`,
+            )
+            .join("\n");
+          try {
+            const subParsed = await this.runIsolatedStructuredJson<
+              Partial<StyleEditProposal>
+            >({
+              role: "styleEditor",
+              baseSystemPrompt: baseStyleSystemPrompt,
+              systemSections: {
+                role_duty:
+                  "你只负责对当前这一个目标自然段做局部手术刀精修，绝不修改前后参照段！",
+              },
+              userPrompt: [
+                `# 《${input.draft.title}》局部段落精修（第 ${pIdx + 1} 段）`,
+                ...(prevPara ? ["【前一段（只读上下文参照，严禁修改）】", prevPara, ""] : []),
+                "【目标待修段落（只针对此段输出 replacements）】",
+                curPara,
+                "",
+                ...(nextPara ? ["【后一段（只读上下文参照，严禁修改）】", nextPara, ""] : []),
+                "## 本段病灶清单",
+                spansText,
+                "",
+                "请仅针对【目标待修段落】中的病灶输出局部替换补丁 JSON：",
+              ].join("\n"),
+              signal: input.signal,
+              onStream: input.onStream,
+            });
+            return Array.isArray(subParsed.replacements)
+              ? subParsed.replacements
+              : [];
+          } catch {
+            return [];
+          }
+        }),
+      );
+
+      const mergedReplacements = parallelResults.flat();
+      return {
+        replacements: mergedReplacements,
+        overallRationale: `段落级并行精修完成（并发处理 ${targetParaEntries.length} 个病灶段，产出 ${mergedReplacements.length} 条补丁）`,
+      };
+    }
+
     const spansList = input.report.offendingSpans
       .slice(0, 18)
       .map(
@@ -3224,40 +3355,7 @@ export class IsolatedRoleAgentRunner {
 
     const parsed = await this.runIsolatedStructuredJson<Partial<StyleEditProposal>>({
       role: "styleEditor",
-      baseSystemPrompt: [
-        "你是专注于消除小说'AI味'与'描写用力过猛'的资深文学总监。你的任务是对纯代码风格扫描器检测出的具体病灶句子进行手术刀式的局部精修。",
-        "【修文绝对铁律】",
-        "1. 严禁整章重写！你必须且只能针对下面给出的 offendingSpans 违规句子输出局部替换补丁。",
-        "2. 按病灶分类精准施治：",
-        "   - `meta_leak`（元话术泄露，如'本卷终/任务完成/注：'）：将 `revised` 设为 `\"\"`（空字符串）彻底切除！",
-        "   - `modifier_overload`（多重定语堆砌/语义冲突）：执行**定语剥壳**！砍掉连串的“……的……的”，每个名词最多留 1 个核心特征，大胆使用干净的裸名词和短句，严禁换一批更华丽的形容词凑数！",
-        "   - `intensifier_overload`（程度副词或日常戏动作过载）：直接删去多余的“极为/格外/无比/近乎”，把日常戏里过猛的“骤然/死死/猝然/重重/狠狠”降级为自然平实的动作动词。",
-        "   - `low_dialogue`（大段纯心理旁白导致对白干瘪）：把该段压缩并改写为 2~4 个灵动短对白回合夹杂具体小动作，潜台词藏在话锋与停顿里，绝不让角色直白宣讲心理活动。",
-        "   - `word_count_overflow`（字数超标注水）：将该段冗长铺陈瘦身压缩 40% 以上，只留推进剧情的关键动作与信息。",
-        "   - `decorative_number` / `jargon_overload`（装饰性工程数字或冰冷拆帧/面板播报腔，如'耐久红芒12%/零格挡破绽/负重98%/三十度倾角/零点一五秒前摇'）：保留影响生死抉择的关键计数，将冰冷的系统播报与机械参数改写为肉眼体感动作白描或自然鲜活的玩家口语（如'剑刃卷口''大招还在CD'）！",
-        "   - `medium_drift`（世界观媒介失真或全员口吻机器人化）：在不改变剧情事实的前提下，将该段人物台词与心理反应拉回本世界真实筹码与该角色独特脾气（如 VR 玩家不会像古装死士一样临终托孤，也不会全员像财报审计员一样说话）。",
-        "   - `exposition_dump`（**解说转潜台词 `exposition_to_subtext`**）：删掉角色替作者复盘案情原理或大段金融商战分析腔的句子，改写为 2~4 句极简短对白 + 具体动作与停顿留白（如压住名册、推碗倒酒、冷笑止话），让读者自己读懂未说破的意思！",
-        "   - `cliche` / `pathological_number` / `preachy_narrator` / `structural_pacing`：切除高频套话、机械数字、说教总结与“窗外暮色+哲理感悟”收尾。",
-        "3. **安全替换铁律（违反将被程序直接拦截）**：",
-        "   - 保持原句的核心情节推进、出场角色真实姓名与关键剧情道具**绝对不变**——严禁删改、替换或用外号替代任何已出现的人物名字！",
-        "   - 除 `meta_leak` 外，每条 `original` 必须截取**完整子句或整句（至少 10 个字以上，且包含完整上下文锚点与句末标点）**，严禁只截取 2~5 个字的短词或人名！",
-        "   - `revised` 必须保留与原句相衔接的标点边界，确保替换后句子通顺完整、不缺字不粘连。",
-        "4. 必须只输出合法 JSON，结构如下：",
-        JSON.stringify(
-          {
-            replacements: [
-              {
-                original: "原违规句子片段（必须精确匹配草稿中存在的子串）",
-                revised: "修润后的自然简洁表达（切除 meta_leak 时传空字符串 \"\"）",
-                reason: "修改依据说明",
-              },
-            ],
-            overallRationale: "整章修润思路总结",
-          },
-          null,
-          2,
-        ),
-      ].join("\n"),
+      baseSystemPrompt: baseStyleSystemPrompt,
       systemSections: {
         role_duty: "你只负责局部切除AI病灶与定语减负，绝不重写整章！",
       },
@@ -3297,14 +3395,32 @@ export class IsolatedRoleAgentRunner {
     prevChapterTail?: string;
     styleQualityReport?: ProseQualityReport;
     systemOneConsistencyAlerts?: string[];
+    /** P-4 / S-3: dynamic thinking tier routed by System One fast-check ("medium" for clean chapters, "high" for flagged/climax chapters) */
+    auditTier?: "medium" | "high";
     brief: ChapterBrief;
     draft: ChapterDraftPayload;
     participatingEntitiesSummary: string;
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
   }): Promise<AuditReport> {
+    let executionOverrides:
+      | { thinkingLevel?: "off" | "low" | "medium" | "high"; modelIdOverride?: string }
+      | undefined;
+    if (input.auditTier === "medium") {
+      const baseExec = this.runtime.resolveRoleExecution("auditor");
+      const baseModelId = baseExec.model.id;
+      const downgradedModelId = /-high$/i.test(baseModelId)
+        ? baseModelId.replace(/-high$/i, "-medium")
+        : undefined;
+      executionOverrides = {
+        thinkingLevel: "medium",
+        ...(downgradedModelId ? { modelIdOverride: downgradedModelId } : {}),
+      };
+    }
+
     const parsed = await this.runIsolatedStructuredJson<Partial<AuditReport>>({
       role: "auditor",
+      executionOverrides,
       baseSystemPrompt: [
         "你是负责把关长篇小说逻辑连续性、叙事节奏与可读性的客观审校官。严禁凭主观好感放水，必须采用【基准 7.0 证据扣分制 + 木桶封顶律】逐项核查！",
         "【客观扣分与驳回硬准则（每条违规必须给出正文原文证据）】",
@@ -3916,13 +4032,14 @@ export class IsolatedRoleAgentRunner {
     dormantAlerts: DormantForeshadowingAlert[];
     wikiPages: WikiPageRecord[];
     activeEntities: EntityRecord[];
+    salienceHints?: Array<{ id: string; salience: number; keepActive: boolean }>;
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
   }): Promise<DreamingProposal> {
     const parsed = await this.runIsolatedStructuredJson<Partial<DreamingProposal>>({
       role: "dreamer",
       baseSystemPrompt: [
-        "你是超长篇小说离线睡眠整理引擎 (Dreamer)。执行：1.超长伏笔生命周期巡检 2.人物性格阶段定版与 Wiki 压实 3.旧舞台角色降级为 dormant（主动遗忘） 4.对账物品/关系 5.尺度与战力防通胀审计 (scaleInflationAlerts) 6.生成不可变 ArcSummary。只输出合法的 DreamingProposal JSON：",
+        "你是超长篇小说离线睡眠整理引擎 (Dreamer)。执行：1.超长伏笔生命周期巡检 2.人物性格阶段定版与 Wiki 压实 3.旧舞台/旧卷退场活跃角色降级为 dormant（主动遗忘，**严禁把已死亡/已淘汰的 deceased 角色改回 dormant 或 active！**） 4.对账物品/关系（**reconciledFactTransitions 中 predicate='exists_status' 严禁写中文长句，必须严格限定为 'alive'|'injured'|'incapacitated'|'dead'|'eliminated'，详细经历写进 compactedWikiPages！**） 5.尺度与战力防通胀审计 (scaleInflationAlerts) 6.生成不可变 ArcSummary（及卷末 VolumeSummary，需附结构化宏观桥段指纹 archetypeSignature 防止跨卷结构同构）。只输出合法的 DreamingProposal JSON：",
         JSON.stringify(
           {
             chapterRange: input.chapterRange,
@@ -3990,6 +4107,9 @@ export class IsolatedRoleAgentRunner {
           dormantAlerts: input.dormantAlerts,
           wikiPages: input.wikiPages,
           activeEntities: input.activeEntities,
+          ...(input.salienceHints?.length
+            ? { salienceHints: input.salienceHints }
+            : {}),
         },
         null,
         2,

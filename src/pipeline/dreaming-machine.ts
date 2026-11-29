@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IsolatedRoleAgentRunner } from "../agents/index.js";
 import type { ContextCompiler } from "../context/index.js";
+import type { TypedDecisionProvider } from "../decision/index.js";
 import type {
   DreamingRunRecord,
   DreamingRunStage,
@@ -26,6 +27,7 @@ export class DreamingStateMachine {
     private readonly embeddingIndexer: DerivedEmbeddingIndexer,
     private readonly eventBus: EngineEventBus,
     private readonly config: NoveConfig,
+    private readonly decisionProvider?: TypedDecisionProvider,
   ) {}
 
   private static readonly RESUMABLE_ACTIVE_STAGES = new Set<DreamingRunStage>([
@@ -112,6 +114,43 @@ export class DreamingStateMachine {
       const activeEntities = this.store.listEntities({ lifecycle: "active" });
 
       this.transitionStage(run, "AUDITING_CHARACTER_AND_MAP");
+
+      // S-5: Batch memory salience triage via System One for long-form (1000-ch) active/dormant separation
+      let salienceHints:
+        | Array<{ id: string; salience: number; keepActive: boolean }>
+        | undefined;
+      if (this.decisionProvider?.isEnabled()) {
+        const storyTheme =
+          this.store.getBookRoadmap()?.coreTheme ??
+          this.store.getAuthorProfile()?.readerContract?.logline ??
+          "长篇叙事";
+        const candidateItems = [
+          ...activeEntities
+            .filter((e) => e.tier !== "protagonist")
+            .slice(0, 8)
+            .map((e) => ({
+              id: e.id,
+              kind: `entity:${e.type}/${e.tier}`,
+              summary: `${e.canonicalName} (lastSeen Ch.${e.lastSeenChapter}): ${e.briefCard}`,
+            })),
+          ...openForeshadowing.slice(0, 4).map((f) => ({
+            id: f.id,
+            kind: `foreshadowing:${f.priority}`,
+            summary: `${f.title} (Ch.${f.plantedChapter}): ${f.plantedSummary}`,
+          })),
+        ];
+        if (candidateItems.length > 0) {
+          const scored = await this.decisionProvider.scoreMemorySalienceBatch(
+            candidateItems,
+            storyTheme,
+            signal,
+          );
+          if (scored.length > 0) {
+            salienceHints = scored;
+          }
+        }
+      }
+
       this.transitionStage(run, "RECONCILING_FACTS_AND_SCALE");
       this.transitionStage(run, "COMPRESSING_WIKI_AND_SUMMARIES");
 
@@ -124,6 +163,7 @@ export class DreamingStateMachine {
         dormantAlerts,
         wikiPages,
         activeEntities,
+        salienceHints,
         signal,
         onStream: (delta) => {
           this.eventBus.emit({

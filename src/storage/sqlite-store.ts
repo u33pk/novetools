@@ -2132,6 +2132,13 @@ export class NovelSqliteStore {
         ) {
           continue;
         }
+        // Monotonic irreversibility lock: once deceased, Dreamer MUST NEVER downgrade to dormant/active/resolved
+        const curRow = this.db
+          .prepare("SELECT lifecycle FROM entities WHERE id = ?")
+          .get(entityId) as { lifecycle?: string } | undefined;
+        if (curRow?.lifecycle === "deceased" && toLifecycle !== "deceased") {
+          continue;
+        }
         this.db
           .prepare("UPDATE entities SET lifecycle = ? WHERE id = ?")
           .run(toLifecycle, entityId);
@@ -2147,18 +2154,47 @@ export class NovelSqliteStore {
           ftAny.predicate ?? ftAny.factKey ?? "",
         ).trim();
         if (!subjectId || !rawPredicate) continue;
+        const canonPred = normalizeCanonicalPredicate(rawPredicate, facetsByKey);
+        let value = (ftAny.value ?? ftAny.toValue ?? "") as DomainJsonValue;
+        const action: FactTransitionProposal["action"] =
+          ftAny.action === "close_only"
+            ? "close_only"
+            : "upsert_and_close_previous";
+
+        // Enforce 5-value canonical exists_status hygiene & never resurrect deceased entities in Dreaming
+        if (canonPred === "exists_status" && action === "upsert_and_close_previous") {
+          const normVital = normalizeCanonicalVitalStatus(value);
+          if (!normVital) {
+            // Skip freeform prose summaries masquerading as exists_status so canonical enum is preserved
+            continue;
+          }
+          const entRow = this.db
+            .prepare("SELECT lifecycle FROM entities WHERE id = ?")
+            .get(subjectId) as { lifecycle?: string } | undefined;
+          if (
+            entRow?.lifecycle === "deceased" &&
+            normVital !== "dead" &&
+            normVital !== "eliminated"
+          ) {
+            continue;
+          }
+          value = normVital;
+          if (normVital === "dead" || normVital === "eliminated") {
+            this.db
+              .prepare("UPDATE entities SET lifecycle = 'deceased' WHERE id = ?")
+              .run(subjectId);
+          }
+        }
+
         const normalizedFt: FactTransitionProposal = {
-          action:
-            ftAny.action === "close_only"
-              ? "close_only"
-              : "upsert_and_close_previous",
+          action,
           subjectId,
-          predicate: normalizeCanonicalPredicate(rawPredicate, facetsByKey),
+          predicate: canonPred,
           objectEntityId:
             typeof ftAny.objectEntityId === "string"
               ? ftAny.objectEntityId
               : undefined,
-          value: (ftAny.value ?? ftAny.toValue ?? "") as DomainJsonValue,
+          value,
           evidenceQuote: String(
             ftAny.evidenceQuote ?? ftAny.evidence ?? `Dreaming Ch.${endCh}`,
           ),
@@ -2204,7 +2240,7 @@ export class NovelSqliteStore {
         this.db
           .prepare(
             `INSERT INTO volume_summaries (volume_number, summary_json, created_at_chapter)
-             VALUES (?, ?, ?, ?)
+             VALUES (?, ?, ?)
              ON CONFLICT(volume_number) DO UPDATE SET
                summary_json = excluded.summary_json,
                created_at_chapter = excluded.created_at_chapter`,

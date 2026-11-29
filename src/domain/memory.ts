@@ -553,6 +553,10 @@ export interface EntityRecord {
   tier: EntityTier;
   lifecycle: EntityLifecycle;
   homeRegionId?: string;
+  /** v7.5 (3.2): Volume-scoped roster isolation for 1000+ chapter scale */
+  scopeVolume?: number;
+  activeRegionId?: string;
+  retiredAtVolume?: number;
   firstSeenChapter: number;
   lastSeenChapter: number;
   briefCard: string;
@@ -757,12 +761,25 @@ export interface ChapterDigestRecord {
   tokenEstimate: number;
 }
 
+export interface MacroArchetypeSignature {
+  /** e.g. "closed_timed_dungeon", "sect_tournament_betrayal", "diplomatic_summit" */
+  structureArchetype: string;
+  /** Core conflict driver of this volume/arc */
+  conflictEngine: string;
+  /** Primary antagonist strategy pattern */
+  antagonistTactic: string;
+  /** Dominant reader payoff mode */
+  payoffStyle: string;
+}
+
 export interface ArcSummaryRecord {
   arcId: string;
   volumeNumber: number;
   chapterRange: [number, number];
   summary: string;
   milestoneEventIds: string[];
+  /** v7.5 (3.4): Macro structure fingerprint to prevent multi-volume repetition */
+  archetypeSignature?: MacroArchetypeSignature;
   tokenEstimate: number;
   createdAtChapter: number;
 }
@@ -772,6 +789,8 @@ export interface VolumeSummaryRecord {
   chapterRange: [number, number];
   summary: string;
   milestoneEventIds: string[];
+  /** v7.5 (3.4): Volume-level macro structure fingerprint blacklisted for the next 2 volumes */
+  archetypeSignature?: MacroArchetypeSignature;
   tokenEstimate: number;
   createdAtChapter: number;
 }
@@ -830,6 +849,8 @@ export interface ActiveIndexSnapshot {
     status: string;
     sinceChapter: number;
   }>;
+  /** v7.5 (3.3): Number of main-plot cross-volume foreshadowing items held in cold LongArcVault (excluded from hot ActiveIndex) */
+  longArcVaultCount?: number;
   scaleAlerts: string[];
   tokenEstimate: number;
 }

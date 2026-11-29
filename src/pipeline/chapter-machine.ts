@@ -44,6 +44,8 @@ import type { EngineEventBus } from "./event-bus.js";
 
 export class ChapterStateMachine {
   private readonly triggeredDriftForArcs = new Set<string>();
+  /** P-2: Background lookahead rolling outline promises keyed by target arcId */
+  private readonly lookaheadOutlineTasks = new Map<string, Promise<void>>();
 
   constructor(
     private readonly store: NovelSqliteStore,
@@ -320,7 +322,7 @@ export class ChapterStateMachine {
                   existing?.canonicalName ?? pid,
                   existing?.type,
                 );
-                return inferredType === "character";
+                return inferredType === "character" && existing?.lifecycle !== "deceased";
               });
               if (scene.focusCastIds) {
                 scene.focusCastIds = scene.focusCastIds.filter((pid) => {
@@ -330,8 +332,18 @@ export class ChapterStateMachine {
                     existing?.canonicalName ?? pid,
                     existing?.type,
                   );
-                  return inferredType === "character";
+                  return inferredType === "character" && existing?.lifecycle !== "deceased";
                 });
+              }
+            }
+            if (brief.povConfig?.povEntityId) {
+              const povEnt = this.store.getEntityById(brief.povConfig.povEntityId);
+              if (povEnt?.lifecycle === "deceased") {
+                const fallbackPov = brief.beats.scenes[0]?.focusCastIds?.[0] ??
+                  brief.beats.scenes[0]?.participantIds?.[0];
+                if (fallbackPov) {
+                  brief.povConfig.povEntityId = fallbackPov;
+                }
               }
             }
 
@@ -554,6 +566,7 @@ export class ChapterStateMachine {
             );
 
             let systemOneConsistencyAlerts: string[] | undefined;
+            let semNeedsHighAudit = false;
             if (this.decisionProvider?.isEnabled()) {
               const protectedNames = (
                 run.brief.protectedSurvivalEntities ?? []
@@ -567,6 +580,12 @@ export class ChapterStateMachine {
                 (g) =>
                   `[${g.groupId}] (${g.barrier}): ${g.memberNames.join("、")}`,
               );
+              const confirmedReveals = (
+                activeIndexSnap.confirmedReveals ?? []
+              ).map((r) => `Ch.${r.confirmedChapter} ${r.title}: ${r.semanticSummary}`);
+              const recentResolvedProblems =
+                activeIndexSnap.recentResolvedProblems ?? [];
+
               const semCheck =
                 await this.decisionProvider.checkChapterConsistencySemantically(
                   run.draft.content,
@@ -575,26 +594,76 @@ export class ChapterStateMachine {
                     protectedNames,
                     deceasedNames,
                     isolatedGroupSummaries,
+                    confirmedReveals,
+                    recentResolvedProblems,
                   },
                   signal,
                 );
-              if (semCheck && semCheck.alerts.length > 0) {
-                systemOneConsistencyAlerts = semCheck.alerts;
+              if (semCheck) {
+                semNeedsHighAudit = semCheck.needsHighTierAudit;
+                if (semCheck.alerts.length > 0) {
+                  systemOneConsistencyAlerts = semCheck.alerts;
+                }
               }
             }
 
-            const auditReport = await this.roleRunner.runAuditor({
+            // P-4 / S-3: Route clean non-climax chapters to medium-tier Auditor; escalate to high-tier on flags/climaxes/revisions
+            const isCriticalAuditChapter =
+              run.revisionCount > 0 ||
+              run.replanCount > 0 ||
+              run.brief.chapterTarget.pacingRole === "climax_cluster" ||
+              (run.brief.emotionTarget?.intensity ?? 3) >= 5 ||
+              run.brief.foreshadowingDirectives.mustPayOff.length > 0 ||
+              (run.styleQualityReport?.aiToneScore ?? 0) > 25 ||
+              (run.styleQualityReport?.semanticAuditorHints?.length ?? 0) > 0 ||
+              semNeedsHighAudit ||
+              !this.decisionProvider?.isEnabled();
+            const auditTier: "medium" | "high" = isCriticalAuditChapter
+              ? "high"
+              : "medium";
+
+            // P-1: Speculatively run EXTRACTING_DELTA in parallel with AUDITING (saves ~34s on the ~75% first-pass chapters)
+            const scopedEntitiesSummary = this.buildScopedExtractorEntitiesSummary(
+              run.brief,
+              run.draft.content,
+              run.volumeNumber,
+            );
+            const activeForeshadowingSummaryForSpec = this.store
+              .listForeshadowing()
+              .filter((f) => f.status === "open" || f.status === "hinted")
+              .slice(0, 16)
+              .map((f) => `[${f.id}] ${f.title} (${f.status}): ${f.plantedSummary}`)
+              .join("\n");
+
+            const auditPromise = this.roleRunner.runAuditor({
               invariantsSection,
               activeIndexSection,
               prevChapterTail,
               styleQualityReport: run.styleQualityReport,
               systemOneConsistencyAlerts,
+              auditTier,
               brief: run.brief,
               draft: run.draft,
               participatingEntitiesSummary,
               signal,
               onStream: (delta) => this.emitStreamDelta(run.runId, delta),
             });
+
+            const speculativeExtractPromise = this.roleRunner
+              .runExtractor({
+                brief: run.brief,
+                draft: run.draft,
+                existingEntitiesSummary: scopedEntitiesSummary,
+                facetRegistry: this.store.getFacetRegistry(),
+                activeForeshadowingSummary: activeForeshadowingSummaryForSpec,
+                signal,
+              })
+              .catch(() => null);
+
+            const [auditReport, speculativeProposal] = await Promise.all([
+              auditPromise,
+              speculativeExtractPromise,
+            ]);
 
             run.auditReport = auditReport;
             this.store.saveChapterRun(run);
@@ -605,6 +674,17 @@ export class ChapterStateMachine {
 
             // Never silently pass when verdict !== "PASS" (prevents non-standard severities from slipping through)
             if (auditReport.verdict === "PASS" && !hasActionableHardViolations) {
+              if (speculativeProposal) {
+                this.finalizeExtractedProposal(
+                  speculativeProposal,
+                  run.brief,
+                  run.chapterNumber,
+                  exploredSamplesInRun,
+                );
+                run.memoryProposal = speculativeProposal;
+                this.transitionStage(run, "VERIFYING_DELTA");
+                break;
+              }
               this.transitionStage(run, "EXTRACTING_DELTA");
               break;
             }
@@ -644,16 +724,15 @@ export class ChapterStateMachine {
               this.transitionStage(run, "AUDITING");
               break;
             }
-            const existingEntitiesSummary = this.store
-              .listEntities()
-              .map(
-                (e) =>
-                  `[${e.id}] ${e.canonicalName} (${e.type}/${e.tier}/${e.lifecycle}): ${e.briefCard}`,
-              )
-              .join("\n");
+            const existingEntitiesSummary = this.buildScopedExtractorEntitiesSummary(
+              run.brief,
+              run.draft.content,
+              run.volumeNumber,
+            );
             const activeForeshadowingSummary = this.store
               .listForeshadowing()
               .filter((f) => f.status === "open" || f.status === "hinted")
+              .slice(0, 16)
               .map((f) => `[${f.id}] ${f.title} (${f.status}): ${f.plantedSummary}`)
               .join("\n");
 
@@ -671,27 +750,12 @@ export class ChapterStateMachine {
               onStream: (delta) => this.emitStreamDelta(run.runId, delta),
             });
 
-            this.normalizeProposalEntityReferences(
+            this.finalizeExtractedProposal(
               proposal,
               run.brief,
               run.chapterNumber,
+              exploredSamplesInRun,
             );
-            const mergedTropeTags = Array.from(
-              new Set([
-                ...(proposal.chapterDigest.tropeTags ?? []),
-                ...(run.brief.signatureActions ?? []),
-                ...(proposal.detectedActionTags ?? []),
-              ]),
-            );
-            proposal.chapterDigest.tropeTags = mergedTropeTags;
-            if (exploredSamplesInRun.size > 0) {
-              proposal.chapterDigest.exploredSampleRefs = Array.from(
-                new Set([
-                  ...(proposal.chapterDigest.exploredSampleRefs ?? []),
-                  ...exploredSamplesInRun,
-                ]),
-              );
-            }
             run.memoryProposal = proposal;
             this.transitionStage(run, "VERIFYING_DELTA");
             break;
@@ -975,6 +1039,9 @@ export class ChapterStateMachine {
               signal,
             );
 
+            // P-2: Non-blocking lookahead rolling outline for the next arc when committing penultimate chapter of current arc
+            this.maybeScheduleNextArcLookahead(run.chapterNumber, run.arcId);
+
             return committed;
           }
 
@@ -1233,6 +1300,136 @@ export class ChapterStateMachine {
     });
   }
 
+  private finalizeExtractedProposal(
+    proposal: NonNullable<ChapterRunRecord["memoryProposal"]>,
+    brief: NonNullable<ChapterRunRecord["brief"]>,
+    chapterNumber: number,
+    exploredSamplesInRun: Set<string>,
+  ): void {
+    this.normalizeProposalEntityReferences(proposal, brief, chapterNumber);
+    const mergedTropeTags = Array.from(
+      new Set([
+        ...(proposal.chapterDigest.tropeTags ?? []),
+        ...(brief.signatureActions ?? []),
+        ...(proposal.detectedActionTags ?? []),
+      ]),
+    );
+    proposal.chapterDigest.tropeTags = mergedTropeTags;
+    if (exploredSamplesInRun.size > 0) {
+      proposal.chapterDigest.exploredSampleRefs = Array.from(
+        new Set([
+          ...(proposal.chapterDigest.exploredSampleRefs ?? []),
+          ...exploredSamplesInRun,
+        ]),
+      );
+    }
+  }
+
+  /**
+   * v7.5 (3.2): Bounded, volume-scoped entity summary for Extractor so token cost stays O(1) at 1000+ chapters.
+   * Priority: (1) All entities referenced in brief, (2) Active entities in current volume (cap 28),
+   * (3) Historical/dormant entities whose canonicalName or alias appears in the draft prose (cap 15).
+   */
+  private buildScopedExtractorEntitiesSummary(
+    brief: NonNullable<ChapterRunRecord["brief"]>,
+    draftContent: string,
+    currentVolume: number,
+  ): string {
+    const allEntities = this.store.listEntities();
+    const byId = new Map(allEntities.map((e) => [e.id, e]));
+    const selected = new Map<string, (typeof allEntities)[number]>();
+
+    const briefIds = new Set<string>([
+      ...(brief.stageId ? [brief.stageId] : []),
+      ...(brief.povConfig?.povEntityId ? [brief.povConfig.povEntityId] : []),
+      ...(brief.activeStageMap.currentLocationId
+        ? [brief.activeStageMap.currentLocationId]
+        : []),
+      ...brief.activeStageMap.activeLocalFactionIds,
+      ...brief.beats.scenes.flatMap((s) => [
+        s.locationId,
+        ...s.participantIds,
+        ...(s.focusCastIds ?? []),
+      ]),
+    ]);
+    for (const id of briefIds) {
+      const ent = byId.get(id);
+      if (ent) selected.set(ent.id, ent);
+    }
+
+    const tierRank: Record<string, number> = {
+      protagonist: 0,
+      major: 1,
+      supporting: 2,
+      minor: 3,
+    };
+    const activeInVolume = allEntities
+      .filter(
+        (e) =>
+          !selected.has(e.id) &&
+          e.lifecycle === "active" &&
+          (e.scopeVolume === undefined || e.scopeVolume === currentVolume),
+      )
+      .sort(
+        (a, b) =>
+          (tierRank[a.tier] ?? 3) - (tierRank[b.tier] ?? 3) ||
+          b.lastSeenChapter - a.lastSeenChapter,
+      )
+      .slice(0, 28);
+    for (const ent of activeInVolume) {
+      selected.set(ent.id, ent);
+    }
+
+    // Recall any historical/dormant/deceased entities explicitly mentioned in prose (cap 15)
+    let recalledCount = 0;
+    for (const ent of allEntities) {
+      if (selected.has(ent.id) || recalledCount >= 15) continue;
+      const names = [ent.canonicalName, ...(ent.aliases ?? [])].filter(
+        (n) => n && n.trim().length >= 2,
+      );
+      if (names.some((n) => draftContent.includes(n))) {
+        selected.set(ent.id, ent);
+        recalledCount += 1;
+      }
+    }
+
+    return Array.from(selected.values())
+      .map(
+        (e) =>
+          `[${e.id}] ${e.canonicalName} (${e.type}/${e.tier}/${e.lifecycle}): ${e.briefCard}`,
+      )
+      .join("\n");
+  }
+
+  /**
+   * P-2: When committing the penultimate chapter of an arc, asynchronously pre-plan
+   * the next arc's outline cards in the background so arc transitions incur zero blocking latency.
+   */
+  private maybeScheduleNextArcLookahead(
+    committedChapter: number,
+    currentArcId: string,
+  ): void {
+    const arcs = this.store
+      .getArcPlans()
+      .sort((a, b) => a.chapterRange[0] - b.chapterRange[0]);
+    const idx = arcs.findIndex((a) => a.arcId === currentArcId);
+    if (idx < 0 || idx + 1 >= arcs.length) return;
+    const currentArc = arcs[idx]!;
+    const nextArc = arcs[idx + 1]!;
+    if (committedChapter !== currentArc.chapterRange[1] - 1) return;
+    if (this.store.getOutlineChapterCard(nextArc.chapterRange[0])) return;
+    if (this.lookaheadOutlineTasks.has(nextArc.arcId)) return;
+
+    const task = this.ensureRollingOutlineCard(nextArc.chapterRange[0])
+      .catch(() => {
+        // Non-fatal background lookahead failure; will retry cleanly on demand in PLANNING_BEAT
+      })
+      .finally(() => {
+        this.lookaheadOutlineTasks.delete(nextArc.arcId);
+      });
+    this.lookaheadOutlineTasks.set(nextArc.arcId, task);
+  }
+
   private async ensureRollingOutlineCard(
     chapterNumber: number,
     signal?: AbortSignal,
@@ -1247,6 +1444,15 @@ export class ChapterStateMachine {
         chapterNumber >= a.chapterRange[0] && chapterNumber <= a.chapterRange[1],
     );
     if (!targetArc) return;
+
+    // P-2: Reuse in-flight background lookahead promise if already running for this arc
+    const inflight = this.lookaheadOutlineTasks.get(targetArc.arcId);
+    if (inflight) {
+      await inflight;
+      if (this.store.getOutlineChapterCard(chapterNumber)) {
+        return;
+      }
+    }
 
     const authorProfile = this.memory.getAuthorProfile();
     const constitution = this.memory.getConstitution();
@@ -1276,15 +1482,29 @@ export class ChapterStateMachine {
     const leadIds = (authorProfile.characterCards ?? [])
       .filter((c) => c.roleType === "protagonist" || c.roleType === "love_interest")
       .map((c) => c.entityId);
+    // v7.5 (3.2): Scope CAST_COVERAGE strictly to active characters belonging to the current volume
     const unintroducedCharacterIds = this.store
       .listEntities()
       .filter(
         (e) =>
           e.type === "character" &&
           e.lifecycle === "active" &&
+          (e.scopeVolume === undefined || e.scopeVolume === targetArc.volumeNumber) &&
           e.lastSeenChapter <= 0,
       )
       .map((e) => e.id);
+    // v7.5 (3.3): Periodically awaken cross-volume main-plot hooks from cold LongArcVault when planning a new arc
+    const awakenedVaultHooks = this.memory.getLongArcVaultCandidates(
+      chapterNumber,
+      Math.max(15, targetArc.chapterRange[1] - targetArc.chapterRange[0] + 10),
+    );
+    const existingFsIds = new Set(draftSnapshot.seedForeshadowing.map((f) => f.id));
+    for (const vh of awakenedVaultHooks.slice(0, 3)) {
+      if (!existingFsIds.has(vh.id)) {
+        draftSnapshot.seedForeshadowing.push(vh);
+        existingFsIds.add(vh.id);
+      }
+    }
     const isFinalArcOfVolume =
       arcPlans.length > 0 &&
       targetArc.arcId === arcPlans[arcPlans.length - 1]?.arcId;

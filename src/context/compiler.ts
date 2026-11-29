@@ -6,7 +6,10 @@ import type {
   EntityTemporalView,
   ProtectedSurvivalAnchor,
 } from "../domain/index.js";
-import type { MemoryService } from "../memory/index.js";
+import {
+  formatElapsedMinutesToChineseShichen,
+  type MemoryService,
+} from "../memory/index.js";
 import { computeRuntimeOutlineGuards } from "../outline/index.js";
 import { recommendSamplePointers } from "../quality/index.js";
 import {
@@ -857,6 +860,26 @@ export class ContextCompiler {
       dramatic_hook: "【强悬念折点钩子】本章为关键情绪峰值或折点，章末落在一个实打实的新变故/危机/揭秘上。",
     };
 
+    const timeHorizonForMemo =
+      authorProfile?.timeHorizon ?? this.memory.getBookRoadmap()?.timeHorizon;
+    let exactHourClockNote = "";
+    if (
+      timeHorizonForMemo?.unit === "hours" &&
+      typeof targetTime?.elapsedMinutes === "number" &&
+      Number.isFinite(targetTime.elapsedMinutes)
+    ) {
+      const calc = formatElapsedMinutesToChineseShichen(
+        targetTime.elapsedMinutes,
+        0,
+        timeHorizonForMemo.totalValue,
+      );
+      exactHourClockNote = ` | 【宿主精确校时（严禁自行心算错位）】：当前 ${calc.hhmm}${
+        calc.remainingMinutes !== undefined
+          ? `，距 ${timeHorizonForMemo.totalValue} 小时总死线精确剩余 ${calc.remainingMinutes} 分钟`
+          : ""
+      }；若文中需提传统时辰，此时间严格对应「${calc.shichen}」`;
+    }
+
     const memoLines: string[] = [
       `### 1. 章节目标、时间坐标与分镜总要求`,
       `- 拟定标题：《${brief.chapterTarget.workingTitle}》`,
@@ -869,7 +892,7 @@ export class ContextCompiler {
         targetTime
           ? `第 ${targetTime.day} 天 · ${targetTime.period ?? targetTime.label}${targetTime.calendarHint ? `（${targetTime.calendarHint}）` : ""}`
           : brief.continuityAnchor.timeGap
-      }（时间过渡：${brief.continuityAnchor.timeGap}）`,
+      }（时间过渡：${brief.continuityAnchor.timeGap}）${exactHourClockNote}`,
       ...(pov
         ? [
             `- 本章叙事视角 (POV)：由【${resolveName(pov.povEntityId)}】主视角推进（模式：${pov.povMode}${pov.reason ? `，用途：${pov.reason}` : ""}）`,
@@ -1122,6 +1145,14 @@ export class ContextCompiler {
           }`,
         );
       }
+      const recurringTicBans = (rg?.overusedPhrasesToBan ?? []).filter((p) =>
+        p.includes("高频打卡"),
+      );
+      if (recurringTicBans.length > 0) {
+        memoLines.push(
+          `- 【人物招牌道具/动作口癖冷却禁令（严禁每章机械打卡报幕！）】：${recurringTicBans.join("；")}`,
+        );
+      }
       if (activeIndex.recentResolvedProblems?.length) {
         memoLines.push(
           `- 前章已彻底解决的旧事项（本章严禁翻出来重签/重演）：${activeIndex.recentResolvedProblems.slice(-4).join("；")}`,
@@ -1231,16 +1262,40 @@ export class ContextCompiler {
         !existingAliases.includes(deepCard.diegeticNicknamePlan.nickname)
           ? deepCard.diegeticNicknamePlan
           : undefined;
-      const sectOrRoleFact = view.activeFacts.find(
-        (f) => f.predicate === "belongs_to" || f.predicate === "custom_facet:loadout" || f.predicate === "custom_facet:sect",
+      const belongsFact = view.activeFacts.find(
+        (f) => f.predicate === "belongs_to",
       );
-      let sectBadge = "";
-      if (sectOrRoleFact?.value && typeof sectOrRoleFact.value === "object" && !Array.isArray(sectOrRoleFact.value)) {
-        const vObj = sectOrRoleFact.value as Record<string, unknown>;
-        if (typeof vObj.sect === "string" && vObj.sect.trim()) {
-          sectBadge = ` [门派/流派：${vObj.sect.trim()}，严禁写串职业！]`;
+      const loadoutFact = view.activeFacts.find(
+        (f) =>
+          f.predicate === "custom_facet:character_loadout" ||
+          f.predicate === "custom_facet:loadout" ||
+          f.predicate === "custom_facet:sect",
+      );
+      const badgeParts: string[] = [];
+      if (belongsFact) {
+        const factionLabel = belongsFact.objectEntityId
+          ? resolveName(belongsFact.objectEntityId)
+          : typeof belongsFact.value === "string"
+            ? belongsFact.value.trim()
+            : "";
+        if (factionLabel) {
+          badgeParts.push(`所属阵营：${factionLabel}`);
         }
       }
+      if (
+        loadoutFact?.value &&
+        typeof loadoutFact.value === "object" &&
+        !Array.isArray(loadoutFact.value)
+      ) {
+        const vObj = loadoutFact.value as Record<string, unknown>;
+        if (typeof vObj.sect === "string" && vObj.sect.trim()) {
+          badgeParts.push(`门派/流派：${vObj.sect.trim()}`);
+        }
+      }
+      const sectBadge =
+        badgeParts.length > 0
+          ? ` [${badgeParts.join(" | ")}，严禁写串阵营或职业！]`
+          : "";
 
       if (view.entity.type === "character" && !isCoreCharacter) {
         // Lightweight supporting / minor card: preserve ALL loadout/affiliation/item/status facts so combat & intrigue never hallucinate

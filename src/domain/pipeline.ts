@@ -55,7 +55,37 @@ export type BookGlobalStatus =
   | "PAUSED"
   | "NEEDS_HUMAN";
 
-export type BlueprintRunMode = "genesis" | "amendment";
+export type BlueprintRunMode = "genesis" | "amendment" | "inter_volume_genesis";
+
+export interface VolumeBalanceSheet {
+  completedVolumeNumber: number;
+  nextVolumeNumber: number;
+  completedChapterRange: [number, number];
+  survivingCoreEntities: Array<{
+    id: string;
+    name: string;
+    tier: EntityRecord["tier"];
+    briefCard: string;
+  }>;
+  deceasedEntityIds: string[];
+  longArcVaultToAwaken: Array<{
+    id: string;
+    title: string;
+    plantedChapter: number;
+    plantedSummary: string;
+    expectedPayoffMinChapter?: number;
+    expectedPayoffMaxChapter?: number;
+  }>;
+  recentVolumeArchetypeBlacklist: Array<{
+    volumeNumber: number;
+    structureArchetype: string;
+    conflictEngine: string;
+    antagonistTactic: string;
+    payoffStyle: string;
+  }>;
+  scaleAlerts: string[];
+  previousVolumeSummary?: string;
+}
 
 export type BlueprintTriggerSource =
   | "author"

@@ -49,18 +49,42 @@ export interface SemanticSeedTriageResult {
   timeHorizonConfidence: number;
 }
 
+export type ScenePacingLabel =
+  | "stagnant_bickering"
+  | "witty_banter"
+  | "comic_relief"
+  | "rising_tension"
+  | "awe_payoff"
+  | "aftershock";
+
 export interface SemanticProseScanResult {
   spans: OffendingSpan[];
   auditorHints: string[];
   avgNaturalnessScore?: number;
   chunksEvaluated: number;
+  /** S-1: per-chunk pacing labels for dialectic/drama rhythm diagnostics */
+  pacingSequence?: ScenePacingLabel[];
+  /** S-1: triggered when >= 3 consecutive chunks stall in stagnant_bickering */
+  stagnantBickeringAlert?: string;
+  /** S-4: count of chunks with memorable punchlines, witty turns, or payoff moments */
+  punchlineChunkCount?: number;
 }
 
 export interface SemanticConsistencyCheckResult {
   killedProtectedProb?: number;
   resurrectedEliminatedProb?: number;
   barrierBreachProb?: number;
+  /** S-2: probability that draft semantically replays an already-confirmed reveal or resolved debate */
+  repeatRevealProb?: number;
+  /** S-3 / P-4: routing hint recommending high-tier vs medium-tier Auditor */
+  needsHighTierAudit: boolean;
   alerts: string[];
+}
+
+export interface MemorySalienceScore {
+  id: string;
+  salience: number;
+  keepActive: boolean;
 }
 
 export interface TypedDecisionProvider {
@@ -93,9 +117,17 @@ export interface TypedDecisionProvider {
       protectedNames?: string[];
       deceasedNames?: string[];
       isolatedGroupSummaries?: string[];
+      confirmedReveals?: string[];
+      recentResolvedProblems?: string[];
     },
     signal?: AbortSignal,
   ): Promise<SemanticConsistencyCheckResult | null>;
+  /** S-5: batch salience triage for Dreaming memory consolidation (1000-chapter scale) */
+  scoreMemorySalienceBatch(
+    items: Array<{ id: string; kind: string; summary: string }>,
+    storyTheme: string,
+    signal?: AbortSignal,
+  ): Promise<MemorySalienceScore[]>;
 }
 
 /**
@@ -394,6 +426,35 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
           "5: Excellent human-like subtext, voice, and pacing",
         ],
       },
+      scene_pacing_state: {
+        type: "choice",
+        instructions:
+          "Classify the dominant dramatic rhythm and reader engagement state of this scene excerpt.",
+        criteria: {
+          stagnant_bickering:
+            "Repetitive dry arguing, diplomatic speechifying, or circular lecturing with no action/humor/twist",
+          witty_banter:
+            "Sharp verbal sparring, clever subtext, or lively character clash",
+          comic_relief:
+            "Light humor, funny mishap, quirky personality beat, or relaxing breather",
+          rising_tension:
+            "Escalating danger, tactical stakes, or suspenseful movement",
+          awe_payoff:
+            "Memorable climax, dazzling martial/sci-fi spectacle, or decisive payoff",
+          aftershock:
+            "Quiet emotional fallout, grief, bonding, or reflective pause",
+        },
+      },
+      is_bio_dump_exposition: {
+        type: "noul",
+        instructions:
+          "Does the narrator awkwardly dump a character resume/backstory or explicitly introduce a nickname via narration (e.g. '他外号叫XXX，出身某派...') instead of revealing it naturally through dialogue or action?",
+      },
+      has_memorable_punchline: {
+        type: "noul",
+        instructions:
+          "Does this excerpt contain a vivid memorable line, sharp comeback, clever twist, or resonant emotional/spectacle beat that hooks a seasoned novel reader?",
+      },
     };
 
     const results = await Promise.all(
@@ -406,8 +467,12 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
 
     const spans: OffendingSpan[] = [];
     const auditorHints: string[] = [];
+    const pacingSequence: ScenePacingLabel[] = [];
     let scoreSum = 0;
     let scoreCount = 0;
+    let punchlineChunkCount = 0;
+    let consecutiveStagnant = 0;
+    let maxConsecutiveStagnant = 0;
 
     for (const item of results) {
       if (!item.res) continue;
@@ -416,14 +481,52 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
       const expo = ans.is_exposition_or_lecture_dump;
       const drift = ans.drifts_from_world_medium;
       const nat = ans.prose_naturalness;
+      const pacing = ans.scene_pacing_state;
+      const bioDump = ans.is_bio_dump_exposition;
+      const punch = ans.has_memorable_punchline;
 
       if (nat?.type === "score") {
         scoreSum += nat.score;
         scoreCount += 1;
       }
 
+      if (pacing?.type === "choice") {
+        const label = pacing.choice as ScenePacingLabel;
+        pacingSequence.push(label);
+        if (label === "stagnant_bickering" && pacing.confidence >= 0.65) {
+          consecutiveStagnant += 1;
+          maxConsecutiveStagnant = Math.max(
+            maxConsecutiveStagnant,
+            consecutiveStagnant,
+          );
+        } else {
+          consecutiveStagnant = 0;
+        }
+      }
+
+      if (punch?.type === "noul" && punch.noul >= 0.68) {
+        punchlineChunkCount += 1;
+      }
+
       const target = item.chunk.anchorPara;
       const preview = target.text.slice(0, 42);
+
+      if (bioDump?.type === "noul") {
+        if (bioDump.noul >= 0.78) {
+          spans.push({
+            start: target.start,
+            end: target.end,
+            originalText: target.text,
+            category: "exposition_dump",
+            severity: "major",
+            diagnostic: `[语义决策模型·简历式旁白 p=${bioDump.noul.toFixed(2)}] 段落出现旁白硬塞人物设定或“外号叫XX”简历介绍，请改写为自然动作与人物对白侧面带出`,
+          });
+        } else if (bioDump.noul >= 0.6) {
+          auditorHints.push(
+            `[语义初筛·疑似简历式旁白 p=${bioDump.noul.toFixed(2)}] 「${preview}…」`,
+          );
+        }
+      }
 
       if (jargon?.type === "noul") {
         if (jargon.noul >= 0.76) {
@@ -477,12 +580,21 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
       }
     }
 
+    let stagnantBickeringAlert: string | undefined;
+    if (maxConsecutiveStagnant >= 3) {
+      stagnantBickeringAlert = `[SystemOne 节奏温度计告警] 连续 ${maxConsecutiveStagnant} 个场景分片停滞在“干吵/念稿式争执 (stagnant_bickering)”，缺乏停顿、吐槽幽默、具体动作或局势推进，请补充节奏变奏！`;
+      auditorHints.push(stagnantBickeringAlert);
+    }
+
     return {
       spans,
       auditorHints,
       avgNaturalnessScore:
         scoreCount > 0 ? Math.round((scoreSum / scoreCount) * 100) / 100 : undefined,
       chunksEvaluated: results.filter((r) => r.res !== null).length,
+      ...(pacingSequence.length > 0 ? { pacingSequence } : {}),
+      ...(stagnantBickeringAlert ? { stagnantBickeringAlert } : {}),
+      punchlineChunkCount,
     };
   }
 
@@ -493,6 +605,8 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
       protectedNames?: string[];
       deceasedNames?: string[];
       isolatedGroupSummaries?: string[];
+      confirmedReveals?: string[];
+      recentResolvedProblems?: string[];
     },
     signal?: AbortSignal,
   ): Promise<SemanticConsistencyCheckResult | null> {
@@ -509,6 +623,13 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
     const barriers = (options.isolatedGroupSummaries ?? []).filter(
       (b) => b.trim().length > 0,
     );
+    const confirmedAndResolved = [
+      ...(options.confirmedReveals ?? []),
+      ...(options.recentResolvedProblems ?? []),
+    ]
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 8);
 
     const questions: Record<string, SystemOneQuestionSpec> = {};
     if (mentionedProtected.length > 0) {
@@ -529,9 +650,15 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
         instructions: `Active physical separation barriers as of chapter start: ${barriers.join(" | ")}. Do separated characters from across a sealed barrier suddenly appear and converse/fight together in the same room WITHOUT the text depicting how the barrier was broken, bypassed, or reopened?`,
       };
     }
+    if (confirmedAndResolved.length > 0) {
+      questions.repeating_confirmed_reveal_or_argument = {
+        type: "noul",
+        instructions: `Already confirmed truths or resolved issues from earlier chapters: [${confirmedAndResolved.join(" | ")}]. Does this chapter spend significant scenes re-enacting the same public trial, re-explaining the same already-confirmed twist as if it were a fresh revelation, or rehashing an already-settled argument in circles? (Briefly referencing past facts to make a NEW choice or face NEW fallout is false.)`,
+      };
+    }
 
     if (Object.keys(questions).length === 0) {
-      return { alerts: [] };
+      return { alerts: [], needsHighTierAudit: false };
     }
 
     const stateSnippet =
@@ -549,6 +676,7 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
     const killedAns = res.answers.killed_protected_character;
     const resAns = res.answers.resurrected_eliminated_character;
     const barAns = res.answers.breached_physical_barrier;
+    const repAns = res.answers.repeating_confirmed_reveal_or_argument;
 
     const killedProtectedProb =
       killedAns?.type === "noul" ? killedAns.noul : undefined;
@@ -556,6 +684,8 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
       resAns?.type === "noul" ? resAns.noul : undefined;
     const barrierBreachProb =
       barAns?.type === "noul" ? barAns.noul : undefined;
+    const repeatRevealProb =
+      repAns?.type === "noul" ? repAns.noul : undefined;
 
     if (killedProtectedProb !== undefined && killedProtectedProb >= 0.72) {
       alerts.push(
@@ -575,13 +705,66 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
         `[SystemOne 高危拦截·疑似无视物理阻隔瞬移合流 p=${barrierBreachProb.toFixed(2)}] 当前阻隔：${barriers.join("；")}。请核查正文是否在未写出破壁/绕行/机关重开的情况下让不同隔绝组同台，若是则判 blocker 驳回！`,
       );
     }
+    if (repeatRevealProb !== undefined && repeatRevealProb >= 0.74) {
+      alerts.push(
+        `[SystemOne 语义防重播告警·疑似车轱辘复述已确认真相 p=${repeatRevealProb.toFixed(2)}] 请核查本章是否把已确认真相/旧议题重新当新揭示公审或反复解释；若是，请删减重复解释，改为推进新代价与新抉择！`,
+      );
+    }
+
+    const needsHighTierAudit =
+      alerts.length > 0 ||
+      (killedProtectedProb ?? 0) >= 0.52 ||
+      (resurrectedEliminatedProb ?? 0) >= 0.52 ||
+      (barrierBreachProb ?? 0) >= 0.55 ||
+      (repeatRevealProb ?? 0) >= 0.58;
 
     return {
       killedProtectedProb,
       resurrectedEliminatedProb,
       barrierBreachProb,
+      repeatRevealProb,
+      needsHighTierAudit,
       alerts,
     };
+  }
+
+  async scoreMemorySalienceBatch(
+    items: Array<{ id: string; kind: string; summary: string }>,
+    storyTheme: string,
+    signal?: AbortSignal,
+  ): Promise<MemorySalienceScore[]> {
+    if (!this.enabled || items.length === 0) return [];
+    const batch = items.slice(0, 12);
+    const results = await Promise.all(
+      batch.map(async (item) => {
+        const res = await this.decide(
+          `Story Theme: ${storyTheme.slice(0, 200)}\nMemory Item [${item.kind}] (${item.id}):\n${item.summary.slice(0, 600)}`,
+          {
+            long_term_salience: {
+              type: "score",
+              instructions:
+                "Rate how important this memory item is to keep in active long-term novel memory across future volumes (1=ephemeral/retire to dormant archive, 5=core recurring character, unresolved major mystery, or key world turning point).",
+              criteria: [
+                "1: Ephemeral detail or retired minor figure, safe to archive",
+                "2: Local arc-only relevance, low future impact",
+                "3: Moderately useful background reference",
+                "4: Important ongoing relationship, unresolved hook, or key faction",
+                "5: Load-bearing main-plot pillar, protagonist arc, or multi-volume mystery",
+              ],
+            },
+          },
+          signal,
+        );
+        const sc = res?.answers.long_term_salience;
+        const salience = sc?.type === "score" ? sc.score : 3;
+        return {
+          id: item.id,
+          salience,
+          keepActive: salience >= 3,
+        };
+      }),
+    );
+    return results;
   }
 }
 
