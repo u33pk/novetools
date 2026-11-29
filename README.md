@@ -115,3 +115,5 @@ src/
 - [`docs/08-outline-and-genesis-v2.md`](docs/08-outline-and-genesis-v2.md) — 状态变化驱动大纲引擎（v2~v4.5）、时间跨度排片与对抗编剧室规范
 - [`docs/09-objective-evaluation-system.md`](docs/09-objective-evaluation-system.md) — 三层客观评测体系与多 Agent 证据校准审计规范
 - [`docs/10-three-track-narrative-engine.md`](docs/10-three-track-narrative-engine.md) — 三轨叙事引擎（P0~P2）、System One 语义决策层与 v6.5 补丁规范
+- [`docs/11-v7-scale-parallelism-and-systemone-roadmap.md`](docs/11-v7-scale-parallelism-and-systemone-roadmap.md) — v7 演进规划：流水线并行提速、System One 进阶扩展与 1000 章分形规模底座（**规划中·未开始**）
+- [`docs/12-benchmark-test-prompts.md`](docs/12-benchmark-test-prompts.md) — 全系十题多线复杂压测考题库（涵盖 `T-01 ~ T-10`，含科幻 28 星系峰会、APT 赛博朋克、搜打撤快穿、规则怪谈、论道修仙、洪荒封神同人、双时钟世代飞船与空气系轻小说）
