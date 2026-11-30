@@ -1,3 +1,4 @@
+import type { EvaluationConfig } from "./evaluation.js";
 import type { CreativeLibertyLevel, GenesisInteractionMode } from "./pipeline.js";
 
 export type DomainThinkingLevel =
@@ -136,6 +137,7 @@ export interface NoveConfig {
   roles: Record<AgentRoleName, RoleModelProfile>;
   embedding: EmbeddingConfig;
   decision?: DecisionConfig;
+  evaluation?: EvaluationConfig;
   budgets: ContextAndPipelineBudgets;
   genesis?: GenesisConfig;
 }

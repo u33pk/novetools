@@ -1,0 +1,455 @@
+import type {
+  EvaluationEvidenceDimension,
+  EvaluationJudgeConfig,
+  EvaluationJudgeFocus,
+  JudgeChunkAuditResult,
+  JudgeEvidenceItem,
+} from "../../domain/index.js";
+import type {
+  AgentRuntimeInvoker,
+  RoleExecutionOverrides,
+  RoleStreamObserver,
+} from "../agent-invoker.js";
+
+export interface BlindEvaluationChapterPayload {
+  chapterNumber: number;
+  title: string;
+  content: string;
+}
+
+export interface JudgeMapChunkOutput {
+  chunkResult: JudgeChunkAuditResult;
+  runningFactsCarryover: string;
+}
+
+export interface JudgeReduceSynthesisOutput {
+  verdictSummary: string;
+  topDefects: string[];
+  topMerits: string[];
+  evidenceItems: JudgeEvidenceItem[];
+}
+
+const VALID_DIMENSIONS = new Set<EvaluationEvidenceDimension>([
+  "prose",
+  "emotion",
+  "continuity",
+  "consistency",
+  "pacing",
+]);
+
+function normalizeDimension(
+  raw: unknown,
+  fallback: EvaluationEvidenceDimension,
+): EvaluationEvidenceDimension {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (VALID_DIMENSIONS.has(s as EvaluationEvidenceDimension)) {
+    return s as EvaluationEvidenceDimension;
+  }
+  if (s.includes("prose") || s.includes("style") || s.includes("ai")) return "prose";
+  if (s.includes("emo") || s.includes("char") || s.includes("heart")) return "emotion";
+  if (s.includes("cont") || s.includes("time") || s.includes("hook")) return "continuity";
+  if (s.includes("cons") || s.includes("logic") || s.includes("canon")) return "consistency";
+  if (s.includes("pac") || s.includes("rhythm")) return "pacing";
+  return fallback;
+}
+
+function normalizeSeverity(
+  raw: unknown,
+  delta: number,
+): JudgeEvidenceItem["severity"] {
+  if (delta > 0) return "merit";
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (s === "blocker" || s === "critical" || s === "fatal" || delta <= -1.0) {
+    return "blocker";
+  }
+  if (s === "major" || s === "high" || delta <= -0.45) {
+    return "major";
+  }
+  return "minor";
+}
+
+function defaultDimensionForFocus(
+  focus: EvaluationJudgeFocus,
+): EvaluationEvidenceDimension {
+  switch (focus) {
+    case "ai_forensic":
+      return "prose";
+    case "logic_continuity":
+      return "consistency";
+    case "veteran_reader":
+      return "emotion";
+  }
+}
+
+export function buildJudgeExecutionOverrides(
+  judge: EvaluationJudgeConfig,
+): RoleExecutionOverrides {
+  return {
+    ...(judge.provider?.trim() ? { providerOverride: judge.provider.trim() } : {}),
+    ...(judge.modelId?.trim() ? { modelIdOverride: judge.modelId.trim() } : {}),
+    ...(judge.thinkingLevel ? { thinkingLevel: judge.thinkingLevel } : {}),
+    ...(judge.temperature !== undefined ? { temperature: judge.temperature } : {}),
+    ...(judge.samplingParams ? { samplingParams: judge.samplingParams } : {}),
+    ...(judge.maxTokens !== undefined ? { maxTokens: judge.maxTokens } : {}),
+    ...(judge.headers ? { headers: judge.headers } : {}),
+  };
+}
+
+function getFocusSystemPersona(focus: EvaluationJudgeFocus): string[] {
+  switch (focus) {
+    case "ai_forensic":
+      return [
+        "【你的专职身份：去滤镜 AI 文案法医（Anti-AI Forensic Auditor）】",
+        "你最痛恨大模型在科幻、武侠、悬疑等“舒适区题材”下凭宏大概念和硬核名词骗取高分，却满纸都是 AI 工业模板腔！",
+        "你必须主动剥离一切世界观滤镜，逐章像法医一样查杀以下 AI 文案病灶（每条必须给精确章号与原文逐字引文）：",
+        "1. **变形生理套话**：如“倒吸了一口凉气 / 瞳孔狠狠一缩 / 下颌绷得发紧 / 指节因用力过度而发白 / 喉头滚动 / 寒意顺着脊椎爬升”等（即便拆字加了修饰词也算！每次实锤集群 -0.35 ~ -0.5）。",
+        "2. **否定排比与对仗自嗨**：如“不是A，也不是B，而是C”、“既无A，也无B”、“没有……只有……”密集出现（-0.4）。",
+        "3. **高密度廉价机械明喻**：如“如重炮清膛 / 如重锤砸下 / 像砂纸磨铁板 / 宛如手术刀”等生硬工具比喻堆砌（-0.35）。",
+        "4. **装逼单句独段大片腔与三词并列**：如连续单句成段配“纯黑、粘稠、冷寂。”、“全场死寂。”、“死一般的安静。”（-0.4）。",
+        "5. **角色感官标签跨章机械打卡**：如某角色每次出场都机械复读发条咔哒、散热贴片、肉质鼻囊、硫化白雾、磨牙等（跨 >= 4 章机械打卡判 major -0.6，泛滥成灾判 blocker -1.0）。",
+        "6. **用力过猛的多重定语堆砌 / 角色替作者讲道理辩论赛**：（-0.4 ~ -0.5）。",
+        "7. **正向克制**：只有极少数真正写得克制白描、有生活烟火气、完全不像 AI 写的神来之笔才给 +0.2（严禁泛滥给加分）。",
+      ];
+    case "logic_continuity":
+      return [
+        "【你的专职身份：硬核连续性与设定考据官（Hard Continuity & Logic Auditor）】",
+        "你是全书最严苛的法医级考据官，完全不看文采，只用显微镜死盯前后矛盾、物理逻辑和悬念断层！",
+        "你必须跨批次维护并严厉核对以下硬伤（每条必须给出前后矛盾的具体章号与原文逐字引用）：",
+        "1. **角色物种 / 形态 / 阵营 / 性别穿帮（Blocker，-1.2 ~ -1.5）**：例如某角色前文是某阵营的人类/机械臂副官，后文却变成另一阵营的气态/异形外星代表；或男女性别代词跨章写串；或归属势力写错。",
+        "2. **已毁 / 遗失道具凭空复活（Blocker，-1.0 ~ -1.2）**：例如前文明确写“踩成粉末/烧毁/碎裂/丢失”的眼镜、信物、武器、芯片，后文毫无交代再次完好出现并使用！",
+        "3. **已死 / 已出局人物复活 或 物理阻隔瞬移合流（Blocker，-1.5）**：前文写死/淘汰的人物后文活过来发言，或被断龙石/隔离门封死的两组人未交代破壁过程直接同场对话。",
+        "4. **跨章 / 跨夜跳步吞掉悬念（Blocker，-1.2 ~ -1.5）**：前一章章末以“破门/拔枪/倒计时/生死危机”未决动作收尾，下一章却直接跳过一夜或数天进入平静日常，把上一章危机彻底蒸发！",
+        "5. **同一真相 / 证据重复公审重播（Major，-0.8）**：已经公开揭穿并证实的阴谋、假证据或物理机制，隔几章换批人又按同样流程重新揭秘科普一遍。",
+        "6. **时间线 / 数值尺度 / 规则自相矛盾（Major，-0.6 ~ -1.0）**：如时间倒流、小时与时辰混算、前面宣布已过期的规则后面又生效等。",
+        "7. **正向克制**：只有极其严密且跨多章前后呼应的公平伏笔闭环才可给 +0.2。",
+      ];
+    case "veteran_reader":
+      return [
+        "【你的专职身份：20年毒舌老书虫总编（Veteran Reader & Chief Editor）】",
+        "你读过上千本顶级真人网文与经典小说。你不吃 AI 的“假大空设定滤镜”——即便世界观再宏大、名词再硬核，如果读着像工作报告、人物像功能提线木偶、缺乏真实心跳与追读欲，你绝不给高分！",
+        "你必须以挑剔的真人读者体感逐章取证：",
+        "1. **追读欲与节奏疲劳（-0.4 ~ -0.8）**：是否连续多章陷入同构套路（如反复开会互怼/反复公审/缺乏停顿、幽默、缓冲余波）、是否让人想快进跳过？",
+        "2. **人物活人感与情感代价（-0.4 ~ -0.8）**：角色有没有私人欲望、犹豫、犯错与真实代价？还是全员工具人只在推动主线任务？群像戏中是否只写了极少数人而让庞大世界沦为背景板？",
+        "3. **情绪波动与文学余韵（-0.4 ~ +0.2）**：是否有真正戳人的制度反讽、人物高光抉择、克制留白、冷幽默或令人拍案叫绝的脑洞落地？",
+        "4. **严格校准基准**：7.0 代表“稳定可读、有亮点但仍有明显瑕疵的及格线上佳作”；6.0~6.7 代表“能读下去、有局部神采但 AI 味或结构硬伤明显”；8.0+ 仅保留给接近一线真人出版级佳作，严禁因题材讨喜就给同情高分！",
+      ];
+  }
+}
+
+function sanitizeAndVerifyEvidence(
+  rawItems: unknown,
+  chaptersByNum: Map<number, BlindEvaluationChapterPayload>,
+  focus: EvaluationJudgeFocus,
+): JudgeEvidenceItem[] {
+  if (!Array.isArray(rawItems)) return [];
+  const fallbackDim = defaultDimensionForFocus(focus);
+  const cleaned: JudgeEvidenceItem[] = [];
+
+  for (const item of rawItems) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const chNum = Math.round(Number(obj.chapterNumber));
+    const ch = chaptersByNum.get(chNum);
+    const quote = String(obj.quote ?? "").trim();
+    const reason = String(obj.reason ?? "").trim();
+    const rawDelta = Number(obj.delta);
+    if (!ch || quote.length < 4 || !reason || !Number.isFinite(rawDelta) || rawDelta === 0) {
+      continue;
+    }
+
+    // Anti-hallucination verification: ensure quote (or a core 4+ char substring after stripping punctuation/spaces)
+    // actually exists in the claimed chapter text (or within ±1 adjacent chapter for cross-chapter refs).
+    const compactQuote = quote.replace(/[\s“”"‘’'「」《》…—\-·,.，。！？；：]/g, "");
+    const checkInText = (content: string): boolean => {
+      if (content.includes(quote)) return true;
+      const compactContent = content.replace(/[\s“”"‘’'「」《》…—\-·,.，。！？；：]/g, "");
+      if (compactQuote.length >= 4 && compactContent.includes(compactQuote)) {
+        return true;
+      }
+      // Sliding 5-char anchor verification for quotes with ellipsis or minor truncation
+      if (compactQuote.length >= 8) {
+        const probeA = compactQuote.slice(0, 6);
+        const probeB = compactQuote.slice(-6);
+        if (compactContent.includes(probeA) || compactContent.includes(probeB)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const verified =
+      checkInText(ch.content) ||
+      (chaptersByNum.get(chNum - 1) ? checkInText(chaptersByNum.get(chNum - 1)!.content) : false) ||
+      (chaptersByNum.get(chNum + 1) ? checkInText(chaptersByNum.get(chNum + 1)!.content) : false);
+    if (!verified) {
+      continue;
+    }
+
+    const clampedDelta =
+      rawDelta > 0
+        ? Math.min(0.2, Math.round(rawDelta * 100) / 100)
+        : Math.max(-1.5, Math.round(rawDelta * 100) / 100);
+
+    cleaned.push({
+      dimension: normalizeDimension(obj.dimension, fallbackDim),
+      chapterNumber: chNum,
+      quote: quote.slice(0, 120),
+      delta: clampedDelta,
+      severity: normalizeSeverity(obj.severity, clampedDelta),
+      reason: reason.slice(0, 240),
+    });
+  }
+
+  return cleaned;
+}
+
+/**
+ * Pure deterministic rubric scorer for a single judge (base 7.0, +0.2 cap per chapter,
+ * per-dimension negative cap to prevent linear collapse on 100+ chapter books while still
+ * allowing severe multi-defect books to drop realistically into the 4.5..6.5 band).
+ */
+export function computeSingleJudgeRubricScore(
+  evidenceItems: JudgeEvidenceItem[],
+  focus: EvaluationJudgeFocus,
+): {
+  rubricScore: number;
+  blockerCount: number;
+  majorCount: number;
+  meritCount: number;
+} {
+  const chapterPosCap = new Map<number, number>();
+  const dimNegCap = new Map<string, number>();
+  // Allow deeper deduction on each judge's primary specialty axis while preventing collapse
+  const primaryDimCap =
+    focus === "logic_continuity" || focus === "ai_forensic" ? 2.2 : 1.8;
+  const secondaryDimCap = 1.5;
+  const primaryDim = defaultDimensionForFocus(focus);
+
+  let score = 7.0;
+  let blockerCount = 0;
+  let majorCount = 0;
+  let meritCount = 0;
+  // Cap total positive bonus across the whole book per judge to +1.2 so halo praise cannot wash out real flaws
+  let totalPosBonus = 0;
+
+  for (const item of evidenceItems) {
+    if (item.delta > 0) {
+      meritCount += 1;
+      const usedCh = chapterPosCap.get(item.chapterNumber) ?? 0;
+      const allowedCh = Math.max(0, Math.min(0.2 - usedCh, item.delta));
+      const allowedTotal = Math.max(0, Math.min(1.2 - totalPosBonus, allowedCh));
+      score += allowedTotal;
+      totalPosBonus += allowedTotal;
+      chapterPosCap.set(item.chapterNumber, usedCh + allowedTotal);
+    } else {
+      if (item.severity === "blocker") blockerCount += 1;
+      else if (item.severity === "major") majorCount += 1;
+
+      const cap = item.dimension === primaryDim ? primaryDimCap : secondaryDimCap;
+      const usedDim = dimNegCap.get(item.dimension) ?? 0;
+      const deduct = Math.min(Math.max(0, cap - usedDim), Math.abs(item.delta));
+      score -= deduct;
+      dimNegCap.set(item.dimension, usedDim + deduct);
+    }
+  }
+
+  return {
+    rubricScore: Math.max(0, Math.min(10, Math.round(score * 100) / 100)),
+    blockerCount,
+    majorCount,
+    meritCount,
+  };
+}
+
+export class EvaluationRoles {
+  constructor(private readonly invoker: AgentRuntimeInvoker) {}
+
+  async runJudgeChunkAudit(input: {
+    bookTitle: string;
+    genreHint: string;
+    judge: EvaluationJudgeConfig;
+    chunkIndex: number;
+    totalChunks: number;
+    chapters: BlindEvaluationChapterPayload[];
+    priorRunningNotes?: string;
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<JudgeMapChunkOutput> {
+    const firstCh = input.chapters[0]?.chapterNumber ?? 1;
+    const lastCh =
+      input.chapters[input.chapters.length - 1]?.chapterNumber ?? firstCh;
+    const chaptersByNum = new Map(
+      input.chapters.map((c) => [c.chapterNumber, c]),
+    );
+
+    const focusPersona = getFocusSystemPersona(input.judge.focus);
+    const carryoverInstruction =
+      input.judge.focus === "logic_continuity"
+        ? "你必须在 `runningFactsCarryover` 中浓缩记录本批出现的【核心角色物种/外形/阵营/性别】、【被毁/遗失/消耗的重要道具】、【已死亡/出局人物】、【本批末章未收口的悬念状态】以及【已经公开揭穿的真相底牌】，以便你在下一批次跨章对照抓穿帮（<= 500 字）！"
+        : input.judge.focus === "ai_forensic"
+          ? "你必须在 `runningFactsCarryover` 中记录本批高频重复出现的【角色感官癖好/动作打卡词】与【高频 AI 句式/明喻】，以便你在下一批次继续累计跨章打卡频次（<= 400 字）！"
+          : "你必须在 `runningFactsCarryover` 中记录本批【尚未兑现的核心人物期待/情感线】与【已经让人产生审疲的套路结构】，以便你在下一批次验证全书弧光与追读欲（<= 400 字）！";
+
+    const chaptersText = input.chapters
+      .map(
+        (c) =>
+          `==================== 第 ${c.chapterNumber} 章：《${c.title}》 ====================\n${c.content}`,
+      )
+      .join("\n\n");
+
+    const parsed = await this.invoker.runIsolatedStructuredJson<{
+      summary?: string;
+      runningFactsCarryover?: string;
+      evidenceItems?: unknown[];
+    }>({
+      role: "auditor",
+      executionOverrides: buildJudgeExecutionOverrides(input.judge),
+      baseSystemPrompt: [
+        ...focusPersona,
+        "",
+        "【代码级盲审硬纪律】",
+        "- 你是完全盲读的外部评审员，只能依据眼前小说正文进行取证，禁止脑补未写出内容。",
+        "- 每一条 `evidenceItems` 必须包含本批真实存在的精确 `chapterNumber` 和 **正文逐字原文片段 `quote`**（8~45 字，严禁改写或杜撰引文，程序将自动验真并丢弃假引文！）。",
+        "- 若本批发现与前批 `priorRunningNotes` 发生跨批硬冲突（例如前批已踩碎的物品本批完好复活、前批某阵营人类本批变另一阵营外星人、前批末章破门危机本批跳夜蒸发），请在 `reason` 中同时点明前后章号并标 `severity: \"blocker\"`！",
+        "- 严禁滥发加分：每个批次最多 2 条真正杰出的 `merit`（`delta: 0.2`），宁缺毋滥；负向证据按严重程度给 `-0.2` 到 `-1.5`，最多输出 14 条最铁的证据。",
+        `- ${carryoverInstruction}`,
+        "请只输出紧凑合法 JSON：",
+        JSON.stringify({
+          summary: "本批章节核心观感与问题简评（<= 180 字）",
+          runningFactsCarryover: "供下一批跨章核对的事实/口癖接力备忘",
+          evidenceItems: [
+            {
+              dimension: defaultDimensionForFocus(input.judge.focus),
+              chapterNumber: firstCh,
+              quote: "必须逐字摘自正文的原文短句",
+              delta: -0.5,
+              severity: "major",
+              reason: "具体缺陷或亮点说明（若跨章矛盾请写明前章对照）",
+            },
+          ],
+        }),
+      ].join("\n"),
+      userPrompt: [
+        `书名：《${input.bookTitle}》`,
+        `题材标签：${input.genreHint || "长篇小说"}`,
+        `当前审读批次：第 ${input.chunkIndex + 1}/${input.totalChunks} 批（第 ${firstCh} ~ ${lastCh} 章，共 ${input.chapters.length} 章）`,
+        ...(input.priorRunningNotes?.trim()
+          ? [
+              "",
+              "【前序批次跨章核对备忘（请务必与本批正文交叉核对有无穿帮、复活、悬念蒸发或机械打卡）】",
+              input.priorRunningNotes.trim(),
+            ]
+          : []),
+        "",
+        "【本批待审完整正文】",
+        chaptersText,
+      ].join("\n"),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    const verifiedItems = sanitizeAndVerifyEvidence(
+      parsed.evidenceItems,
+      chaptersByNum,
+      input.judge.focus,
+    );
+
+    return {
+      chunkResult: {
+        chunkIndex: input.chunkIndex,
+        chapterRange: [firstCh, lastCh],
+        summary: String(parsed.summary ?? "").trim() || `第 ${firstCh}~${lastCh} 章盲审完成`,
+        evidenceItems: verifiedItems,
+      },
+      runningFactsCarryover: String(parsed.runningFactsCarryover ?? "").trim().slice(0, 900),
+    };
+  }
+
+  async runJudgeReduceSynthesis(input: {
+    bookTitle: string;
+    genreHint: string;
+    judge: EvaluationJudgeConfig;
+    totalChapters: number;
+    layer1SummaryPrompt: string;
+    chunkResults: JudgeChunkAuditResult[];
+    allChaptersByNum: Map<number, BlindEvaluationChapterPayload>;
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<JudgeReduceSynthesisOutput> {
+    const rawPool = input.chunkResults.flatMap((c) => c.evidenceItems);
+    const focusPersona = getFocusSystemPersona(input.judge.focus);
+
+    const parsed = await this.invoker.runIsolatedStructuredJson<{
+      verdictSummary?: string;
+      topDefects?: string[];
+      topMerits?: string[];
+      evidenceItems?: unknown[];
+    }>({
+      role: "auditor",
+      executionOverrides: buildJudgeExecutionOverrides(input.judge),
+      baseSystemPrompt: [
+        ...focusPersona,
+        "",
+        "【全书终裁聚合（Reduce 阶段）指令】",
+        "- 你已经完整通读了全书 100% 章节。下方提供了你自己在各批次逐章摘录的原始取证池与 Layer 1 客观底座摘要。",
+        "- 请完成三件事：",
+        "  1. 合并去重重复证据，剔除牵强凑数的条目，保留最具说服力的全书证据清单（建议 6 ~ 22 条，每条必须保留精确 `chapterNumber` 与**原封不动的原文 `quote`**，严禁改写引文导致验真失败！）；",
+        "  2. 重点提炼 3~5 条全书最致命的 `topDefects` 与 1~3 条真正站得住脚的 `topMerits`（若无亮点可空）；",
+        "  3. 给出冷静克制、去光环滤镜的全书总评 `verdictSummary`（200~350 字）。",
+        "- 注意：你的最终 Rubric 分数将由宿主程序根据 `evidenceItems` 严格按基准 7.0 证据扣分制公式计算，严禁手软放水或乱塞无效好评！",
+        "请只输出紧凑合法 JSON：",
+        JSON.stringify({
+          verdictSummary: "全书客观总评",
+          topDefects: ["[Ch.X] 核心硬伤1", "[Ch.Y] 核心硬伤2"],
+          topMerits: ["[Ch.Z] 真正亮点1"],
+          evidenceItems: [
+            {
+              dimension: defaultDimensionForFocus(input.judge.focus),
+              chapterNumber: 1,
+              quote: "必须与原始证据一致的正文逐字引用",
+              delta: -1.0,
+              severity: "blocker",
+              reason: "清晰精准的定性说明",
+            },
+          ],
+        }),
+      ].join("\n"),
+      userPrompt: JSON.stringify({
+        bookTitle: input.bookTitle,
+        genreHint: input.genreHint,
+        totalChapters: input.totalChapters,
+        layer1Summary: input.layer1SummaryPrompt,
+        chunkSummaries: input.chunkResults.map((c) => ({
+          chapterRange: c.chapterRange,
+          summary: c.summary,
+        })),
+        rawEvidencePool: rawPool,
+      }),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    let finalItems = sanitizeAndVerifyEvidence(
+      parsed.evidenceItems,
+      input.allChaptersByNum,
+      input.judge.focus,
+    );
+    // Fallback to verified raw pool if Reduce dropped quotes by paraphrasing them
+    if (finalItems.length === 0 && rawPool.length > 0) {
+      finalItems = rawPool.slice(0, 22);
+    }
+
+    return {
+      verdictSummary:
+        String(parsed.verdictSummary ?? "").trim() ||
+        input.chunkResults.map((c) => c.summary).join("；").slice(0, 400),
+      topDefects: Array.isArray(parsed.topDefects)
+        ? parsed.topDefects.map((s) => String(s).trim()).filter(Boolean).slice(0, 8)
+        : [],
+      topMerits: Array.isArray(parsed.topMerits)
+        ? parsed.topMerits.map((s) => String(s).trim()).filter(Boolean).slice(0, 5)
+        : [],
+      evidenceItems: finalItems,
+    };
+  }
+}

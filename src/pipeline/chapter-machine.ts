@@ -321,6 +321,30 @@ export class ChapterStateMachine {
             // 2. Sanitize scene.participantIds and focusCastIds to exclude factions/locations/artifacts and deceased characters
             this.helpers.sanitizeBriefParticipants(brief);
 
+            // 2.5 Strip any known entity/faction/stage names that Director accidentally put into cooledMotifLabels
+            if (brief.repetitionGuard?.cooledMotifLabels?.length) {
+              const allProtectedNames = Array.from(
+                new Set([
+                  ...this.store
+                    .listEntities()
+                    .flatMap((e) => [e.canonicalName, ...(e.aliases ?? [])]),
+                  ...(this.memory.getAuthorProfile()?.stageCatalog ?? []).map(
+                    (s) => s.name,
+                  ),
+                ]),
+              )
+                .map((n) => n.trim())
+                .filter((n) => n.length >= 2);
+              brief.repetitionGuard.cooledMotifLabels =
+                brief.repetitionGuard.cooledMotifLabels.filter((label) => {
+                  const clean = label.trim();
+                  if (!clean) return false;
+                  return !allProtectedNames.some(
+                    (pn) => clean === pn || clean.includes(pn) || pn.includes(clean),
+                  );
+                });
+            }
+
             run.brief = brief;
             run.volumeNumber = brief.chapterTarget.volumeNumber;
             run.arcId = brief.chapterTarget.arcId;
@@ -398,6 +422,16 @@ export class ChapterStateMachine {
 
             const customCliches = this.memory.getConstitution()?.taboos ?? [];
             const cooledMotifs = run.brief?.repetitionGuard?.cooledMotifLabels ?? [];
+            const protectedEntityNames = Array.from(
+              new Set([
+                ...this.store
+                  .listEntities()
+                  .flatMap((e) => [e.canonicalName, ...(e.aliases ?? [])]),
+                ...(this.memory.getAuthorProfile()?.stageCatalog ?? []).map(
+                  (s) => s.name,
+                ),
+              ]),
+            ).filter((n) => Boolean(n && n.trim().length >= 2));
             const recentOpenings = this.store
               .getRecentChapters(2, run.chapterNumber - 1)
               .map((c) => {
@@ -411,6 +445,7 @@ export class ChapterStateMachine {
             const qualityReport = this.styleScanner.scan(run.draft.content, {
               customCliches,
               cooledMotifs,
+              protectedEntityNames,
               targetGenre:
                 this.memory.getConstitution()?.styleGuide.join(" ") ?? "",
               expectedOpeningMode: run.brief?.continuityAnchor?.openingMode,

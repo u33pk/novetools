@@ -158,6 +158,41 @@ export const DEFAULT_NOVE_CONFIG: NoveConfig = {
     modelId: "jev-1.14",
     timeoutMs: 12000,
   },
+  evaluation: {
+    enabled: true,
+    autoRunAfterBatch: false,
+    chunkSizeChapters: 10,
+    maxConcurrentJudges: 3,
+    judges: [
+      {
+        id: "judge_ai_forensic",
+        name: "去滤镜 AI 文案法医",
+        focus: "ai_forensic",
+        enabled: true,
+        weight: 0.35,
+        thinkingLevel: "medium",
+        temperature: 0.15,
+      },
+      {
+        id: "judge_logic_continuity",
+        name: "硬核连续性与设定考据官",
+        focus: "logic_continuity",
+        enabled: true,
+        weight: 0.35,
+        thinkingLevel: "high",
+        temperature: 0.1,
+      },
+      {
+        id: "judge_veteran_reader",
+        name: "20年毒舌老书虫总编",
+        focus: "veteran_reader",
+        enabled: true,
+        weight: 0.3,
+        thinkingLevel: "medium",
+        temperature: 0.3,
+      },
+    ],
+  },
   budgets: {
     constitutionMaxTokens: 1200,
     activeIndexMaxTokens: 2500,
@@ -248,6 +283,14 @@ export function loadOrInitNoveConfig(options?: {
     decision: {
       ...DEFAULT_NOVE_CONFIG.decision!,
       ...raw.decision,
+    },
+    evaluation: {
+      ...DEFAULT_NOVE_CONFIG.evaluation!,
+      ...raw.evaluation,
+      judges:
+        Array.isArray(raw.evaluation?.judges) && raw.evaluation.judges.length > 0
+          ? raw.evaluation.judges
+          : DEFAULT_NOVE_CONFIG.evaluation!.judges,
     },
     budgets: {
       ...DEFAULT_NOVE_CONFIG.budgets,

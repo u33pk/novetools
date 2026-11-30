@@ -248,6 +248,42 @@ export const SYNTACTIC_PATTERN_RULES: PatternRule[] = [
 ];
 
 /**
+ * Anti-comfort-zone AI prose skeleton rules (v7.6):
+ * Catches deformed physiological cliches, negative parallelisms, cheap mechanical similes,
+ * and cinematic single-line/triad staccato poses that resurface in sci-fi/wuxia comfort zones.
+ */
+export const AI_COMFORT_ZONE_RULES: PatternRule[] = [
+  {
+    name: "deformed_body_cliche_skeleton",
+    category: "cliche",
+    regex: /(?:倒吸.{0,5}凉气|瞳孔.{0,5}缩|下颌.{0,6}(?:紧绷|绷紧|绷得发紧|收紧)|指节.{0,8}(?:泛白|发白|惨白)|骨节.{0,8}(?:泛白|发白|惨白)|寒意.{0,8}(?:脊椎|脊背|后背)|空气.{0,6}(?:骤冷|凝固|死寂))/g,
+    severity: "major",
+    diagnostic: "变形 AI 生理/氛围套话骨架（即便加了修饰词依然是典型 AI 腔），请换为具体可感的动作或对白",
+  },
+  {
+    name: "negative_parallelism_skeleton",
+    category: "repetitive_syntax",
+    regex: /(?:不是[^\n，。！？]{2,20}，也不是[^\n，。！？]{2,20}|既无[^\n，。！？]{2,16}，也无[^\n，。！？]{2,16}|既不是[^\n，。！？]{2,18}，也不是[^\n，。！？]{2,18}|没有[^\n，。！？]{2,14}，没有[^\n，。！？]{2,14}，只有[^\n，。！？]{2,18})/g,
+    severity: "major",
+    diagnostic: "高频 AI 否定排比句式（不是A也不是B / 既无A也无B），请改用直接具体的肯定白描",
+  },
+  {
+    name: "cheap_mechanical_simile",
+    category: "cliche",
+    regex: /(?:犹如|宛如|仿佛|如同|像)(?:一门|一记|一把|一柄|一只|一根)?(?:重炮|重锤|手术刀|砂纸|铁锤|利刃|毒蛇|冰刃|巨锤|炸雷)/g,
+    severity: "minor",
+    diagnostic: "廉价高频机械明喻（如重炮/重锤/手术刀/砂纸），请删去比喻直接写动作后果与物理质感",
+  },
+  {
+    name: "cinematic_triad_or_silence_pose",
+    category: "repetitive_syntax",
+    regex: /(?:(?:^|\n)\s*(?:全场死寂|死一般的寂静|空气彻底凝固|寂静如铁|万籁俱寂)[。！]?\s*(?=\n|$)|[\u4e00-\u9fa5]{2,4}、[\u4e00-\u9fa5]{2,4}、[\u4e00-\u9fa5]{2,4}[。！]\s*(?=\n|$))/g,
+    severity: "major",
+    diagnostic: "装腔大片单句死寂或三词并列顿号收尾（如‘纯黑、粘稠、冷寂。’/‘全场死寂。’），请改为具体细节动作",
+  },
+];
+
+/**
  * Pathological numerical precision regexes
  * Flags instances where mundane physical actions use clinical measuring tape numbers
  * e.g. "四点十七分", "四十二步", "一百一十二厘米", "三厘米的距离"

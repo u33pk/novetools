@@ -467,25 +467,34 @@ export function checkOutlineDryRun(
         });
       }
 
-      // Check jump-seam closure: if current chapter jumps >= 7 days or uses routine_skip/time_jump_montage,
-      // previous chapter MUST close its immediate scene instead of leaving dramatic_hook / unresolved_action.
+      // Check jump-seam closure: if current chapter crosses overnight/day boundary (dayGap >= 1)
+      // or uses routine_skip/time_jump_montage, previous chapter MUST NOT leave an unclosed immediate
+      // action hook (`unresolved_action` or overnight `dramatic_hook` without aftermath_cut handover).
       if (prevCard && prevTargetDay !== undefined && !isParallel) {
         const dayGap = tDay - prevTargetDay;
         const isJumpChapter =
           card.timeFlowMode === "routine_skip" ||
           card.timeFlowMode === "time_jump_montage" ||
           dayGap >= 7;
+        const isOvernightSkip =
+          dayGap >= 1 &&
+          card.timeFlowMode !== "continuous_cluster" &&
+          card.openingMode !== "aftermath_cut";
         const prevEnding = prevCard.endingMode ?? "quiet_cut";
         if (
-          isJumpChapter &&
-          (prevEnding === "dramatic_hook" || prevEnding === "unresolved_action")
+          (isJumpChapter &&
+            (prevEnding === "dramatic_hook" ||
+              prevEnding === "unresolved_action")) ||
+          (isOvernightSkip &&
+            (prevEnding === "unresolved_action" ||
+              (dayGap >= 1 && prevEnding === "dramatic_hook")))
         ) {
           violations.push({
             ruleId: "TIME_JUMP_UNCLOSED_PREV_HOOK",
             chapterNumber: prevCard.chapterNumber,
             arcId: prevCard.arcId,
             severity: "blocker",
-            message: `第 ${card.chapterNumber} 章将进行时间跳步 (${card.timeFlowMode ?? "time_jump"}, +${dayGap}天)，第 ${prevCard.chapterNumber} 章严禁以 ${prevEnding} 留下未决即时动作悬念，必须改为 quiet_cut 或 dialogue_cutoff 本章收口`,
+            message: `第 ${card.chapterNumber} 章将跨夜/跨天时间跳步 (${card.timeFlowMode ?? "time_jump"}, +${dayGap}天)，第 ${prevCard.chapterNumber} 章严禁以 ${prevEnding} 留下未决即时破门/危局动作悬念，必须改为 quiet_cut 或 dialogue_cutoff 本章收口（或下章改用 continuous_cluster / aftermath_cut 正面承接）`,
           });
         }
 

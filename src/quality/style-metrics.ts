@@ -6,6 +6,7 @@ import type {
   ProseQualityReport,
 } from "../domain/index.js";
 import {
+  AI_COMFORT_ZONE_RULES,
   DECORATIVE_NUMBER_RULES,
   detectExpositionDumps,
   detectMetaLeaks,
@@ -20,6 +21,8 @@ import {
 export interface ScanOptions {
   customCliches?: string[];
   cooledMotifs?: string[];
+  /** Entity canonical names, aliases, factions, and stage names immune from cliche/cooled-motif flagging. */
+  protectedEntityNames?: string[];
   targetGenre?: string;
   isHardSciFiTechnicalExcerpt?: boolean;
   expectedOpeningMode?: ChapterOpeningMode;
@@ -84,13 +87,30 @@ export class ProseStyleScanner {
       });
     }
 
-    // 1. 词汇口癖扫描 (Universal + Custom + Cooled Motifs)
+    // 1. 词汇口癖扫描 (Universal + Custom + Cooled Motifs, strictly excluding protected entity/faction/stage names & long rule sentences)
+    const protectedNames = (options.protectedEntityNames ?? [])
+      .map((n) => n.trim())
+      .filter((n) => n.length >= 2);
+    const isProtectedOrRuleSentence = (phrase: string): boolean => {
+      const clean = phrase.trim();
+      if (!clean || clean.length < 2) return true;
+      // Constitution taboos are often full rule sentences (> 10 chars with punctuation), never literal short cliches
+      if (clean.length > 10 && /[，。！？；：、]/.test(clean)) return true;
+      for (const pname of protectedNames) {
+        if (clean === pname || clean.includes(pname) || pname.includes(clean)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const filteredCustomAndCooled = [
+      ...(options.customCliches ?? []),
+      ...(options.cooledMotifs ?? []),
+    ].filter((p) => !isProtectedOrRuleSentence(p));
+
     const clichesToSearch = Array.from(
-      new Set([
-        ...UNIVERSAL_AI_CLICHES,
-        ...(options.customCliches ?? []),
-        ...(options.cooledMotifs ?? []),
-      ]),
+      new Set([...UNIVERSAL_AI_CLICHES, ...filteredCustomAndCooled]),
     );
 
     let clicheCount = 0;
@@ -154,6 +174,30 @@ export class ProseStyleScanner {
         });
       }
     }
+
+    // 2.5 反 AI 舒适区四件套骨架扫描（变体生理套话、否定排比、廉价明喻、装逼单句/三词并列）
+    let comfortZoneHitCount = 0;
+    const seenComfortStarts = new Set<number>(offendingSpans.map((s) => s.start));
+    for (const rule of AI_COMFORT_ZONE_RULES) {
+      const regex = new RegExp(rule.regex.source, rule.regex.flags);
+      let match: RegExpExecArray | null;
+      while ((match = regex.exec(text)) !== null) {
+        comfortZoneHitCount++;
+        if (!seenComfortStarts.has(match.index)) {
+          seenComfortStarts.add(match.index);
+          offendingSpans.push({
+            start: match.index,
+            end: match.index + match[0].length,
+            originalText: match[0].trim(),
+            category: rule.category,
+            severity: rule.severity,
+            diagnostic: rule.diagnostic,
+          });
+        }
+      }
+    }
+    const comfortZonePerThousandWords =
+      Math.round((comfortZoneHitCount / thousandWords) * 10) / 10;
 
     // 3. 病态精确数字扫描 (非硬科幻技术报告场景下)
     let pathologicalNumberCount = 0;
@@ -559,6 +603,7 @@ export class ProseStyleScanner {
 
     const decorativeNumPenalty = Math.min(14, decorativeNumberCount * 3.5);
     const expositionPenalty = Math.min(12, expositionDumpCount * 4);
+    const comfortZonePenalty = Math.min(18, Math.round(comfortZonePerThousandWords * 5));
 
     const rawAiScore =
       metaPenalty +
@@ -566,6 +611,7 @@ export class ProseStyleScanner {
       numberScore +
       decorativeNumPenalty +
       expositionPenalty +
+      comfortZonePenalty +
       syntaxScore +
       modifierPenalty +
       intensifierPenalty +
@@ -582,7 +628,7 @@ export class ProseStyleScanner {
       `AI味与用力过猛指数：${aiToneScore}/100（${
         aiToneScore <= 22 ? "优秀，克制自然" : aiToneScore <= 42 ? "轻度AI/修饰过载" : "严重AI套路或用力过猛"
       }）`,
-      `字数：${wordCount}字${options.targetWordRange ? `（目标 ${options.targetWordRange[0]}~${options.targetWordRange[1]}）` : ""} | 口癖：${clichePerThousandWords}/千字（${clicheCount}处）| 装饰数字：${decorativeNumberPerThousandWords}/千字（${decorativeNumberCount}处）| 解说腔：${expositionDumpCount}段 | 元话术泄露：${metaHits.length}处`,
+      `字数：${wordCount}字${options.targetWordRange ? `（目标 ${options.targetWordRange[0]}~${options.targetWordRange[1]}）` : ""} | 口癖：${clichePerThousandWords}/千字（${clicheCount}处）| 舒适区四件套：${comfortZonePerThousandWords}/千字（${comfortZoneHitCount}处）| 装饰数字：${decorativeNumberPerThousandWords}/千字（${decorativeNumberCount}处）| 解说腔：${expositionDumpCount}段 | 元话术泄露：${metaHits.length}处`,
       `句法减负：多重定语 ${modifierStackPerThousandWords}/千字（${modifierStackCount}处）| 程度副词 ${intensifierPerThousandWords}/千字 | 高烈度动词 ${melodramaVerbPerThousandWords}/千字`,
       `节奏分布：句长均值 ${Math.round(meanLength)}，标准差 ${sentenceLengthStdDev} | 对白占比 ${Math.round(
         dialogueRatio * 100,
@@ -598,6 +644,8 @@ export class ProseStyleScanner {
       decorativeNumberCount,
       decorativeNumberPerThousandWords,
       expositionDumpCount,
+      comfortZoneHitCount,
+      comfortZonePerThousandWords,
       bannedPatternHits,
       sentenceLengthStdDev,
       singleSentenceParagraphRatio,

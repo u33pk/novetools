@@ -17,8 +17,8 @@ src/
 ├── quality/       # 2015 前经典样文库（exemplar-bank）、词表（lexicon）、纯代码扫描器（style-metrics）、安全局部修文阀（safe-style-patch）与三层客观评测引擎（book-evaluator）
 ├── context/       # ContextCompiler（数据组装）+ memo-renderer（零 DB 依赖纯渲染层）+ RepetitionGuard（含招牌口癖自动冷却）
 ├── tools/         # 受控只读工具集（lookup_entity / search_memory / read_chapter_excerpt / explore_classic_samples）及截断护栏
-├── agents/        # AgentRuntimeInvoker 隔离内核 + roles/ 按职责拆分的 5 大角色家族模块 + IsolatedRoleAgentRunner 薄门面
-├── pipeline/      # Blueprint 状态机（含分形跨卷立项）、单章状态机（chapter-machine + chapter-helpers 辅助职责）、Dreaming 调度器、AbortSignal 断点续跑
+├── agents/        # AgentRuntimeInvoker 隔离内核 + roles/ 按职责拆分的 6 大角色家族模块（含 evaluation-roles 异构盲审团）+ IsolatedRoleAgentRunner 薄门面
+├── pipeline/      # Blueprint 状态机（含分形跨卷立项）、单章状态机（chapter-machine + chapter-helpers 辅助职责）、Dreaming 调度器、EvaluationStateMachine（内置异构全书测评流水线）、AbortSignal 断点续跑
 ├── app/           # 核心宿主门面（NovelEngineHost）、多书工作空间管理器（BookWorkspaceManager）、配置加载
 └── gui/           # Electron 主进程、Preload 安全桥、本地 Web 调试服务、统一 JSON-RPC 路由与“哑光暗色”前端工作台
 ```
@@ -59,7 +59,7 @@ src/
 - 所有跨 `app/` 边界的请求参数、返回快照与事件推送载荷，必须是**纯 JSON 可序列化（Structured Clone 兼容）**的数据结构，统一定义于 `src/domain/`。
 - 严禁跨 `app/` 边界暴露 SQLite 连接句柄、`Agent` 实例、类的私有方法或不可序列化的回调函数。
 
-### 3.2 四大命令控制面（Command Facades）
+### 3.2 五大命令控制面（Command Facades）
 1. **`blueprint`（立项与中途设定变更控制）**
    - 启动/恢复/取消 `genesis` 或 `amendment` 流程；
    - 输入写手引导回复或编辑整改要求，拉取当前 `AuthorIntentDelta` 与结晶草案；
@@ -77,11 +77,15 @@ src/
    - 触发或查询 `export_outbox` 投影状态；
    - 检测外部或未来 GUI 编辑器对 `chapters/*.md`、`wiki/*.md` 的人工改动（对比 `content_hash`）并执行受控入库同步；
    - 查询后台衍生 Embedding（Tier A / Tier B）的待补算队列与索引健康度。
+5. **`evaluation`（内置异构多路盲审测评控制）**
+   - 触发全书（或指定章节区间）三层客观评测（Layer 1 纯代码底座 + 并行异构 Layer 2 Map-Reduce 盲审团 + Layer 2.5 跨席位木桶封顶校准）；
+   - 支持配置自定义 `judges` 覆盖模型/供应商/温度/思考等级；
+   - 查询历史 `evaluation_runs` 与最新测评报告，自动导出 `exports/evaluation-report.json` 与 `.md`。
 
 ### 3.3 统一事件推送流（Event Stream）
 `NovelEngineHost` 提供单一订阅入口 `subscribe(listener: (event: EngineEvent) => void): () => void`（后期在 Electron 中直接一对一转发至 `ipcMain` / `MessagePortMain`）：
 - `engine.status_changed`：书级互锁状态与活跃 `run_id` 变更；
-- `run.stage_changed`：`blueprint_runs` / `chapter_runs` / `dreaming_runs` 状态机跃迁及 `staging` 检查点落盘通知；
+- `run.stage_changed`：`blueprint_runs` / `chapter_runs` / `dreaming_runs` / `evaluation_runs` 状态机跃迁及 `staging` 检查点落盘通知；
 - `agent.stream_delta`：当前活动隔离 Agent 的流式文本增量、思考状态及受控只读工具调用起止事件；
 - `gate.human_required`：进入 `NEEDS_HUMAN`、`RESOLVING_CONFLICT` 或 `PREFLIGHT_REVIEW` 时主动推送待人工裁决的完整上下文包；
 - `canon.committed`：单次 ACID 事务落库成功通知（附变更摘要与受影响实体/章节 ID 列表）；

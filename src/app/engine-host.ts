@@ -14,6 +14,7 @@ import type {
   ConflictResolutionChoice,
   DreamingRunRecord,
   EngineEvent,
+  EvaluationControllerFacade,
   MemoryQueryFacade,
   NoveConfig,
   NovelEngineHost,
@@ -34,6 +35,7 @@ import {
   ChapterStateMachine,
   DreamingStateMachine,
   EngineEventBus,
+  EvaluationStateMachine,
 } from "../pipeline/index.js";
 import { NovelSqliteStore, OutboxProjector } from "../storage/index.js";
 import { loadOrInitNoveConfig } from "./config-loader.js";
@@ -53,6 +55,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
   private readonly blueprintMachine: BlueprintStateMachine;
   private readonly chapterMachine: ChapterStateMachine;
   private readonly dreamingMachine: DreamingStateMachine;
+  private readonly evaluationMachine: EvaluationStateMachine;
 
   private activeAbortController?: AbortController;
   private activeTaskPromise?: Promise<unknown>;
@@ -63,6 +66,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
   readonly pipeline: PipelineControllerFacade;
   readonly memory: MemoryQueryFacade;
   readonly workspace: WorkspaceSyncFacade;
+  readonly evaluation: EvaluationControllerFacade;
 
   constructor(options?: {
     config?: NoveConfig;
@@ -133,6 +137,12 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
       this.config,
       this.decisionProvider,
     );
+    this.evaluationMachine = new EvaluationStateMachine(
+      this.store,
+      this.roleRunner,
+      this.eventBus,
+      this.config,
+    );
 
     // Recover any unmaterialized outbox files left from prior interrupted sessions
     if (this.config.workspace.autoMaterializeOutbox) {
@@ -143,6 +153,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
     this.blueprint = this.createBlueprintFacade();
     this.pipeline = this.createPipelineFacade();
     this.workspace = this.createWorkspaceFacade();
+    this.evaluation = this.createEvaluationFacade();
   }
 
   registerModelProvider(provider: Provider): void {
@@ -497,6 +508,18 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
         const compiled = this.contextCompiler.compileWriterContext(run.brief);
         return compiled.userPromptPayload;
       },
+    };
+  }
+
+  private createEvaluationFacade(): EvaluationControllerFacade {
+    return {
+      runBookEvaluation: async (options) =>
+        await this.runWithManagedAbort((signal) =>
+          this.evaluationMachine.runBookEvaluation(options, signal),
+        ),
+      getEvaluationRun: (runId) => this.store.getEvaluationRun(runId),
+      listEvaluationRuns: () => this.store.listEvaluationRuns(),
+      getLatestEvaluationRun: () => this.store.getLatestEvaluationRun(),
     };
   }
 

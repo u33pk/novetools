@@ -4,6 +4,7 @@ export * from "./model-runtime.js";
 export * from "./role-runner.js";
 export * from "./roles/autopilot-roles.js";
 export * from "./roles/chapter-roles.js";
+export * from "./roles/evaluation-roles.js";
 export * from "./roles/genesis-roles.js";
 export * from "./roles/memory-roles.js";
 export * from "./roles/writers-room-roles.js";

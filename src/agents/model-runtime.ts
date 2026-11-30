@@ -171,11 +171,17 @@ export class NovelModelRuntime {
   resolveModelForRole(
     role: AgentRoleName,
     modelIdOverride?: string,
+    providerOverride?: string,
+    maxTokensOverride?: number,
+    thinkingLevelOverride?: RoleModelProfile["thinkingLevel"],
   ): Model<Api> {
     const profile = this.config.roles[role];
+    const effectiveProvider = providerOverride?.trim() || profile.provider;
     const effectiveModelId = modelIdOverride?.trim() || profile.modelId;
-    const providerCfg = this.config.providers[profile.provider];
-    const found = this.models.getModel(profile.provider, effectiveModelId);
+    const effectiveThinking = thinkingLevelOverride ?? profile.thinkingLevel;
+    const effectiveMaxTokens = maxTokensOverride ?? profile.maxTokens;
+    const providerCfg = this.config.providers[effectiveProvider];
+    const found = this.models.getModel(effectiveProvider, effectiveModelId);
 
     const isGeminiModel = /gemini/i.test(effectiveModelId);
     const defaultContextWindow = isGeminiModel ? 1048576 : 262144;
@@ -183,7 +189,7 @@ export class NovelModelRuntime {
 
     if (found) {
       const upgradedMaxTokens =
-        profile.maxTokens ??
+        effectiveMaxTokens ??
         Math.max(found.maxTokens ?? 0, defaultMaxTokens);
       return {
         ...found,
@@ -196,7 +202,7 @@ export class NovelModelRuntime {
 
     const apiKind =
       providerCfg?.api ??
-      (profile.provider === "anthropic"
+      (effectiveProvider === "anthropic"
         ? "anthropic-messages"
         : "openai-completions");
 
@@ -204,18 +210,18 @@ export class NovelModelRuntime {
       id: effectiveModelId,
       name: effectiveModelId,
       api: apiKind,
-      provider: profile.provider,
+      provider: effectiveProvider,
       baseUrl:
         providerCfg?.baseUrl && providerCfg.baseUrl.trim().length > 0
           ? providerCfg.baseUrl.trim()
           : apiKind === "anthropic-messages"
             ? "https://api.anthropic.com"
             : "https://api.openai.com/v1",
-      reasoning: profile.thinkingLevel !== "off",
+      reasoning: effectiveThinking !== "off",
       input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: defaultContextWindow,
-      maxTokens: profile.maxTokens ?? defaultMaxTokens,
+      maxTokens: effectiveMaxTokens ?? defaultMaxTokens,
     };
   }
 
@@ -229,16 +235,48 @@ export class NovelModelRuntime {
     role: AgentRoleName,
     runSessionId?: string,
     overrides?: {
+      providerOverride?: string;
       thinkingLevel?: RoleModelProfile["thinkingLevel"];
       modelIdOverride?: string;
+      temperature?: number;
+      samplingParams?: Record<string, string | number | boolean>;
+      maxTokens?: number;
+      headers?: Record<string, string | null>;
     },
   ): ResolvedRoleExecutionConfig {
     const baseProfile = this.config.roles[role];
-    const profile: RoleModelProfile = overrides?.thinkingLevel
-      ? { ...baseProfile, thinkingLevel: overrides.thinkingLevel }
-      : baseProfile;
+    const profile: RoleModelProfile = {
+      ...baseProfile,
+      ...(overrides?.providerOverride?.trim()
+        ? { provider: overrides.providerOverride.trim() }
+        : {}),
+      ...(overrides?.modelIdOverride?.trim()
+        ? { modelId: overrides.modelIdOverride.trim() }
+        : {}),
+      ...(overrides?.thinkingLevel
+        ? { thinkingLevel: overrides.thinkingLevel }
+        : {}),
+      ...(overrides?.temperature !== undefined
+        ? { temperature: overrides.temperature }
+        : {}),
+      ...(overrides?.samplingParams
+        ? { samplingParams: { ...baseProfile.samplingParams, ...overrides.samplingParams } }
+        : {}),
+      ...(overrides?.maxTokens !== undefined
+        ? { maxTokens: overrides.maxTokens }
+        : {}),
+      ...(overrides?.headers
+        ? { headers: { ...baseProfile.headers, ...overrides.headers } }
+        : {}),
+    };
     const providerCfg = this.config.providers[profile.provider];
-    const model = this.resolveModelForRole(role, overrides?.modelIdOverride);
+    const model = this.resolveModelForRole(
+      role,
+      profile.modelId,
+      profile.provider,
+      profile.maxTokens,
+      profile.thinkingLevel,
+    );
     const sessionId =
       runSessionId ??
       profile.sessionId ??

@@ -4,7 +4,7 @@ import {
   type AgentTool,
 } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, SystemMessage } from "@earendil-works/pi-ai";
-import type { AgentRoleName } from "../domain/index.js";
+import type { AgentRoleName, DomainThinkingLevel } from "../domain/index.js";
 import { extractStructuredJson } from "./json-extract.js";
 import type { NovelModelRuntime } from "./model-runtime.js";
 
@@ -16,8 +16,13 @@ export type RoleStreamObserver = (delta: {
 }) => void;
 
 export interface RoleExecutionOverrides {
-  thinkingLevel?: "off" | "low" | "medium" | "high";
+  providerOverride?: string;
+  thinkingLevel?: DomainThinkingLevel;
   modelIdOverride?: string;
+  temperature?: number;
+  samplingParams?: Record<string, string | number | boolean>;
+  maxTokens?: number;
+  headers?: Record<string, string | null>;
 }
 
 /**

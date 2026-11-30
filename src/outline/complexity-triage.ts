@@ -60,8 +60,16 @@ export function evaluateBlueprintComplexity(input: {
     ...(input.intentDelta?.loadBearingRules ?? []),
   ].join("\n");
 
-  const requestedMinCast = extractRequestedMinCast(blob);
+  const explicitMinCast = extractRequestedMinCast(blob);
   const requestedMinFactions = extractRequestedMinFactions(blob);
+  // Multi-faction stories (e.g. 28 star systems / 12 sects) need enough named representatives
+  // even when the author did not explicitly state a character headcount.
+  const requestedMinCast =
+    explicitMinCast > 6
+      ? explicitMinCast
+      : requestedMinFactions >= 8
+        ? Math.min(18, Math.max(14, Math.ceil(requestedMinFactions * 0.55)))
+        : explicitMinCast;
   const requiresHierarchyTopology =
     /(?:卫星星系|主星系|旋臂|内外层|常任理事|附庸|下辖|不是铁板一块|内部派系|层级划分|联邦|联盟)/.test(
       blob,

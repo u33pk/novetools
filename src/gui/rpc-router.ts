@@ -271,8 +271,13 @@ export class GuiRpcRouter {
     let styleQualityReport: ProseQualityReport | undefined =
       latestRun?.styleQualityReport;
     if (!styleQualityReport && effectiveContent) {
+      const protectedEntityNames = host.memory
+        .listEntities()
+        .flatMap((e) => [e.canonicalName, ...(e.aliases ?? [])])
+        .filter(Boolean);
       styleQualityReport = this.styleScanner.scan(effectiveContent, {
         customCliches: host.memory.getConstitution()?.taboos ?? [],
+        protectedEntityNames,
       });
     }
 
@@ -427,8 +432,13 @@ export class GuiRpcRouter {
         const runs = host.pipeline.listChapterRuns(chapterNumber);
         const latestRun = runs[0];
         const text = ch?.content ?? latestRun?.draft?.content ?? "";
+        const protectedEntityNames = host.memory
+          .listEntities()
+          .flatMap((e) => [e.canonicalName, ...(e.aliases ?? [])])
+          .filter(Boolean);
         const report = this.styleScanner.scan(text, {
           customCliches: host.memory.getConstitution()?.taboos ?? [],
+          protectedEntityNames,
           targetGenre:
             host.memory.getConstitution()?.styleGuide.join(" ") ?? "",
         });
@@ -525,6 +535,16 @@ export class GuiRpcRouter {
                   break;
                 }
               }
+            }
+
+            if (
+              this.batchRunning &&
+              host.config.evaluation?.enabled &&
+              host.config.evaluation?.autoRunAfterBatch
+            ) {
+              await host.evaluation.runBookEvaluation({
+                triggerReason: "batch_complete",
+              });
             }
           } catch {
             // System error already classified and emitted by engine-host
@@ -818,6 +838,63 @@ export class GuiRpcRouter {
         return {
           stats,
           snapshot: this.buildActiveBookSnapshot(),
+        };
+      }
+
+      // ======================================================================
+      // Evaluation (Built-in Heterogeneous Multi-Judge Blind Evaluation)
+      // ======================================================================
+      case "evaluation.run": {
+        const host = this.workspaceManager.getHost();
+        if (!host) throw new Error("当前没有打开的书籍项目。");
+        const run = await host.evaluation.runBookEvaluation({
+          triggerReason: "manual",
+          ...(Array.isArray(params.chapterRange) && params.chapterRange.length === 2
+            ? {
+                chapterRange: [
+                  Number(params.chapterRange[0]),
+                  Number(params.chapterRange[1]),
+                ] as [number, number],
+              }
+            : {}),
+          ...(Array.isArray(params.judgeIds)
+            ? { judgeIds: params.judgeIds.map((x) => String(x)) }
+            : {}),
+          ...(typeof params.chunkSizeChapters === "number"
+            ? { chunkSizeChapters: params.chunkSizeChapters }
+            : {}),
+          ...(typeof params.skipLayer2 === "boolean"
+            ? { skipLayer2: params.skipLayer2 }
+            : {}),
+        });
+        return {
+          run,
+          snapshot: this.buildActiveBookSnapshot(),
+        };
+      }
+
+      case "evaluation.getLatest": {
+        const host = this.workspaceManager.getHost();
+        if (!host) throw new Error("当前没有打开的书籍项目。");
+        return {
+          run: host.evaluation.getLatestEvaluationRun() ?? null,
+        };
+      }
+
+      case "evaluation.listRuns": {
+        const host = this.workspaceManager.getHost();
+        if (!host) throw new Error("当前没有打开的书籍项目。");
+        return {
+          runs: host.evaluation.listEvaluationRuns(),
+        };
+      }
+
+      case "evaluation.getRun": {
+        const host = this.workspaceManager.getHost();
+        if (!host) throw new Error("当前没有打开的书籍项目。");
+        const runId = String(params.runId ?? "");
+        return {
+          run: host.evaluation.getEvaluationRun(runId) ?? null,
         };
       }
 

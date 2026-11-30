@@ -182,6 +182,19 @@ export function initializeSqliteSchema(db: DatabaseSync): void {
       updated_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS evaluation_runs (
+      run_id TEXT PRIMARY KEY,
+      stage TEXT NOT NULL,
+      chapter_start INTEGER NOT NULL,
+      chapter_end INTEGER NOT NULL,
+      final_score REAL NOT NULL DEFAULT 0,
+      record_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_evaluation_runs_updated
+      ON evaluation_runs(updated_at DESC);
+
     CREATE TABLE IF NOT EXISTS canon_snapshots (
       snapshot_id TEXT PRIMARY KEY,
       rewind_to_chapter INTEGER NOT NULL,

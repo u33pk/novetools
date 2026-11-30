@@ -54,6 +54,10 @@
 
 ### 3.2 病灶句子定位协议（`OffendingSpan`）
 纯代码扫描器（`ProseStyleScanner`）与 System One 语义闸门（`SystemOneDecisionProvider.scanProseParagraphsSemantically`）统一产出标准 `OffendingSpan`（物理偏移 + 病灶类别 + 严重度 + 手术指令）：
+- **实体名绝对免疫保护（`protectedEntityNames`）**：`ProseStyleScanner` 在执行 `customCliches` 与 `cooledMotifs` 扫描前，必须剔除任何与已知实体名、别名、阵营名、地点名重合的词条，彻底杜绝把角色名当套话导致 `StyleEditor` 空转的事故。
+- **反 AI 舒适区四件套骨架检测**：除精确套话词表外，新增变体生理反应骨架正则（如 `倒吸.{0,4}凉气`、`瞳孔.{0,4}缩`、`下颌.{0,5}(?:绷|收紧)`、`指节.{0,8}发白`）、否定排比骨架（`不是……也不是……` / `既无……也无……`）、高密度廉价机械明喻（`如重炮/如重锤/像砂纸磨铁板`）以及单句独段装逼大片腔与三词并列（`纯黑、粘稠、冷寂。` / `全场死寂。`）。
+- **`custom_facet` 感官标签冷却与损毁道具过滤**：`memo-renderer.ts` 渲染角色 `custom_facet:*` 时，对 `sensoryQuirks / speciesTraits / quirks / mannerisms` 等感官癖好键同样执行按章冷却（非冷却开放章隐藏具体癖好细节，避免发条咔哒/冰蓝散热贴片跨 20 章机械打卡）；同时对照当前 `temporal_facts` 中的损毁/失去状态过滤已毁道具，杜绝损毁物件在后续章节凭空复生。
+
 ```ts
 export interface OffendingSpan {
   start: number;

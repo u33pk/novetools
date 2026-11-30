@@ -1,4 +1,9 @@
 import type {
+  BookEvaluationRunRecord,
+  EvaluationRunStage,
+  RunBookEvaluationOptions,
+} from "./evaluation.js";
+import type {
   ActiveIndexSnapshot,
   ArcPlan,
   ArcSummaryRecord,
@@ -66,9 +71,13 @@ export type EngineEvent =
     }
   | {
       type: "run.stage_changed";
-      runKind: "blueprint" | "chapter" | "dreaming";
+      runKind: "blueprint" | "chapter" | "dreaming" | "evaluation";
       runId: string;
-      stage: BlueprintRunStage | ChapterRunStage | DreamingRunStage;
+      stage:
+        | BlueprintRunStage
+        | ChapterRunStage
+        | DreamingRunStage
+        | EvaluationRunStage;
       chapterNumber?: number;
       timestamp: number;
     }
@@ -263,11 +272,21 @@ export interface WorkspaceSyncFacade {
   compileWriterMemoPreview(chapterNumber: number, runId?: string): string;
 }
 
+export interface EvaluationControllerFacade {
+  runBookEvaluation(
+    options?: RunBookEvaluationOptions,
+  ): Promise<BookEvaluationRunRecord>;
+  getEvaluationRun(runId: string): BookEvaluationRunRecord | undefined;
+  listEvaluationRuns(): BookEvaluationRunRecord[];
+  getLatestEvaluationRun(): BookEvaluationRunRecord | undefined;
+}
+
 export interface NovelEngineHost {
   readonly blueprint: BlueprintControllerFacade;
   readonly pipeline: PipelineControllerFacade;
   readonly memory: MemoryQueryFacade;
   readonly workspace: WorkspaceSyncFacade;
+  readonly evaluation: EvaluationControllerFacade;
   subscribe(listener: (event: EngineEvent) => void): () => void;
   shutdown(options?: { timeoutMs?: number }): Promise<void>;
 }

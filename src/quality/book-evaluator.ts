@@ -15,6 +15,7 @@ export interface BookDeterministicMetrics {
   avgIntensifierPer1k: number;
   avgMelodramaVerbPer1k: number;
   avgDecorativeNumberPer1k?: number;
+  avgComfortZoneHitsPer1k?: number;
   totalExpositionDumps?: number;
   /** P2 Three-Track metrics */
   maxConsecutiveHighIntensity?: number;
@@ -234,6 +235,7 @@ export function evaluateBookDeterministicMetrics(
   let totalInt1k = 0;
   let totalMelo1k = 0;
   let totalDecoNum1k = 0;
+  let totalComfort1k = 0;
   let totalExpositionDumps = 0;
   let onomatopoeiaOpeningCount = 0;
   let scenerySummaryEndingCount = 0;
@@ -249,10 +251,15 @@ export function evaluateBookDeterministicMetrics(
   // Track 3-4 char concrete noun-like n-grams across chapters to spot unregistered wild prop spam
   const ngramChapterPresence = new Map<string, Set<number>>();
 
+  const protectedEntityNames = Array.from(
+    new Set([...entityNames, ...stageNames]),
+  );
+
   for (let i = 0; i < chapters.length; i++) {
     const ch = chapters[i]!;
     const card = cardsByCh.get(ch.chapterNumber);
     const report = scanner.scan(ch.content, {
+      protectedEntityNames,
       targetWordRange,
       pacingRole: card?.pacingRole,
       expectedOpeningMode: card?.openingMode,
@@ -266,6 +273,7 @@ export function evaluateBookDeterministicMetrics(
     totalInt1k += report.intensifierPerThousandWords ?? 0;
     totalMelo1k += report.melodramaVerbPerThousandWords ?? 0;
     totalDecoNum1k += report.decorativeNumberPerThousandWords ?? 0;
+    totalComfort1k += report.comfortZonePerThousandWords ?? 0;
     totalExpositionDumps += report.expositionDumpCount ?? 0;
 
     if (ch.wordCount > Math.round(targetWordRange[1] * 1.2)) {
@@ -317,20 +325,33 @@ export function evaluateBookDeterministicMetrics(
         const prevTail = prev.content.slice(-360);
         const currHead = ch.content.slice(0, 420);
 
-        if (dayGap >= 7) {
+        if (dayGap >= 1) {
           const prevEndedOpenAction =
             prevCard?.endingMode === "dramatic_hook" ||
             prevCard?.endingMode === "unresolved_action" ||
             IMMEDIATE_ACTION_TAIL_RE.test(prevTail);
           const currHardContinued = CONTINUING_IMMEDIATE_OPEN_RE.test(currHead);
-          if (prevEndedOpenAction && (currHardContinued || dayGap >= 30)) {
+          const overnightCrisisSwallowed =
+            dayGap >= 1 &&
+            dayGap < 7 &&
+            IMMEDIATE_ACTION_TAIL_RE.test(prevTail) &&
+            /(?:次日|第二天|清晨|早间|晨光|翌日|天亮|上午)/.test(currHead) &&
+            !/(?:昨夜|昨晚|熬过|逃出|击退|脱身|破门后|那一夜|事后|善后)/.test(
+              currHead,
+            );
+          if (
+            overnightCrisisSwallowed ||
+            (dayGap >= 7 && prevEndedOpenAction && (currHardContinued || dayGap >= 30))
+          ) {
             timeJumpHookCollisions.push({
               prevChapter: prev.chapterNumber,
               nextChapter: ch.chapterNumber,
               dayGap,
-              reason: currHardContinued
-                ? `跨越 ${dayGap} 天却在开篇继续承接前章即时动作/死线`
-                : `前章以未收口即时动作收尾，下章直接大跨度跳步 +${dayGap} 天导致悬念蒸发`,
+              reason: overnightCrisisSwallowed
+                ? `前章以即时破门/生死动作悬念收尾，下章直接跨夜跳至次日(+${dayGap}天)且开篇未交代脱险经过，悬念蒸发`
+                : currHardContinued
+                  ? `跨越 ${dayGap} 天却在开篇继续承接前章即时动作/死线`
+                  : `前章以未收口即时动作收尾，下章直接大跨度跳步 +${dayGap} 天导致悬念蒸发`,
             });
           }
         }
@@ -394,6 +415,7 @@ export function evaluateBookDeterministicMetrics(
   const avgIntensifierPer1k = Math.round((totalInt1k / n) * 100) / 100;
   const avgMelodramaVerbPer1k = Math.round((totalMelo1k / n) * 100) / 100;
   const avgDecorativeNumberPer1k = Math.round((totalDecoNum1k / n) * 100) / 100;
+  const avgComfortZoneHitsPer1k = Math.round((totalComfort1k / n) * 100) / 100;
   const cardDayMatchRate =
     cardDatedCount > 0 ? Math.round((cardDayMatched / cardDatedCount) * 100) / 100 : 1;
 
@@ -503,6 +525,13 @@ export function evaluateBookDeterministicMetrics(
       "装饰性工程数字过载",
       Math.min(0.7, (avgDecorativeNumberPer1k - 0.6) * 0.5),
       `全书均值 ${avgDecorativeNumberPer1k}/千字（如几何角度、拆帧读秒、尺分测量，破坏沉浸感）`,
+    );
+  }
+  if (avgComfortZoneHitsPer1k > 1.2) {
+    addDeduction(
+      "AI 舒适区四件套回归（变形套话/否定排比/廉价明喻/大片腔）",
+      Math.min(1.4, (avgComfortZoneHitsPer1k - 1.2) * 0.45),
+      `全书均值 ${avgComfortZoneHitsPer1k}/千字（健康线 <= 1.2）`,
     );
   }
   if (totalExpositionDumps > Math.ceil(n * 0.35)) {
@@ -718,6 +747,12 @@ export function evaluateBookDeterministicMetrics(
       `触发用力过猛/修饰过载封顶(<=6.2)：定语链 ${avgModifierStackPer1k}/千字，程度副词 ${avgIntensifierPer1k}/千字`,
     );
   }
+  if (avgComfortZoneHitsPer1k > 3.0) {
+    hardCeilingCap = Math.min(hardCeilingCap, 6.5);
+    ceilingReasons.push(
+      `触发 AI 舒适区四件套泛滥封顶(<=6.5)：全书均值 ${avgComfortZoneHitsPer1k}/千字`,
+    );
+  }
   if (endingRatio > 0.5) {
     hardCeilingCap = Math.min(hardCeilingCap, 6.2);
     ceilingReasons.push(
@@ -737,6 +772,7 @@ export function evaluateBookDeterministicMetrics(
     avgIntensifierPer1k,
     avgMelodramaVerbPer1k,
     avgDecorativeNumberPer1k,
+    avgComfortZoneHitsPer1k,
     totalExpositionDumps,
     maxConsecutiveHighIntensity,
     aftershockCoverage,

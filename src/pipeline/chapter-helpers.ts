@@ -257,14 +257,53 @@ export class ChapterPipelineHelpers {
   ): string {
     const unique = Array.from(new Set(ids));
     const lines: string[] = [];
+    const resolveName = (eid: string): string =>
+      this.store.getEntityById(eid)?.canonicalName ?? eid;
+
     for (const id of unique) {
       const view = this.memory.getEntityView(id, asOfChapter);
       if (!view) continue;
+      const affiliationParts: string[] = [];
+      const speciesOrRoleParts: string[] = [];
+      for (const f of view.activeFacts) {
+        if (f.predicate === "belongs_to" || f.predicate === "part_of") {
+          const targetLabel = f.objectEntityId
+            ? resolveName(f.objectEntityId)
+            : typeof f.value === "string"
+              ? f.value
+              : JSON.stringify(f.value);
+          if (targetLabel) affiliationParts.push(`${f.predicate}->${targetLabel}`);
+        }
+        if (
+          f.predicate.startsWith("custom_facet:") &&
+          f.value &&
+          typeof f.value === "object" &&
+          !Array.isArray(f.value)
+        ) {
+          const obj = f.value as Record<string, unknown>;
+          for (const key of ["species", "speciesTraits", "sect", "factionRole", "seatTier"]) {
+            const val = obj[key];
+            if (typeof val === "string" && val.trim()) {
+              speciesOrRoleParts.push(`${key}=${val.trim().slice(0, 40)}`);
+            }
+          }
+        }
+      }
+      const genderTag =
+        view.entity.gender === "male"
+          ? "[男]"
+          : view.entity.gender === "female"
+            ? "[女]"
+            : "";
       const facts = view.activeFacts
-        .map((f) => `${f.predicate}=${JSON.stringify(f.value)}`)
-        .join(", ");
+        .map((f) =>
+          f.objectEntityId && f.objectEntityId !== view.entity.id
+            ? `${f.predicate}->${resolveName(f.objectEntityId)}(${JSON.stringify(f.value)})`
+            : `${f.predicate}=${JSON.stringify(f.value)}`,
+        )
+        .join("；");
       lines.push(
-        `[${view.entity.id}] ${view.entity.canonicalName} (${view.entity.lifecycle}): ${facts}`,
+        `[${view.entity.id}] ${view.entity.canonicalName}${genderTag} (${view.entity.type}/${view.entity.lifecycle}) | 铁定档案/物种形态：${view.entity.briefCard}${speciesOrRoleParts.length > 0 ? ` | 关键特征：[${speciesOrRoleParts.join(" / ")}]` : ""}${affiliationParts.length > 0 ? ` | 铁定所属阵营：[${affiliationParts.join(", ")}]` : ""} | 当前生效状态：${facts}`,
       );
     }
     return lines.join("\n");

@@ -1,4 +1,5 @@
 export * from "./config.js";
+export * from "./evaluation.js";
 export * from "./host.js";
 export * from "./memory.js";
 export * from "./pipeline.js";

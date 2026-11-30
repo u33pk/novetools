@@ -7,6 +7,7 @@ import type {
   ArcSummaryRecord,
   AuthorProfile,
   BlueprintRunRecord,
+  BookEvaluationRunRecord,
   BookRoadmap,
   CanonSnapshotRecord,
   CanonicalVitalStatus,
@@ -912,6 +913,60 @@ export class NovelSqliteStore {
       .prepare("SELECT record_json FROM dreaming_runs ORDER BY updated_at DESC")
       .all() as Array<{ record_json: string }>;
     return rows.map((r) => JSON.parse(r.record_json) as DreamingRunRecord);
+  }
+
+  saveEvaluationRun(record: BookEvaluationRunRecord): void {
+    record.updatedAt = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO evaluation_runs
+          (run_id, stage, chapter_start, chapter_end, final_score, record_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(run_id) DO UPDATE SET
+           stage = excluded.stage,
+           chapter_start = excluded.chapter_start,
+           chapter_end = excluded.chapter_end,
+           final_score = excluded.final_score,
+           record_json = excluded.record_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        record.runId,
+        record.stage,
+        record.chapterRange[0],
+        record.chapterRange[1],
+        record.finalScore,
+        JSON.stringify(record),
+        record.createdAt,
+        record.updatedAt,
+      );
+  }
+
+  getEvaluationRun(runId: string): BookEvaluationRunRecord | undefined {
+    const row = this.db
+      .prepare("SELECT record_json FROM evaluation_runs WHERE run_id = ?")
+      .get(runId) as { record_json: string } | undefined;
+    return row
+      ? (JSON.parse(row.record_json) as BookEvaluationRunRecord)
+      : undefined;
+  }
+
+  listEvaluationRuns(): BookEvaluationRunRecord[] {
+    const rows = this.db
+      .prepare("SELECT record_json FROM evaluation_runs ORDER BY updated_at DESC")
+      .all() as Array<{ record_json: string }>;
+    return rows.map((r) => JSON.parse(r.record_json) as BookEvaluationRunRecord);
+  }
+
+  getLatestEvaluationRun(): BookEvaluationRunRecord | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT record_json FROM evaluation_runs ORDER BY updated_at DESC LIMIT 1",
+      )
+      .get() as { record_json: string } | undefined;
+    return row
+      ? (JSON.parse(row.record_json) as BookEvaluationRunRecord)
+      : undefined;
   }
 
   listCanonSnapshots(): CanonSnapshotRecord[] {

@@ -533,6 +533,8 @@ export interface ProseQualityReport {
   decorativeNumberCount?: number;
   decorativeNumberPerThousandWords?: number;
   expositionDumpCount?: number;
+  comfortZoneHitCount?: number;
+  comfortZonePerThousandWords?: number;
   bannedPatternHits: number;
   sentenceLengthStdDev: number;
   singleSentenceParagraphRatio: number;

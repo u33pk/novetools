@@ -5,6 +5,7 @@ import {
 import type { NovelModelRuntime } from "./model-runtime.js";
 import { AutopilotReviewRoles } from "./roles/autopilot-roles.js";
 import { ChapterProductionRoles } from "./roles/chapter-roles.js";
+import { EvaluationRoles } from "./roles/evaluation-roles.js";
 import { GenesisBlueprintRoles } from "./roles/genesis-roles.js";
 import { MemoryConsolidationRoles } from "./roles/memory-roles.js";
 import { WritersRoomRoles } from "./roles/writers-room-roles.js";
@@ -22,6 +23,7 @@ export class IsolatedRoleAgentRunner {
   readonly genesis: GenesisBlueprintRoles;
   readonly chapter: ChapterProductionRoles;
   readonly memory: MemoryConsolidationRoles;
+  readonly evaluation: EvaluationRoles;
 
   constructor(runtime: NovelModelRuntime) {
     this.invoker = new AgentRuntimeInvoker(runtime);
@@ -30,6 +32,7 @@ export class IsolatedRoleAgentRunner {
     this.genesis = new GenesisBlueprintRoles(this.invoker);
     this.chapter = new ChapterProductionRoles(this.invoker);
     this.memory = new MemoryConsolidationRoles(this.invoker);
+    this.evaluation = new EvaluationRoles(this.invoker);
   }
 
   runIdeationTurn(
@@ -174,5 +177,17 @@ export class IsolatedRoleAgentRunner {
     ...args: Parameters<MemoryConsolidationRoles["runDreamer"]>
   ): ReturnType<MemoryConsolidationRoles["runDreamer"]> {
     return this.memory.runDreamer(...args);
+  }
+
+  runJudgeChunkAudit(
+    ...args: Parameters<EvaluationRoles["runJudgeChunkAudit"]>
+  ): ReturnType<EvaluationRoles["runJudgeChunkAudit"]> {
+    return this.evaluation.runJudgeChunkAudit(...args);
+  }
+
+  runJudgeReduceSynthesis(
+    ...args: Parameters<EvaluationRoles["runJudgeReduceSynthesis"]>
+  ): ReturnType<EvaluationRoles["runJudgeReduceSynthesis"]> {
+    return this.evaluation.runJudgeReduceSynthesis(...args);
   }
 }

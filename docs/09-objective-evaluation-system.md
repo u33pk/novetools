@@ -27,9 +27,10 @@
 | **对白占比偏低** | 全书引号内字符占比均值（`avgDialogueRatio`） | `>= 26%` | `((0.26 - 均值) / 0.1) * 0.7`，上限 `-1.0` |
 | **字数超标注水** | 超过 `targetWordRange[1] * 1.2` 的章节比例 | `<= 15%` | `(超标比 - 0.15) * 1.1`，上限 `-0.8` |
 | **开篇/收尾同质化** | 拟声词开篇比例与“窗外暮色/夜风+感悟总结”收尾比例 | 各自 `<= 30%` | 超标线性扣分，上限 `-1.0` |
-| **野生道具跨章霸屏** | 重叠 3~4 字 n-gram 跨章高频出现率（排除角色名与地名） | 最高频词 `< 45%` 章 | 每项高频词 `-0.25`，上限 `-0.8` |
+| **野生道具跨章霸屏** | 重叠 3~4 字 n-gram 跨章高频出现率（排除角色名、阵营名与地名） | 最高频词 `< 45%` 章 | 每项高频词 `-0.25`，上限 `-0.8` |
 | **装饰性工程数字过载** | `avgDecorativeNumberPer1k`（几何倾角、拆帧小数秒、尺丈寸分） | `<= 0.6 / 千字` | `(均值 - 0.6) * 0.5`，上限 `-0.7` |
 | **显式解说腔段落偏多** | `totalExpositionDumps`（密集堆砌显式因果说教连接词） | `<= 35%` 章数 | 超标每段 `-0.08`，上限 `-0.6` |
+| **AI 舒适区四件套回归** | `avgComfortZoneHitsPer1k`（变体生理套话骨架、否定排比、廉价机械明喻、单句大片腔/三词并列） | `<= 1.2 / 千字` | `(均值 - 1.2) * 0.45`，上限 `-1.4` |
 | **连续高强度章节缺乏余波** | `maxConsecutiveHighIntensity`（全书最长连续 `intensity >= 4` 无 `aftermath/breather` 连击） | `<= 4` 章 | 超 4 章每多 1 章 `-0.2`，上限 `-0.6` |
 | **已确认真相疑似重播** | `confirmedRevealReplayHits`（已 `confirmed`/`paid_off` 伏笔后续再被退回重审/复盘） | `< 2` 处 | 每处 `-0.25`，上限 `-0.8` |
 
@@ -65,18 +66,94 @@ finalScore      = min(blendedUncapped, hardCeilingCap)
 
 触发以下任一硬缺陷即生效对应木桶封顶：
 - **存在任意元话术泄露（`metaLeakChapters.length > 0`）** → 全书总分硬封顶 **`<= 6.0`**；
-- **存在跨章大跳步撞钩断层（`timeJumpHookCollisions.length > 0`）** → 全书总分硬封顶 **`<= 6.0`**；
+- **存在跨章跳步撞钩断层（`timeJumpHookCollisions.length > 0`，含 `dayGap >= 1` 跨夜未收口破门险境被吞）** → 全书总分硬封顶 **`<= 6.0`**；
 - **全书多重定语均值 `> 3.2/千字` 或程度副词均值 `> 3.0/千字`** → 硬封顶 **`<= 6.2`**；
-- **全书“窗外暮色/夜风+总结”模板收尾占比 `> 50%`** → 硬封顶 **`<= 6.2`**。
+- **全书 AI 舒适区四件套均值 `> 3.0/千字`** → 硬封顶 **`<= 6.5`**；
+- **全书“窗外暮色/夜风+总结”模板收尾占比 `> 50%`** → 硬封顶 **`<= 6.2`**；
+- **Layer 2.5 跨席位硬伤木桶封顶**：内置异构测评团中若 `logic_continuity` 检出实锤 Blocker（物种/阵营穿帮、死人/已毁道具复活、时间线硬崩）则总分硬封顶 **`<= 6.8`**（≥2 处严重 Blocker 封顶 **`<= 6.5`**）；若 `ai_forensic` 实锤全书 AI 文案泛滥（席位分 `< 6.0`）则总分硬封顶 **`<= 6.7`**。
 
 ---
 
 ## 5. 流水线内 `Auditor` 零逃逸防线与回测校准基线
 
 1. **流水线内闭环（`src/agents/role-runner.ts` + `src/pipeline/chapter-machine.ts`）**：
-   - `runAuditor` 强制归一化 `severity`（`critical/high/severe/error -> blocker`、`medium/moderate/warn -> major`、`low/info -> minor`），若 `verdict !== "PASS"` 但 `violations` 为空则自动补齐默认违规项。
+   - `runAuditor` 强制归一化 `severity`（`critical/high/severe/error -> blocker`、`medium/moderate/warn -> major`、`low/info -> minor`），若 `verdict !== "PASS"` 但 `violations` 为空则自动补齐默认违规项；同时在 `participatingEntitiesSummary` 中显式注入每位出场角色的 **`[物种/形态 · 所属阵营拓扑 · briefCard · 当前核心状态]` 铁表**，杜绝跨物种/跨阵营写串。
    - `ChapterStateMachine` 仅在 `verdict === "PASS" && !hasActionableHardViolations` 时放行至 `EXTRACTING_DELTA`；任何非 `PASS` 一律强制进 `REVISING` 或 `PLANNING_BEAT` 重规划。
    - `COMMITTING` 入库前执行终极 `detectMetaLeaks` 纯代码检查，杜绝任何元话术写入 `chapters` 正式表。
 2. **历史人工基线回测校准**：
    - **v3 30 章言情基线（`book-1795677043956-5cd58b`）**：人工体感 **5.8 / 10**；自动回测 Layer 1 底座分 **5.68 / 10**、木桶封顶 **6.0 / 10**，彻底消除了旧评测 9.1 vs 4.36 的失真极化。
    - **v6 30 章 12 小时帮派副本基线（`book-1795849358789-5aa17d`，三轨 P0~P2 + `jev-1.14`）**：20 年老网文读者人工盲读评分 **6.0 / 10**；三层客观系统合议总分 **5.98 / 10**（Layer 1 底座 `8.25` × 40% + 三路全书通读盲审均值 `4.47` × 60%，无硬封顶，误差仅 `0.02` 分），精准定位出中段 Ch.16~24 反派抢演提前写死复活与 Ch.5→9 断龙石隔绝蒸发两大工程硬伤。
+   - **T-03 30 章星际峰会基线（`book-1795967735351-39b636`，`dialectic_arena_v1`）**：真人盲读评分 **6.5 ~ 6.7 / 10**（肯定“星际法案是厕纸却人人都得用它遮羞”的制度反讽），但同族模型盲审因科幻舒适区光环虚高至 `7.86 / 10`（差值 `+1.2` 分）。由此确立内置异构测评团与反舒适区法医席位改造。
+
+---
+
+## 6. 引擎内置异构盲审测评流水线（`EvaluationStateMachine` & `host.evaluation`）
+
+为彻底破除“同族大模型自产自审”的审美偏置与舒适区光环，并消除在外部会话手动拉起评审的人工割裂，全书多路盲审测评正式内置为引擎的一等流水线：
+
+### 6.1 异构模型配置（`.nove/config.json` -> `evaluation`）
+- `evaluation.enabled`：是否启用内置测评；
+- `evaluation.autoRunAfterBatch`：是否在批量写完指定章数（如 30 章压测）后自动串联触发全书测评；
+- `evaluation.chunkSizeChapters`：Map 阶段每批次通读章数（默认 `10`，覆盖全书 100% 章节，严禁抽查）；
+- `evaluation.judges[]`：可为每个盲审席位独立配置 `id / name / focus / provider / modelId / thinkingLevel / temperature / samplingParams / maxTokens / weight / enabled`。若未单独填写 `provider` 或 `modelId`，自动优雅回退至默认 `auditor` 模型配置。
+
+### 6.2 三大代码级盲审正交席位（`src/agents/roles/evaluation-roles.ts`）
+所有席位通过代码级隔离，**只接收书名、题材标签与全书纯文本章节**，绝不注入大纲、`TruthBible` 或记忆库，保证 100% 读者盲读视角：
+1. **`ai_forensic`（去滤镜 AI 文案法医）**：剥离“科幻/武侠/悬疑宏大感”滤镜，专查变体生理套话、否定排比、廉价机械明喻、单句大片腔/三词并列、角色感官癖好跨章机械打卡与说教腔。
+2. **`logic_continuity`（硬核连续性与设定考据官）**：专查角色物种/形态/阵营/性别穿帮、已死人物或已毁道具复活、跨章/跨夜跳步吞悬念、物理阻隔瞬移与同一真相反复公审重播。
+3. **`veteran_reader`（20 年毒舌老书虫总编）**：以严苛网文老读者视角评估追读欲、人物活人感与真实代价、情绪起伏呼吸感、节奏张弛及制度/人性洞察（亮点有原文证据单章封顶 `+0.2`）。
+
+### 6.3 Map-Reduce 全书通读与持久化闭环
+1. **Layer 1（纯代码底座）**：调用 `evaluateBookDeterministicMetrics(store)` 计算全书确定性硬指标与机械封顶。
+2. **Layer 2（并行异构 Map-Reduce 盲审）**：各启用席位并行启动；每个席位按 `chunkSizeChapters` 将全书切分为连续批次，逐批产出带 `[chapterNumber, quote, severity, dimension, delta, reason]` 的结构化取证包（Map），再将所有批次证据与 Layer 1 客观摘要合并送入终裁聚合（Reduce），产出该席位去重后的 `EvidenceAdjustmentItem[]`、亮点摘要、硬伤清单与客观 Rubric 分。
+3. **Layer 2.5（跨席位木桶封顶校准）**：综合 `Layer 1 (40%) + 加权异构 Layer 2 (60%)`，并叠加 Layer 1 机械封顶与 Layer 2 实锤 Blocker 跨席位封顶，输出最终校准分与可读报告。
+4. **持久化与门面暴露**：结果写入 SQLite `evaluation_runs` 表，并自动导出 `exports/evaluation-report.json` 与 `exports/evaluation-report.md`；通过 `NovelEngineHost.evaluation`（`runBookEvaluation / getEvaluationRun / listEvaluationRuns / getLatestEvaluationRun`）及 GUI/CLI RPC 统一调用。
+
+---
+
+## 7. 百章 / 千章级演进规划：金字塔分层增量测评与跨幕自纠偏闭环（规划中 · 未实施）
+
+> **状态**：设计已定型并落盘，**尚未编码实施**（待 T-04 压测收官后统一推进）。
+
+### 7.1 为什么 30 章全书通读方案在 100 章 / 1000 章会撞墙
+第 6 节的 Map-Reduce 全书盲审在 30 章规模下表现精准，但在 100 章（~30 万字）乃至 1000 章（~300 万字）场景下存在三类结构性瓶颈：
+1. **耗时与成本线性爆炸**：每增写一幕就重读全书呈 $O(N^2)$ 增长，100 章全书通读耗时达 35~40 分钟，1000 章达数小时。
+2. **跨批接力备忘发生“传话腐烂”**：`runningFactsCarryover` 串行传递超过 10~15 批后，早期卷的设定与已毁道具必然被截断挤压，重演“摘要的摘要”失真。
+3. **均分掩盖局部崩盘与人类验收过载**：全书单一均分会稀释某 15 章的局部写崩；且真人主编不可能逐章通读 30 万 ~ 300 万字来验收成色。
+
+为此，测评体系向与记忆架构同构的**四层金字塔增量模型（Rolling Pyramid Evaluation）**演进：
+
+### 7.2 第一层：增量幕评（Arc Eval）+ 卷级合议（Volume Eval）
+- **增量幕评（与 `Dreaming` 同频，每幕 10~12 章触发一次）**：
+  - 3 个异构盲审席位**仅通读本幕新写的 10~12 章**（单次恒定 1 个 Chunk，耗时恒定 $O(1)$ 约 2~3 分钟，永不重读旧章）。
+  - 产出 `ArcEvaluationRecord`（挂钩 `arc_id` 与 `chapterRange`），写入 SQLite 并更新全书**质量心电图（Quality ECG）**折线（Layer 1 / AI 法医 / 考据 / 老书虫四条分幕曲线）。
+  - **早发现早止损**：任意一幕跌破阈值（如单幕校准分 `< 6.0` 或出现未解决 Blocker），自动触发警报或建议进入 `blueprint.startRun(mode: "amendment")` 变轨止损，不等到写完百章才发现早已跑偏。
+- **卷级合议（每卷 30~50 章结束触发，不重读正文）**：
+  - Reduce 席位仅消费本卷 3~5 份《增量幕评证据包》+ `VolumeSummaryRecord`，输出整卷宏观走势诊断与卷级总分。
+
+### 7.3 第二层：横向局部通读 × 纵向实体/伏笔生命线切片审计（`Lifeline Audit`）
+将长程考据从“让 LLM 从头读 300 万字”解耦为“横向 + 纵向”双维度协同：
+1. **横向（每幕 10 章盲审）**：负责局部连贯性、破门悬念承接、当幕文风 AI 味与情绪节奏起伏。
+2. **纵向（跨百章/千章生命线切片审计，卷末或每 3 幕触发）**：
+   - **纯代码全量不变量扫描（秒级覆盖 1000 章）**：全库核查死人复现、已毁道具复现、时间线倒流/跳步、战力天花板曲线与全书高频词分布，零模型成本。
+   - **单实体 / 单伏笔纵向生命线切片（`EntityLifelineSlice`）**：利用既有 FTS5、`temporal_facts` 与 `foreshadowing_ledger`，对核心角色、关键道具与超期未回收伏笔抽取其在全书（1..N 章）出现过的 **8~12 处原文前后各 150 字**，拼装成 ~2000 字的《单对象生命线档案》送交 `logic_continuity` 席位做 10 秒精准交叉考据。无需重读百万字，即可抓出跨 400 章的物种穿帮、道具复活、人物动机断裂与伏笔蒸发。
+3. **跨幕《套路指纹账本（Trope & Cliche Fingerprint Ledger）》**：
+   - 每幕增量盲审结束后，由 `ai_forensic` 与 `veteran_reader` 将实锤高频感官打卡、明喻家族与同构剧情公式（如 `主角装弱掏条款反杀: +3`、`反派放狠话吃瘪: +4`、`砂纸磨铁板明喻: +2`）增量累加写入轻量账本（限长 `< 500` 字）。
+   - 下一幕盲审仅携带该累计指纹账本，即可跨百章精准识别长程审美疲劳。
+
+### 7.4 第三层：面向人类主编的「10 分钟巡检包（`EditorInspectionPack`）」
+为解决百章/千章无法逐章人工审读的问题，每次卷末或按需生成一份面向人类的结构化巡检产物（导出 `exports/editor-inspection-pack.md` 及 JSON，供未来 GUI【质量巡检台】直接渲染）：
+1. **质量心电图（1 分钟）**：按幕展示四条得分折线、红灯幕标红与主要扣分归因。
+2. **6 个自动抽取的靶向正文切片（6 分钟）**：
+   - **最差 2 处红灯切片**：三席位实锤 Blocker 或 AI 味最高的原文段，验证问题真实性与严重度；
+   - **最好 2 处高光切片**：`veteran_reader` 标出的 Merit 原文段，检验作品情感与脑洞上限；
+   - **随机盲抽 2 章的“前 500 字 + 尾 300 字”**：防高光段掩盖平庸，用真人直觉检验普通日常过渡章的可读性与追读欲。
+3. **里程碑对账单（3 分钟）**：汇总《核心人物弧光变迁表》《超期未回收/疑似蒸发伏笔清单》《铁律与绝对红线遵从体检》。
+
+### 7.5 第四层：跨幕自纠偏闭环（`NextArcSteeringPatch`）
+将增量幕评从“事后打分器”升级为“长程防腐烂导航仪”：
+- 每幕盲审完成并经由宿主机确定性验真后，自动蒸馏出一份极轻量的 **`NextArcSteeringPatch`**（严格只作用于下一幕的 `Director` 避重清单与 `StyleScanner` 动态冷却池，**严禁改写 `Constitution` 铁律层**）：
+  - `extraCooledPhrases`：本幕被 `ai_forensic` 实锤泛滥的感官打卡词、明喻词根与单句模板（自动排除实体名）；
+  - `bannedFormulaLoops`：本幕被 `veteran_reader` 实锤连用 `>= 3` 次的同构剧情/救场套路，下一幕强制换招或迫使反派策略升级；
+  - `staleThreadReminders`：本幕/纵向切片检出超期未动或线索漂移的伏笔提醒，喂给下一幕 `OutlineDryRunner` 安排呼应或收口。
+- 由此在 100 章 ~ 1000 章创作中形成**“创作 1 幕 → Dreaming 记忆蒸馏 → 异构三外脑增量盲审 → 生成动态纠偏令注入下一幕”**的自治理闭环。

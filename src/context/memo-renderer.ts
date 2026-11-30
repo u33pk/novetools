@@ -24,6 +24,67 @@ export function sanitizeStaticLocationCard(text: string): string {
     .trim();
 }
 
+const SENSORY_QUIRK_KEY_RE =
+  /(?:sensoryquirk|quirk|mannerism|physicaltic|verbaltic|habit|visualsignature|tactile|tic)/i;
+const DESTROYED_STATE_RE =
+  /(?:已毁|损毁|踩碎|粉碎|粉末|烧毁|折断|破碎|报废|丢失|遗失|被夺|耗尽|destroyed|broken|shattered|lost)/i;
+
+function extractDestroyedPropTokens(
+  facts: EntityTemporalView["activeFacts"],
+): string[] {
+  const tokens: string[] = [];
+  for (const f of facts) {
+    const serialized =
+      typeof f.value === "string" ? f.value : JSON.stringify(f.value);
+    const quote = f.provenance?.evidenceQuote ?? "";
+    if (DESTROYED_STATE_RE.test(serialized) || DESTROYED_STATE_RE.test(quote)) {
+      const m = /([\u4e00-\u9fa5]{2,8}?)(?:已毁|损毁|踩碎|粉碎|化作粉末|成粉末|烧毁|折断|破碎|报废|丢失|遗失|耗尽)/.exec(
+        `${serialized} ${quote}`,
+      );
+      if (m && m[1] && m[1].length >= 2) {
+        tokens.push(m[1]);
+      }
+    }
+  }
+  return Array.from(new Set(tokens));
+}
+
+function formatFactValueForWriter(
+  predicate: string,
+  value: unknown,
+  options: { includeQuirk: boolean; destroyedTokens: string[] },
+): string {
+  if (
+    predicate.startsWith("custom_facet:") &&
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  ) {
+    const obj = value as Record<string, unknown>;
+    const filtered: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (!options.includeQuirk && SENSORY_QUIRK_KEY_RE.test(k)) {
+        filtered[k] = "（本轮冷却中：本章禁止特写该感官癖好机械打卡）";
+        continue;
+      }
+      if (
+        options.destroyedTokens.length > 0 &&
+        /(?:item|equip|prop|gear|artifact|weapon|tool)/i.test(k)
+      ) {
+        const s = typeof v === "string" ? v : JSON.stringify(v);
+        const hit = options.destroyedTokens.find((t) => s.includes(t));
+        if (hit) {
+          filtered[k] = `${s}【警告：其中「${hit}」在前文已损毁/遗失，绝不可再次完好使用！】`;
+          continue;
+        }
+      }
+      filtered[k] = v;
+    }
+    return JSON.stringify(filtered);
+  }
+  return JSON.stringify(value);
+}
+
 /**
  * Hard-bounds an entity's Wiki markdown before injecting into Writer context:
  * always preserves the core character bio header + at most the last 3 `[第X章]` observations,
@@ -625,6 +686,9 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
           ? ` [${badgeParts.join(" | ")}，严禁写串阵营/层级或身份特征！]`
           : "";
 
+      const includeQuirk = chNum % 3 === 1 || chNum <= 2;
+      const destroyedTokens = extractDestroyedPropTokens(view.activeFacts);
+
       if (view.entity.type === "character" && !isCoreCharacter) {
         // Lightweight supporting / minor card: preserve ALL loadout/affiliation/item/status facts so combat & intrigue never hallucinate
         const criticalFacts = view.activeFacts.filter(
@@ -641,11 +705,16 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
         const stateSummary =
           factsToShow.length > 0
             ? factsToShow
-                .map((f) =>
-                  f.objectEntityId && f.objectEntityId !== view.entity.id
-                    ? `${f.predicate} -> ${resolveName(f.objectEntityId)} (${JSON.stringify(f.value)})`
-                    : `${f.predicate}=${JSON.stringify(f.value)}`,
-                )
+                .map((f) => {
+                  const formattedVal = formatFactValueForWriter(
+                    f.predicate,
+                    f.value,
+                    { includeQuirk, destroyedTokens },
+                  );
+                  return f.objectEntityId && f.objectEntityId !== view.entity.id
+                    ? `${f.predicate} -> ${resolveName(f.objectEntityId)} (${formattedVal})`
+                    : `${f.predicate}=${formattedVal}`;
+                })
                 .join("；")
             : "常规日常态";
         payloadLines.push(
@@ -656,19 +725,28 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
                 `- 戏内待自然触发外号「${pendingNickname.nickname}」（来源：${pendingNickname.origin === "earned_in_scene" ? "需经由现场高光/社死事件由旁观者起哄喊出" : "由他人对话吐槽/叫阵中自然喊出"}；情境提示：${pendingNickname.triggerOrCallerHint}；严禁旁白硬介绍“外号叫XX”！）`,
               ]
             : []),
+          ...(destroyedTokens.length > 0
+            ? [
+                `- 【已损毁/遗失物件禁复生红线】：${destroyedTokens.join("、")}（前文已毁，严禁在本章凭空复原使用！）`,
+              ]
+            : []),
           `- 实时状态与完整配置（技能/物品/所属/生死）：${stateSummary}`,
           "",
         );
         continue;
       }
 
-      const includeQuirk = chNum % 3 === 1 || chNum <= 2;
       payloadLines.push(
         `### 【${view.entity.canonicalName}】${genderTag}${sectBadge}${aliasTag}(${view.entity.type} / 阶位:${view.entity.tier})`,
         `- 设定定位：${briefCardText}`,
         ...(pendingNickname
           ? [
               `- 戏内待自然触发外号「${pendingNickname.nickname}」（来源：${pendingNickname.origin === "earned_in_scene" ? "需经由现场高光/社死事件由旁观者起哄喊出" : "由他人对话吐槽/叫阵中自然喊出"}；情境提示：${pendingNickname.triggerOrCallerHint}；严禁旁白硬介绍“外号叫XX”！）`,
+            ]
+          : []),
+        ...(destroyedTokens.length > 0
+          ? [
+              `- 【已损毁/遗失物件禁复生红线】：${destroyedTokens.join("、")}（前文已毁，严禁在本章凭空复原使用！）`,
             ]
           : []),
         ...(deepCard && isCoreCharacter
@@ -680,11 +758,16 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
         `- 当前生效状态：${
           view.activeFacts.length > 0
             ? view.activeFacts
-                .map((f) =>
-                  f.objectEntityId && f.objectEntityId !== view.entity.id
-                    ? `${f.predicate} -> ${resolveName(f.objectEntityId)} (${JSON.stringify(f.value)})`
-                    : `${f.predicate} = ${JSON.stringify(f.value)}`,
-                )
+                .map((f) => {
+                  const formattedVal = formatFactValueForWriter(
+                    f.predicate,
+                    f.value,
+                    { includeQuirk, destroyedTokens },
+                  );
+                  return f.objectEntityId && f.objectEntityId !== view.entity.id
+                    ? `${f.predicate} -> ${resolveName(f.objectEntityId)} (${formattedVal})`
+                    : `${f.predicate} = ${formattedVal}`;
+                })
                 .join("；")
             : "无特殊动态变化"
         }`,
