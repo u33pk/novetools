@@ -3,6 +3,7 @@ import type {
   ChapterRecord,
   MotifBudgetItem,
   StageLocationSpec,
+  StageRotationPolicy,
 } from "../domain/index.js";
 
 export interface RuntimeOutlineGuards {
@@ -122,9 +123,12 @@ export function computeRuntimeOutlineGuards(options: {
   stageCatalog?: StageLocationSpec[];
   motifBudget?: MotifBudgetItem[];
   maxConsecutiveSameStage?: number;
+  stagePolicy?: StageRotationPolicy;
 }): RuntimeOutlineGuards {
   const targetCh = options.targetChapterNumber;
   const maxSameStage = options.maxConsecutiveSameStage ?? 2;
+  const stagePolicy: StageRotationPolicy =
+    options.stagePolicy ?? "rotating_locations";
 
   // 1. Action cooldowns from recent digests tropeTags
   const bannedActions = new Set<string>();
@@ -178,7 +182,17 @@ export function computeRuntimeOutlineGuards(options: {
     .filter(Boolean);
 
   let forcedStageCandidates: string[] = [];
-  if (recentStageIds.length >= maxSameStage) {
+  if (stagePolicy === "anchored_arena") {
+    // Anchored arena: allow returning/staying in the main arena, only suggest switching dramatic focus zone
+    if (recentStageIds.length >= 3) {
+      const tail3 = recentStageIds.slice(-3);
+      if (tail3.every((id) => id === tail3[0])) {
+        forcedStageCandidates = [
+          "当前处于固定主舞台模式（anchored_arena）：允许继续驻留主会场，但本章须切换戏剧焦点区（如演示台/茶歇走廊/后台密室/边缘席位）或转换议程节奏以防审美疲劳",
+        ];
+      }
+    }
+  } else if (recentStageIds.length >= maxSameStage) {
     const tail = recentStageIds.slice(-maxSameStage);
     const allSame = tail.every((id) => id === tail[0]);
     if (allSame && tail[0]) {

@@ -6,6 +6,7 @@ import type {
   MotifBudgetItem,
   RepetitionGuardReport,
   StageLocationSpec,
+  StageRotationPolicy,
 } from "../domain/index.js";
 import { computeRuntimeOutlineGuards } from "../outline/index.js";
 
@@ -102,6 +103,7 @@ export class RepetitionGuardAnalyzer {
     stageCatalog?: StageLocationSpec[];
     motifBudget?: MotifBudgetItem[];
     maxConsecutiveSameStage?: number;
+    stagePolicy?: StageRotationPolicy;
     confirmedReveals?: ConfirmedRevealRecord[];
   }): RepetitionGuardReport {
     const tropeCounts = new Map<string, number>();
@@ -151,6 +153,7 @@ export class RepetitionGuardAnalyzer {
       stageCatalog: options.stageCatalog,
       motifBudget: options.motifBudget,
       maxConsecutiveSameStage: options.maxConsecutiveSameStage,
+      stagePolicy: options.stagePolicy,
     });
 
     for (const motif of outlineGuards.cooledMotifLabels) {

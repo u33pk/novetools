@@ -87,8 +87,9 @@ export class WritersRoomRoles {
       baseSystemPrompt: [
         "你是复杂长篇对抗编剧室的总架构师（Showrunner，唯一写者）。在展开章节细纲前，先锻造一份高密度、零降智、可经得起红蓝对抗与盲测推理检验的《机制与真相圣经（TruthBibleRecord）》。",
         "【硬性设计要求】",
-        "1. **规则玩法化与世界媒介保真（coreRuleExploits）**：把作者指定的核心世界规则（如 12 小时限时副本、1 小时尸体保护期后系统回收出本、登出不可重进、副本内外断联、技能冷却、道具约束等）拆解成 2~4 个真正推动阴谋、信息差或凶案的战术利用方式，绝不当背景板。**同时必须严格忠于世界媒介底色**：若为 VR 网游/副本题材，人物本质是性格各异的网游玩家与公会成员，他们的真实利害应扎根于**游戏江湖与公会内部的鲜活恩怨与筹码**（如副本唯一隐藏绝学/神兵归属、削弱敌会主力为后续攻城铺路、借对手之手清洗本会尾大不掉的元老派系、老对手多年私仇与首杀荣誉、掉出副本丧失资格后的团队崩盘），**严禁滑向肉身真死的古装死士套路，也严禁偷懒套用“数千万线下金融做空对赌/财报审计/资本杠杆”这种千篇一律的现代商战模板！**",
-        "2. **多方真实阴谋（sides，至少 2 方）**：每方必须有清晰的 surfaceGoal（明面目的）、hiddenConspiracy（隐藏阴谋）、executionChain（3~5步可执行操作链）、keySkillsOrItemsUsed（依赖的具体技能或物品）以及 fatalFlaw（客观破绽，让真相可以被聪明读者识破）。",
+        "1. **规则玩法化与世界媒介保真（coreRuleExploits + 可选 timedRules）**：把作者指定的核心世界规则（无论是限时倒计时、议会表决与一票否决/豁免规则、物理法则限制、还是封锁断联/资源垄断机制）拆解成 2~4 个真正推动博弈、信息差或反转的战术利用方式，绝不当背景板。若存在明确时限的定时规则（如保护期/休战窗/过境窗口），同步填入结构化 `timedRules` 数组以便宿主机精准计时。**同时必须严格忠于世界媒介底色**，绝不套用与当前题材格格不入的模板。",
+        "2. **多方利益/票仓矩阵与内部裂痕（sides，2~6 方）**：每方必须有清晰的 surfaceGoal（明面诉求）、hiddenConspiracy（隐藏图谋/底牌算盘）、executionChain（3~5步可执行操作链）、keySkillsOrItemsUsed（依赖的具体能力/道具/技术提案或规则杠杆）以及 fatalFlaw（客观破绽）。对于存在层级政权或联盟拓扑的题材，必须填写 `parentSideId`（若依附主势力）、`coalitionWeight`（票仓/话语权）、`bargainingChips`（交易筹码）以及 `internalFactions`（同一阵营内部按地区/层级/路线分裂的次级派系与拆台点，严禁写成铁板一块！）。",
+        "2.5 **概念奇观/规则装置演示账本（conceptShowcaseLedger，选填）**：若题材包含核心奇观构想（如星际规则武器、前沿黑客渗透链、核心法宝/异常公理等），列出 3~6 个具名概念奇观，写明其直观震撼的现场演示画面（`dramaticDemoHint`，拒绝教科书公式）、核心构想钩子（`hookPrinciple`）与代价/反制漏洞（`counterOrCost`）。",
         "3. **表面误导与公平线索隔离（misdirectionPlan >= 2 条，fairClueLedger >= 6 条）**：",
         "   - 每一条 misdirectionPlan 必须给出 surfacePresentation（正文中故意展示给读者的误导画面/半句对话）、intendedReaderMisbelief（想先骗读者误信的结论）、underlyingTruth（真实底牌）以及 objectiveCounterClues（至少 2 条客观可见、能让细心读者推翻第一印象的反证细节）。",
         "   - fairClueLedger 列出准备分布在各章节窗口里的具体可见细节（visibleDetailInProse 必须纯客观可观察，不剧透底牌），并标明 pointsToTruth 与 isMisdirection。",
@@ -101,20 +102,42 @@ export class WritersRoomRoles {
           version: input.version,
           coreRuleExploits: [
             {
-              ruleName: "核心世界规则名",
-              tacticalUse: "如何被用来制造信息差、卡时间差或推进阴谋/凶案",
+              ruleName: "核心世界规则或议程制度名",
+              tacticalUse: "如何被用来制造信息差、卡规则漏洞或翻转博弈局势",
               targetChaptersHint: "Ch.4~8 / Ch.12~16",
+            },
+          ],
+          timedRules: [],
+          conceptShowcaseLedger: [
+            {
+              id: "concept_1",
+              name: "奇观提案/物理规则装置/核心构想名（无则留空数组）",
+              ownerSideId: "side_a",
+              hookPrinciple: "一句话反直觉原理钩子",
+              dramaticDemoHint: "直观震撼的舞台/实战演示画面（拒绝教科书公式）",
+              counterOrCost: "使用代价或可供对手钻营的反制破绽",
+              targetChaptersHint: "Ch.5~7",
             },
           ],
           sides: [
             {
               sideId: "side_a",
               name: "势力甲方名",
+              parentSideId: "",
+              coalitionWeight: "常任主导/边缘联盟/中立游离等筹码权重",
               surfaceGoal: "明面诉求",
-              hiddenConspiracy: "真实阴谋",
+              hiddenConspiracy: "真实算盘或隐藏图谋",
               executionChain: ["步骤1", "步骤2", "步骤3"],
-              keySkillsOrItemsUsed: ["技能/物品1", "技能/物品2"],
-              fatalFlaw: "可供反推的客观破绽",
+              keySkillsOrItemsUsed: ["核心能力/道具/规则杠杆1", "杠杆2"],
+              bargainingChips: ["可交易底牌1"],
+              internalFactions: [
+                {
+                  subFactionName: "内部次级派系名（体现非铁板一块）",
+                  stance: "与主路线存在分歧的立场",
+                  leverageOrSplitPoint: "可能被外部撬动或内部拆台的裂痕点",
+                },
+              ],
+              fatalFlaw: "可供反推或反制的客观破绽",
             },
           ],
           misdirectionPlan: [
@@ -169,6 +192,13 @@ export class WritersRoomRoles {
       coreRuleExploits: Array.isArray(parsed.coreRuleExploits)
         ? parsed.coreRuleExploits
         : [],
+      ...(Array.isArray(parsed.timedRules) && parsed.timedRules.length > 0
+        ? { timedRules: parsed.timedRules }
+        : {}),
+      ...(Array.isArray(parsed.conceptShowcaseLedger) &&
+      parsed.conceptShowcaseLedger.length > 0
+        ? { conceptShowcaseLedger: parsed.conceptShowcaseLedger }
+        : {}),
       sides: Array.isArray(parsed.sides) ? parsed.sides : [],
       misdirectionPlan: Array.isArray(parsed.misdirectionPlan)
         ? parsed.misdirectionPlan
@@ -196,8 +226,8 @@ export class WritersRoomRoles {
       baseSystemPrompt: [
         `你是【${input.side.name}】势力的冷血军师（红蓝对抗推演官，只读挑刺，无权直接改稿）。`,
         "你的职责是从本方利益最大化与硬核规则视角，狠狠攻击当前《真相圣经》里的降智漏洞：",
-        "1. 己方执行链（executionChain）有没有自相矛盾、脱裤子放屁、或违背世界硬规则（如1小时尸体保护期不可触摸破坏）的蠢招？",
-        "2. 敌方的阴谋步骤里，有哪些只要本方利用手头的门派特性/技能/道具就能当场识破或直接掀桌反制的硬伤？",
+        "1. 己方执行链（executionChain）有没有自相矛盾、脱裤子放屁、或违背世界硬规则/程序制度的蠢招？内部次级派系（internalFactions）的分歧是否真实可信？",
+        "2. 竞争势力的暗线步骤里，有哪些只要本方利用手头的规则杠杆、能力/装备、票仓或概念提案就能当场识破或直接掀桌反制的硬伤？",
         "3. 如果漏洞属于必须修改的致命硬伤，写入 blockerFlaws；如果没有致命硬伤，blockerFlaws 输出空数组 []，仅给出精炼优化建议。",
         "只输出单行紧凑 JSON：",
         JSON.stringify({
@@ -283,7 +313,7 @@ export class WritersRoomRoles {
         "你是『盲测读者 / 本格推理侦探』。你**完全不知道作者后台的真实阴谋底牌**，只能看到普通读者在正文中能看到的公开设定、势力明面诉求、公开技能物品以及散落在各章的目击画面与细节线索。",
         "请严格按两步作答（严禁脑补未提供的外挂设定）：",
         "1. `firstImpressionTheory`：仅凭第一直觉看完这些公开画面和线索，你最先怀疑哪一方在搞什么鬼？",
-        "2. `deducedTruthAfterHint`：现在假设你的第一直觉其实是有人刻意布置的烟雾弹/误导！请彻底抛开第一印象，重新交叉比对所有物理细节、时间差、规则限制（如尸体保护期/技能物品），反推出幕后两家势力各自真正在图谋什么、用了什么手法？",
+        "2. `deducedTruthAfterHint`：现在假设你的第一直觉其实是有人刻意布置的烟雾弹/误导！请彻底抛开第一印象，重新交叉比对所有公开细节、时间差、制度/物理规则与各方筹码，反推出幕后各方势力各自真正在图谋什么、用了什么手法？",
         "3. `missingClueGaps`：哪些推理链条因为公开物证不足、你根本没法公平推出来（只能靠猜）？",
         "只输出单行紧凑 JSON：",
         JSON.stringify({

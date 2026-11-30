@@ -2,6 +2,7 @@ import type {
   CrystallizedBlueprintDraft,
   GenesisSlotCheckItem,
   GenesisSlotGateReport,
+  StageRotationPolicy,
 } from "../domain/index.js";
 import { getGenreBeatTemplate } from "./templates/index.js";
 
@@ -32,12 +33,21 @@ export function evaluateGenesisSlotGate(
     templateId?: string;
     maxChaptersPerArc?: number;
     minCastCount?: number;
+    stagePolicy?: StageRotationPolicy;
   },
 ): GenesisSlotGateReport {
   const checks: GenesisSlotCheckItem[] = [];
   const profile = draft.authorProfile;
   const maxChaptersPerArc = options?.maxChaptersPerArc ?? 12;
   const minCastCount = Math.max(6, options?.minCastCount ?? 6);
+  const tplIdEarly =
+    options?.templateId ?? profile.templateId ?? draft.bookRoadmap.templateId ?? "romance_v1";
+  const templateEarly = getGenreBeatTemplate(tplIdEarly);
+  const stagePolicy: StageRotationPolicy =
+    options?.stagePolicy ??
+    profile.stagePolicy ??
+    templateEarly.structuralRules.stagePolicy ??
+    "rotating_locations";
 
   // 1. Reader contract (L0)
   const contract = profile.readerContract;
@@ -119,20 +129,23 @@ export function evaluateGenesisSlotGate(
       : "缺少明确的核心关系起点 (entryState)、卷末目标 (volumeExitTarget) 与核心张力",
   });
 
-  // 5. Stage catalog (L2: >=6 distinct physical stages with >=2 sensory details)
+  // 5. Stage catalog (L2: >=6 distinct physical stages for rotating_locations, or >=4 for anchored_arena)
   const locEntities = draft.seedEntities.filter((e) => e.type === "location");
   const stages = profile.stageCatalog ?? [];
   const validStages = stages.filter(
     (s) => Boolean(s.name.trim()) && (s.sensoryDetails?.length ?? 0) >= 2,
   );
-  const stagesPassed = locEntities.length >= 6 && validStages.length >= 6;
+  const minRequiredStages = stagePolicy === "anchored_arena" ? 4 : 6;
+  const stagesPassed =
+    locEntities.length >= minRequiredStages &&
+    validStages.length >= minRequiredStages;
   checks.push({
     slotId: "stage_catalog",
-    label: "多维物理舞台目录 (L2 >=6场景)",
+    label: `多维物理舞台目录 (L2 >=${minRequiredStages}场景${stagePolicy === "anchored_arena" ? "·固定主舞台模式" : ""})`,
     passed: stagesPassed,
     detail: stagesPassed
       ? `已配置 ${validStages.length} 个带感官细节的独立舞台`
-      : `当前地点实体 ${locEntities.length} 个、达标感官舞台 ${validStages.length} 个（要求 >=6，防困死单房间）`,
+      : `当前地点实体 ${locEntities.length} 个、达标感官舞台 ${validStages.length} 个（要求 >=${minRequiredStages}）`,
   });
 
   // 6. Genre beat template binding & Volume 1 spine

@@ -150,9 +150,16 @@ export class ContextCompiler {
     }
 
     if (snapshot.expiredTimedRuleAlerts && snapshot.expiredTimedRuleAlerts.length > 0) {
-      lines.push("", "【已过期定时规则硬警示（严禁再写刚体读秒或保护期未解）】");
+      lines.push("", "【已过期定时规则硬警示（严禁再写已届满失效的倒计时/限时状态）】");
       for (const ex of snapshot.expiredTimedRuleAlerts) {
         lines.push(`- ${ex.alertText}`);
+      }
+    }
+
+    if (snapshot.hierarchyDigest && snapshot.hierarchyDigest.length > 0) {
+      lines.push("", "【当前层级组织/势力拓扑概览 (part_of Hierarchy Digest)】");
+      for (const h of snapshot.hierarchyDigest) {
+        lines.push(`- ${h}`);
       }
     }
 
@@ -338,6 +345,7 @@ export class ContextCompiler {
       prevChNum,
     );
     const authorProfile = this.memory.getAuthorProfile();
+    const resolvedStagePolicy = authorProfile?.stagePolicy;
     const repetitionGuard = this.repetitionAnalyzer.computeRepetitionGuard({
       targetChapterNumber,
       recentDigests,
@@ -347,6 +355,7 @@ export class ContextCompiler {
       constitution: this.memory.getConstitution(),
       stageCatalog: authorProfile?.stageCatalog,
       motifBudget: authorProfile?.motifBudget,
+      stagePolicy: resolvedStagePolicy,
       confirmedReveals: snapshot.confirmedReveals,
     });
     const dormantAlerts = this.memory.detectDormantForeshadowing(prevChNum);
@@ -368,6 +377,7 @@ export class ContextCompiler {
       knownEntityNames,
       stageCatalog: authorProfile?.stageCatalog,
       motifBudget: authorProfile?.motifBudget,
+      stagePolicy: resolvedStagePolicy,
     });
     const remainingDeltas = snapshot.remainingDeltas ?? [];
     const timeHorizon =
@@ -508,7 +518,7 @@ export class ContextCompiler {
       ...(snapshot.expiredTimedRuleAlerts && snapshot.expiredTimedRuleAlerts.length > 0
         ? [
             "",
-            "【世界轨 · 已过期定时规则硬拦截（严禁在分镜里再次编写已失效的保护期/刚体读秒）】",
+            "【世界轨 · 已过期定时规则硬拦截（严禁在分镜里再次编写已届满失效的倒计时/限时状态）】",
             ...snapshot.expiredTimedRuleAlerts.map((ex) => `- ${ex.alertText}`),
           ]
         : []),
@@ -548,10 +558,18 @@ export class ContextCompiler {
             JSON.stringify(
               {
                 coreRuleExploits: truthBible.coreRuleExploits,
+                ...(truthBible.conceptShowcaseLedger?.length
+                  ? { conceptShowcaseLedger: truthBible.conceptShowcaseLedger }
+                  : {}),
                 sides: truthBible.sides.map((s) => ({
+                  sideId: s.sideId,
                   name: s.name,
+                  ...(s.parentSideId ? { parentSideId: s.parentSideId } : {}),
+                  ...(s.coalitionWeight ? { coalitionWeight: s.coalitionWeight } : {}),
                   surfaceGoal: s.surfaceGoal,
                   hiddenConspiracy: s.hiddenConspiracy,
+                  ...(s.bargainingChips?.length ? { bargainingChips: s.bargainingChips } : {}),
+                  ...(s.internalFactions?.length ? { internalFactions: s.internalFactions } : {}),
                   fatalFlaw: s.fatalFlaw,
                 })),
                 misdirectionPlan: truthBible.misdirectionPlan,
@@ -613,7 +631,9 @@ export class ContextCompiler {
       ...(authorProfile?.stageCatalog?.length
         ? [
             "",
-            "【可用物理舞台目录 (StageCatalog —— 必须从中切换 stageId，严禁困死在同一房间)】",
+            resolvedStagePolicy === "anchored_arena"
+              ? "【可用物理舞台目录 (StageCatalog · 固定主舞台模式：允许驻留主会场，但必须用 dramaticFocusZone 切换戏剧焦点区并穿插后台密室/走廊)】"
+              : "【可用物理舞台目录 (StageCatalog —— 必须从中切换 stageId，严禁困死在同一房间)】",
             JSON.stringify(
               authorProfile.stageCatalog.map((s) => ({
                 entityId: s.entityId,
@@ -724,14 +744,48 @@ export class ContextCompiler {
       }
     }
 
-    // Progressive disclosure: load full temporal views ONLY for participating entities
+    // Progressive disclosure: load full temporal views ONLY for participating entities,
+    // plus build a lightweight entityNameMap & parent-chain lookup for `belongs_to` / `part_of` breadcrumbs.
     const expandedViews: EntityTemporalView[] = [];
     const entityNameMap = new Map<string, string>();
     const entityTypeMap = new Map<string, string>();
+    const hierarchyParentMap = new Map<string, string>();
+    for (const ent of this.memory.store.listEntities()) {
+      entityNameMap.set(ent.id, ent.canonicalName);
+      entityTypeMap.set(ent.id, ent.type);
+    }
     for (const s of authorProfile?.stageCatalog ?? []) {
       entityNameMap.set(s.entityId, s.name);
       entityTypeMap.set(s.entityId, "location");
     }
+    const resolveParentChain = (startId: string): string[] => {
+      const chain: string[] = [];
+      const visited = new Set<string>([startId]);
+      let curId = startId;
+      for (let hop = 0; hop < 3; hop++) {
+        let parentId = hierarchyParentMap.get(curId);
+        if (parentId === undefined) {
+          const curFacts = this.memory.store.listTemporalFacts({
+            subjectId: curId,
+            atChapter: prevChNum,
+          });
+          const pFact = curFacts.find(
+            (f) =>
+              (f.predicate === "part_of" || f.predicate === "belongs_to") &&
+              f.validToChapter === null,
+          );
+          parentId =
+            pFact?.objectEntityId ??
+            (typeof pFact?.value === "string" ? pFact.value.trim() : "");
+          hierarchyParentMap.set(curId, parentId);
+        }
+        if (!parentId || visited.has(parentId)) break;
+        visited.add(parentId);
+        chain.push(entityNameMap.get(parentId) ?? parentId);
+        curId = parentId;
+      }
+      return chain;
+    };
     for (const eid of neededEntityIds) {
       const view = this.memory.getEntityView(eid, prevChNum);
       if (view) {
@@ -774,6 +828,7 @@ export class ContextCompiler {
       expandedViews,
       resolveName,
       isCharacterEntity,
+      resolveHierarchyPath: resolveParentChain,
     });
 
     const estimatedTokens =

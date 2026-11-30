@@ -21,6 +21,23 @@ export function extractRequestedMinCast(seedInput?: string): number {
 }
 
 /**
+ * Extracts minimum requested faction/polity count from author seed text
+ * (e.g. "28个星系" / "十二个门派" / "10家企业" -> clamped to reasonable initial registration cap).
+ */
+export function extractRequestedMinFactions(seedInput?: string): number {
+  const text = seedInput ?? "";
+  const m =
+    /(\d{1,2})\s*(?:个|大|家|支)?\s*(?:星系|国家|城邦|势力|阵营|门派|组织|代表团|会员)/.exec(
+      text,
+    );
+  const raw = m ? Number(m[1]) : NaN;
+  if (Number.isFinite(raw) && raw >= 4) {
+    return Math.min(32, Math.floor(raw));
+  }
+  return 0;
+}
+
+/**
  * Pure deterministic Layer-1 complexity triage evaluated AFTER Pitch generation.
  * Decides whether a genesis run should stay on the fast `light` path or enter the
  * multi-agent `writers_room` (TruthBible + Faction Red-Team + Blind Detective).
@@ -44,46 +61,62 @@ export function evaluateBlueprintComplexity(input: {
   ].join("\n");
 
   const requestedMinCast = extractRequestedMinCast(blob);
+  const requestedMinFactions = extractRequestedMinFactions(blob);
+  const requiresHierarchyTopology =
+    /(?:卫星星系|主星系|旋臂|内外层|常任理事|附庸|下辖|不是铁板一块|内部派系|层级划分|联邦|联盟)/.test(
+      blob,
+    );
   const hardTriggers: string[] = [];
   const softSignals: string[] = [];
 
-  // Hard trigger 1: Large ensemble cast (>= 12 named characters)
+  // Hard trigger 1: Large ensemble cast (>= 12 named characters) or large multi-polity topology (>= 8 factions)
   if (requestedMinCast >= 12) {
     hardTriggers.push(`大规模群像阵容需求（>=${requestedMinCast}人）`);
   }
+  if (requestedMinFactions >= 8 || (requestedMinFactions >= 4 && requiresHierarchyTopology)) {
+    hardTriggers.push(
+      `多层级政权/势力拓扑博弈需求（${requestedMinFactions}方${requiresHierarchyTopology ? "+嵌套层级与内部裂痕" : ""}）`,
+    );
+  }
 
-  // Hard trigger 2: Conspiracy + misdirection / fair-play mystery / murder puzzle
-  const hasConspiracy = /(?:阴谋|暗算|布局|做局|幕后黑手|各自.{0,4}阴谋|双.{0,2}阴谋)/.test(
+  // Hard trigger 2: Conspiracy + misdirection / fair-play mystery / political arena intrigue
+  const hasConspiracy = /(?:阴谋|暗算|布局|做局|幕后黑手|各自.{0,4}阴谋|双.{0,2}阴谋|骗保|合纵连横|拆台|暗线)/.test(
     blob,
   );
   const hasMisdirectionOrClues =
-    /(?:误导|烟雾弹|公平线索|根据线索|推测出|凶杀|密室|诡计|反转推理|悬疑推演)/.test(
+    /(?:误导|烟雾弹|公平线索|根据线索|推测出|凶杀|密室|诡计|反转推理|悬疑推演|反恐|规则武器|星际武器|怼.{0,3}常)/.test(
       blob,
     );
   if (hasConspiracy && hasMisdirectionOrClues) {
-    hardTriggers.push("多方阴谋叠加公平误导/推理线索验证需求");
+    hardTriggers.push("多方博弈/阴谋叠加公平误导、奇观提案或推理验证需求");
   }
 
-  // Hard trigger 3: Hard tactical world rule or structured full-roster loadout mechanics
+  // Hard trigger 3: Hard tactical world rule or structured full-roster dossier mechanics
   const hasHardRuleGame =
-    /(?:保护期|尸体保护|死亡.{0,8}无法复活|不可触摸|不可被破坏|规则博弈|硬核机制)/.test(
+    /(?:保护期|尸体保护|死亡.{0,8}无法复活|不可触摸|不可被破坏|规则博弈|硬核机制|一票否决|规则武器|物理规则)/.test(
       blob,
     );
   const hasFullLoadout =
-    /(?:完整技能列表|技能列表|物品列表|门派特性|完整配置)/.test(blob);
+    /(?:完整技能列表|技能列表|物品列表|门派特性|完整配置|种族特征|各自.{0,3}使命)/.test(
+      blob,
+    );
   if (hasHardRuleGame || hasFullLoadout) {
     hardTriggers.push(
       hasHardRuleGame && hasFullLoadout
-        ? "硬核世界规则博弈 + 全员完整技能/物品/门派配置需求"
+        ? "硬核世界规则博弈 + 全员/多势力结构化档案追踪需求"
         : hasHardRuleGame
           ? "强约束世界规则博弈机制需求"
-          : "全员完整技能/物品/流派面板追踪需求",
+          : "结构化能力/种族/势力档案追踪需求",
     );
   }
 
-  // Soft signal 1: Multi-faction opposition
-  if (/(?:两家势力|双方势力|多方势力|阵营对抗|门派混战|势力博弈)/.test(blob)) {
-    softSignals.push("多方势力对抗架构");
+  // Soft signal 1: Multi-faction opposition or summit arena
+  if (
+    /(?:两家势力|双方势力|多方势力|阵营对抗|门派混战|势力博弈|常任理事|星际联盟|联合国|峰会|议会)/.test(
+      blob,
+    )
+  ) {
+    softSignals.push("多方势力对抗/议会博弈架构");
   }
 
   // Soft signal 2: Ultra-long chapter target (>= 100 chapters)
@@ -92,15 +125,16 @@ export function evaluateBlueprintComplexity(input: {
     softSignals.push(`超长篇体量（${chMatch[1]}章）`);
   }
 
-  // Soft signal 3: Multi-POV / ensemble template / solo conspiracy without explicit misdirection
+  // Soft signal 3: Multi-POV / ensemble / dialectic arena template
   if (
     input.templateId === "general_ensemble_v1" ||
+    input.templateId === "dialectic_arena_v1" ||
     /(?:多视角|群像|平行暗线|插叙)/.test(blob)
   ) {
-    softSignals.push("多视角/群像叙事结构");
+    softSignals.push("多视角/群像/博弈议会叙事结构");
   }
   if (hasConspiracy && !hasMisdirectionOrClues) {
-    softSignals.push("存在显式势力阴谋线");
+    softSignals.push("存在显式势力暗线");
   }
 
   const score = hardTriggers.length * 3 + softSignals.length;
@@ -120,6 +154,8 @@ export function evaluateBlueprintComplexity(input: {
     hardTriggers,
     softSignals,
     requestedMinCast,
+    ...(requestedMinFactions > 0 ? { requestedMinFactions } : {}),
+    ...(requiresHierarchyTopology ? { requiresHierarchyTopology } : {}),
     rationale,
   };
 }

@@ -154,10 +154,10 @@ export const GENERAL_ENSEMBLE_V1_TEMPLATE: GenreBeatTemplate = {
     {
       beatId: "corpse_protection_or_rules_exploit",
       orderIndex: 4,
-      name: "规则铁律下的生死变局（中点折点）",
+      name: "规则铁律下的高危变局（中点折点）",
       relativeWindow: [0.35, 0.52],
       narrativePurpose:
-        "关键人物折损或伏击爆发，触发核心世界规则（如一小时尸体保护期：不可复活、仅可目视外观不可触摸破坏），众人在一小时倒计时里围绕尸体外观破绽制造信息差、引发冲突并推进阴谋/凶杀案，第一重误导出现裂缝",
+        "关键人物折损、阵营失利或伏击爆发，触发核心世界硬规则或限时机制（由本书世界观定义，例如保护期/封锁窗/不可逆契约/表决死线），众人在硬约束下围绕客观破绽制造信息差、引发冲突并推进核心局势，第一重误导出现裂缝",
       requiredDeltaPatterns: [
         {
           dimension: "vitality",
@@ -170,8 +170,8 @@ export const GENERAL_ENSEMBLE_V1_TEMPLATE: GenreBeatTemplate = {
         intensityRange: [4, 5],
         readerPayoff: "世界硬规则成为核心谜题与战术支点，而非摆设",
       },
-      stageHint: "血案现场、封锁庭院或必经关隘",
-      antiPatterns: ["无视一小时保护期直接搜身或破坏尸体", "光靠嘴炮破案无实战摩擦"],
+      stageHint: "冲突现场、封锁庭院或必经关隘",
+      antiPatterns: ["无视世界硬规则直接绕开约束", "光靠嘴炮破案无实战/利益摩擦"],
     },
     {
       beatId: "counter_conspiracy_and_faction_clash",

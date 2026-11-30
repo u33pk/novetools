@@ -87,7 +87,7 @@ export class MemoryConsolidationRoles {
         "你是超长篇小说时序状态与记忆抽取器。从已通过审校的本章终稿中抽取 ChapterMemoryProposal JSON（只输出合法 JSON）。",
         "铁律：",
         "1. 所有 factTransitions 与 foreshadowingUpdates 必须附带真实的原文引用 evidenceQuote（严禁留空）。",
-        "2. factTransitions 中的 predicate 严格限制为 9 个通用谓词（'exists_status' | 'located_at' | 'isolated_group' | 'belongs_to' | 'controls_or_holds' | 'relation' | 'knows' | 'belief' | 'personality_phase'）或已注册的 'custom_facet:<facetKey>'，严禁自造非标谓词！",
+        "2. factTransitions 中的 predicate 严格限制为 10 个通用谓词（'exists_status' | 'located_at' | 'isolated_group' | 'belongs_to' | 'part_of' | 'controls_or_holds' | 'relation' | 'knows' | 'belief' | 'personality_phase'）或已注册的 'custom_facet:<facetKey>'，严禁自造非标谓词！",
         "   - **【v6.5 存活/死亡枚举铁律】** `predicate='exists_status'` 的 `value` 严格限定为 5 个规范枚举之一：**`'alive' | 'injured' | 'incapacitated' | 'dead' | 'eliminated'`**（详细伤势或过程写进 `evidenceQuote` 或 `wikiNotes`，严禁用中文长句充当 `exists_status` 值！）。**凡正文中出现角色死亡、血条归零淘汰或被系统回收出本，必须同时输出 `exists_status: 'dead' | 'eliminated'` 与 `lifecycleUpdates: [{ entityId, lifecycle: 'deceased' }]`！**",
         "   - **【v6.5 物理阻隔持久化铁律】** 若正文发生断龙石封门、坍塌隔绝、分队失联等物理阻隔，必须为受困/分队角色写入 `predicate='isolated_group'`（`value: { groupId: '英文标识', barrier: '阻隔原因' }`）；当后续章节明确写出破壁、暗道绕行、机关重开或传送合流时，必须以 `action: 'close_only', predicate: 'isolated_group'` 关闭隔离状态！",
         "   - **【v6.5 小时级时钟与自然外号沉淀】** 若 `targetStoryTime` 含 `elapsedMinutes`（或全书为小时级封闭副本），`exitAnchor.storyTime` **必须填写数值型 `elapsedMinutes`（如 45、130）**；若正文中角色在他人对话吐槽或高光/社死事件起哄中被喊出并沿用了新外号或简称，必须输出到 `aliasAdditions: [{ entityId, alias, evidenceQuote }]`！",
@@ -204,6 +204,15 @@ export class MemoryConsolidationRoles {
             underlyingTruth: s.underlyingTruth,
           })),
           foreshadowingDirectives: input.brief.foreshadowingDirectives,
+          ...(input.brief.activeIsolatedGroups &&
+          input.brief.activeIsolatedGroups.length > 0
+            ? {
+                activeIsolatedGroupsBeforeChapter:
+                  input.brief.activeIsolatedGroups,
+                isolatedGroupClosureHint:
+                  "若本章正文已明确写出上述隔离组成员解除封锁、通过旁路/通道走出隔离区或与外界合法合流，务必为对应 subjectId 输出 { action: 'close_only', subjectId, predicate: 'isolated_group', value: 'released', evidenceQuote: '正文解封/合流原句' } 以关闭旧隔离状态！",
+              }
+            : {}),
           prevExitState: input.brief.continuityAnchor.prevExitState,
           draft: input.draft,
           existingEntitiesSummary: input.existingEntitiesSummary,

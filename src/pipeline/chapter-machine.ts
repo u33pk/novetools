@@ -264,6 +264,7 @@ export class ChapterStateMachine {
                 constitution: this.memory.getConstitution(),
                 stageCatalog: this.memory.getAuthorProfile()?.stageCatalog,
                 motifBudget: this.memory.getAuthorProfile()?.motifBudget,
+                stagePolicy: this.memory.getAuthorProfile()?.stagePolicy,
                 confirmedReveals: activeSnapshot.confirmedReveals,
               });
 
@@ -445,6 +446,13 @@ export class ChapterStateMachine {
                 if (semRes.avgNaturalnessScore !== undefined) {
                   qualityReport.semanticNaturalnessScore =
                     semRes.avgNaturalnessScore;
+                }
+                if (semRes.pacingSequence && semRes.pacingSequence.length > 0) {
+                  qualityReport.scenePacingSequence = semRes.pacingSequence;
+                }
+                if (semRes.stagnantBickeringAlert) {
+                  qualityReport.stagnantBickeringAlert =
+                    semRes.stagnantBickeringAlert;
                 }
               }
             }
@@ -765,6 +773,7 @@ export class ChapterStateMachine {
               "DELTA_MISSED",
               "INVALID_EXISTS_STATUS_ENUM",
               "HOUR_CLOCK_MISSING_MINUTES",
+              "ISOLATED_GROUP_BREACH",
             ]);
             const isExtractOnlyFailure =
               verification.issues.length > 0 &&
@@ -1191,6 +1200,8 @@ export class ChapterStateMachine {
       const report = checkOutlineDryRun(cards, [targetArc], template, {
         maxConsecutiveSameStage:
           this.config.genesis?.maxConsecutiveSameStage ?? 2,
+        stagePolicy:
+          authorProfile.stagePolicy ?? template.structuralRules.stagePolicy,
         motifBudget: authorProfile.motifBudget,
         leadEntityIds: leadIds,
         unintroducedCharacterIds:

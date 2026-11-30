@@ -124,6 +124,50 @@ function repairUnquotedPropertyKeys(input: string): string {
 }
 
 /**
+ * Walks string-aware brace depth from the first `{` and returns the exact slice
+ * where root depth first returns to 0 — cleanly dropping stray trailing `}` or prose.
+ */
+function extractFirstBalancedJsonObject(input: string): string | null {
+  const start = input.indexOf("{");
+  if (start === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = start; i < input.length; i++) {
+    const ch = input[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return input.slice(start, i + 1);
+      }
+      if (depth < 0) {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * Extracts and parses a JSON object from an assistant response text (supports raw JSON or ```json fenced blocks).
  */
 export function extractStructuredJson<T>(rawText: string, label: string): T {
@@ -135,38 +179,50 @@ export function extractStructuredJson<T>(rawText: string, label: string): T {
   const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
   const candidate = fenceMatch ? fenceMatch[1]!.trim() : trimmed;
 
+  const tryParseWithRepairs = (rawSlice: string): { ok: true; value: T } | { ok: false; err: unknown; sanitized: string } => {
+    try {
+      return { ok: true, value: JSON.parse(rawSlice) as T };
+    } catch {
+      const sanitized = sanitizeJsonSlice(rawSlice);
+      try {
+        return { ok: true, value: JSON.parse(sanitized) as T };
+      } catch (err) {
+        const repaired = repairUnquotedPropertyKeys(sanitized);
+        try {
+          return { ok: true, value: JSON.parse(repaired) as T };
+        } catch {
+          return { ok: false, err, sanitized };
+        }
+      }
+    }
+  };
+
   try {
     return JSON.parse(candidate) as T;
   } catch {
+    const balanced = extractFirstBalancedJsonObject(candidate);
+    if (balanced) {
+      const res = tryParseWithRepairs(balanced);
+      if (res.ok) return res.value;
+    }
+
     const firstBrace = candidate.indexOf("{");
     const lastBrace = candidate.lastIndexOf("}");
     if (firstBrace !== -1 && lastBrace > firstBrace) {
       const slice = candidate.slice(firstBrace, lastBrace + 1);
-      try {
-        return JSON.parse(slice) as T;
-      } catch {
-        const sanitized = sanitizeJsonSlice(slice);
-        try {
-          return JSON.parse(sanitized) as T;
-        } catch (err) {
-          const repaired = repairUnquotedPropertyKeys(sanitized);
-          try {
-            return JSON.parse(repaired) as T;
-          } catch {
-            // Throw diagnostic anchored on sanitized failure
-          }
-          const msg = err instanceof Error ? err.message : String(err);
-          const posMatch = /position\s+(\d+)/i.exec(msg);
-          const pos = posMatch ? Number(posMatch[1]) : -1;
-          const contextSnippet =
-            pos >= 0
-              ? sanitized.slice(Math.max(0, pos - 120), pos + 120)
-              : sanitized.slice(-240);
-          throw new Error(
-            `[${label}] JSON parse failed (${msg}; len=${sanitized.length}; tail=${JSON.stringify(sanitized.slice(-80))}; near=${JSON.stringify(contextSnippet)})`,
-          );
-        }
-      }
+      const res = tryParseWithRepairs(slice);
+      if (res.ok) return res.value;
+
+      const msg = res.err instanceof Error ? res.err.message : String(res.err);
+      const posMatch = /position\s+(\d+)/i.exec(msg);
+      const pos = posMatch ? Number(posMatch[1]) : -1;
+      const contextSnippet =
+        pos >= 0
+          ? res.sanitized.slice(Math.max(0, pos - 120), pos + 120)
+          : res.sanitized.slice(-240);
+      throw new Error(
+        `[${label}] JSON parse failed (${msg}; len=${res.sanitized.length}; tail=${JSON.stringify(res.sanitized.slice(-80))}; near=${JSON.stringify(contextSnippet)})`,
+      );
     }
     throw new Error(
       `[${label}] Failed to parse structured JSON from assistant output: ${trimmed.slice(0, 240)}`,

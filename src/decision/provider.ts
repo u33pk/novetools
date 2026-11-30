@@ -41,7 +41,11 @@ export interface SystemOneResponse {
 }
 
 export interface SemanticSeedTriageResult {
-  archetype: "romance_dual_lead" | "ensemble_intrigue_action" | "solo_progression";
+  archetype:
+    | "romance_dual_lead"
+    | "ensemble_intrigue_action"
+    | "dialectic_arena_summit"
+    | "solo_progression";
   archetypeConfidence: number;
   needsWritersRoomProb: number;
   requiresPerCharLoadoutProb: number;
@@ -238,9 +242,11 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
           instructions: "What is the primary story archetype requested by this novel seed?",
           criteria: {
             romance_dual_lead:
-              "Romance-centric dual-lead emotional arc (campus, urban, sweet love, slow burn)",
+              "Romance-centric dual-lead emotional arc (campus, urban, sweet love, slow burn, slice-of-life light novel)",
+            dialectic_arena_summit:
+              "Multi-party summit, parliamentary/UN-like council, diplomatic negotiation, political debate arena, or courtroom drama driven by coalitions, verbal duels, and conceptual proposals",
             ensemble_intrigue_action:
-              "Multi-faction ensemble cast, conspiracies, mystery, combat, game dungeon, or rules-based survival",
+              "Multi-faction ensemble cast, conspiracies, mystery, combat, game dungeon, cyberpunk heist, or rules-based survival",
             solo_progression:
               "Single-protagonist adventure/progression without complex multi-faction intrigue",
           },
@@ -277,6 +283,7 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
     const archetype =
       arch?.type === "choice" &&
       (arch.choice === "romance_dual_lead" ||
+        arch.choice === "dialectic_arena_summit" ||
         arch.choice === "ensemble_intrigue_action" ||
         arch.choice === "solo_progression")
         ? arch.choice
@@ -473,6 +480,8 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
     let punchlineChunkCount = 0;
     let consecutiveStagnant = 0;
     let maxConsecutiveStagnant = 0;
+    let stagnantStreakChunks: Array<(typeof results)[number]["chunk"]> = [];
+    let worstStagnantStreak: Array<(typeof results)[number]["chunk"]> = [];
 
     for (const item of results) {
       if (!item.res) continue;
@@ -495,12 +504,14 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
         pacingSequence.push(label);
         if (label === "stagnant_bickering" && pacing.confidence >= 0.65) {
           consecutiveStagnant += 1;
-          maxConsecutiveStagnant = Math.max(
-            maxConsecutiveStagnant,
-            consecutiveStagnant,
-          );
+          stagnantStreakChunks.push(item.chunk);
+          if (consecutiveStagnant > maxConsecutiveStagnant) {
+            maxConsecutiveStagnant = consecutiveStagnant;
+            worstStagnantStreak = [...stagnantStreakChunks];
+          }
         } else {
           consecutiveStagnant = 0;
+          stagnantStreakChunks = [];
         }
       }
 
@@ -584,6 +595,25 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
     if (maxConsecutiveStagnant >= 3) {
       stagnantBickeringAlert = `[SystemOne 节奏温度计告警] 连续 ${maxConsecutiveStagnant} 个场景分片停滞在“干吵/念稿式争执 (stagnant_bickering)”，缺乏停顿、吐槽幽默、具体动作或局势推进，请补充节奏变奏！`;
       auditorHints.push(stagnantBickeringAlert);
+      // Close the S-1 -> StyleEditor loop: flag the center chunk of the stagnant streak as a structural_pacing span
+      const centerChunk =
+        worstStagnantStreak[Math.floor(worstStagnantStreak.length / 2)];
+      if (centerChunk) {
+        const alreadyFlagged = spans.some(
+          (s) => s.start === centerChunk.anchorPara.start,
+        );
+        if (!alreadyFlagged) {
+          spans.push({
+            start: centerChunk.anchorPara.start,
+            end: centerChunk.anchorPara.end,
+            originalText: centerChunk.anchorPara.text,
+            category: "structural_pacing",
+            severity: "major",
+            diagnostic:
+              "[SystemOne S-1 节奏温度计] 该处位于连续干吵/念稿段中段，缺乏呼吸感；请在保留立场与事实前提下插入一次自然停顿、具体感官/生理小动作、旁席轻笑吐槽或意外打断，拉出节奏高低差！",
+          });
+        }
+      }
     }
 
     return {

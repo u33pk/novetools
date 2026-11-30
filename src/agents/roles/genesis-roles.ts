@@ -547,6 +547,9 @@ export class GenesisBlueprintRoles {
         },
         updatedAtChapter: effectiveFromChapter,
         templateId: draft.authorProfile?.templateId ?? input.template.templateId,
+        stagePolicy:
+          draft.authorProfile?.stagePolicy ??
+          input.template.structuralRules.stagePolicy,
         timeHorizon:
           draft.authorProfile?.timeHorizon ??
           input.selectedPitch.timeHorizon ?? {
@@ -572,6 +575,19 @@ export class GenesisBlueprintRoles {
         protagonistCore: draft.constitution?.protagonistCore ?? [],
         styleGuide: draft.constitution?.styleGuide ?? [],
         taboos: draft.constitution?.taboos ?? input.intentDelta.taboos,
+        ...(draft.constitution?.timedRules?.length || input.truthBible?.timedRules?.length
+          ? {
+              timedRules: [
+                ...(draft.constitution?.timedRules ?? []),
+                ...(input.truthBible?.timedRules ?? []).filter(
+                  (tr) =>
+                    !(draft.constitution?.timedRules ?? []).some(
+                      (existing) => existing.id === tr.id,
+                    ),
+                ),
+              ],
+            }
+          : {}),
         updatedAtChapter: effectiveFromChapter,
       },
       facetRegistry: Array.from(facetMap.values()),
@@ -682,6 +698,22 @@ export class GenesisBlueprintRoles {
             firstSeenChapter: effectiveFromChapter,
             lastSeenChapter: effectiveFromChapter,
             briefCard: `${st.name}（${st.category}）`,
+          });
+        }
+        // Register high-concept showcase assets from TruthBible (e.g. conceptual weapons / proposals / mechanisms)
+        for (const cs of input.truthBible?.conceptShowcaseLedger ?? []) {
+          const cid = `concept_${String(cs.id || "asset").replace(/[^a-zA-Z0-9_]/g, "_")}`;
+          if (!cs.name || map.has(cid)) continue;
+          map.set(cid, {
+            id: cid,
+            canonicalName: cs.name,
+            aliases: [],
+            type: "concept",
+            tier: "major",
+            lifecycle: "active",
+            firstSeenChapter: effectiveFromChapter,
+            lastSeenChapter: effectiveFromChapter,
+            briefCard: `${cs.name}：${cs.hookPrinciple}（演示：${cs.dramaticDemoHint.slice(0, 48)}；代价/弱点：${cs.counterOrCost.slice(0, 36)}）`,
           });
         }
         return Array.from(map.values());
@@ -1170,6 +1202,338 @@ export class GenesisBlueprintRoles {
     return { newEntities, newFacts };
   }
 
+  /**
+   * Schema-Driven genre-agnostic Entity & Structured Dossier Expander.
+   * Dynamically expands characters, factions (e.g. 28 star systems / nested polities with `part_of`),
+   * or concepts/artifacts, and populates whichever structured `json_object` FacetDefinition the
+   * current blueprint registers — ZERO hardcoded genre fields (no fixed `sect`/`skills`/`items`).
+   */
+  async runEntityDossierExpander(input: {
+    seedInput: string;
+    draft: CrystallizedBlueprintDraft;
+    targetEntityType: "character" | "faction" | "concept";
+    targetFacetDef: FacetDefinition;
+    neededNewCount: number;
+    existingEntitiesMissingDossier: EntityRecord[];
+    supportsHierarchyPartOf?: boolean;
+    truthBible?: TruthBibleRecord;
+    batchIndex: number;
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<{
+    newEntities: EntityRecord[];
+    newFacts: TemporalFactRecord[];
+  }> {
+    const existingOfType = input.draft.seedEntities.filter(
+      (e) => e.type === input.targetEntityType,
+    );
+    const factions = input.draft.seedEntities.filter((e) => e.type === "faction");
+    const existingIds = new Set(input.draft.seedEntities.map((e) => e.id));
+    const existingNames = new Set(existingOfType.map((e) => e.canonicalName));
+    const idPrefix =
+      input.targetEntityType === "character"
+        ? "char_"
+        : input.targetEntityType === "faction"
+          ? "fac_"
+          : "concept_";
+    const predicate = `custom_facet:${input.targetFacetDef.facetKey}` as const;
+
+    const parsed = await this.invoker.runIsolatedStructuredJson<{
+      dossierBackfills?: Array<{
+        entityId: string;
+        parentEntityId?: string;
+        belongsToFactionId?: string;
+        dossier: Record<string, unknown>;
+      }>;
+      newEntities?: Array<{
+        id: string;
+        canonicalName: string;
+        aliases?: string[];
+        gender?: "male" | "female" | "other" | "unspecified";
+        tier?: "major" | "supporting" | "minor";
+        briefCard: string;
+        parentEntityId?: string;
+        belongsToFactionId?: string;
+        dossier: Record<string, unknown>;
+      }>;
+    }>({
+      role: "crystallizer",
+      baseSystemPrompt: [
+        `你是题材无关的结构化实体与档案扩展器（Schema-Driven EntityDossierExpander）。当前目标实体类型 = "${input.targetEntityType}"，目标结构化属性 = "${predicate}"（${input.targetFacetDef.label}：${input.targetFacetDef.description}）。`,
+        "【硬性设计准则】",
+        `1. **严格按目标 Facet 语义构建 dossier JSON 对象**：不要套用与本题材无关的字段，根据「${input.targetFacetDef.label}」及世界观种子灵活组织紧凑、具体、可在正文直接落地的键值（例如：势力档案可含层级类型/划分方式[旋臂·方位·内外层]/种族感官与生理特征/历史使命/内部次级派系裂痕/核心诉求；代表档案可含所属地区与派系/感官怪癖/谈判风格/私心底牌；概念武器或提案档案可含直观演示画面/原理钩子/代价与反制弱点；战斗角色档案可含流派特性/技能/随身物品）。`,
+        input.supportsHierarchyPartOf
+          ? "2. **层级拓扑关系（part_of）**：若新扩或回填的实体在政治/组织/地理上依附、隶属于某个已有主实体（如卫星星系依附主星系、旋臂/内外层代表团隶属某星系、子机构隶属总联盟），务必在 `parentEntityId` 填入对应已有或同批生成的父实体 ID，系统将自动写入 `part_of` 边！"
+          : "2. 若为角色实体，在 `belongsToFactionId` 填入其所属势力 ID（系统自动写入 `belongs_to` 边）并标注 `gender`。",
+        `3. **严禁撞名、高同构名字与撞 ID**：所有新实体 ID 必须以 \`${idPrefix}\` 开头且仅含英文数字下划线；严禁生成首字/句式高度雷同的流水线名字，确保每个实体具备高辨识度与独立立场/感官特征；严格遵守命名文化（namingCulture）与世界媒介底色（worldMediumAnchor）。`,
+        "4. 为防止超长截断，**必须输出单行紧凑无缩进 JSON**，单条描述凝练有力。",
+        "严格按以下 JSON 结构输出：",
+        JSON.stringify({
+          dossierBackfills: [
+            {
+              entityId: `${idPrefix}existing`,
+              parentEntityId: "",
+              belongsToFactionId: "",
+              dossier: { summary: "紧贴目标 Facet 描述的结构化档案对象" },
+            },
+          ],
+          newEntities: [
+            {
+              id: `${idPrefix}new_1`,
+              canonicalName: "实体名",
+              aliases: ["简称或外号"],
+              tier: "supporting",
+              briefCard: "一句话高辨识度定位与特征/裂痕",
+              parentEntityId: "",
+              belongsToFactionId: "",
+              dossier: { summary: "紧贴目标 Facet 描述的结构化档案对象" },
+            },
+          ],
+        }),
+      ].join("\n"),
+      userPrompt: JSON.stringify({
+        seedInput: input.seedInput,
+        worldMediumAnchor: input.draft.authorProfile.readerContract?.worldMediumAnchor,
+        namingCulture: input.draft.authorProfile.readerContract?.namingCulture,
+        targetEntityType: input.targetEntityType,
+        targetFacetDef: input.targetFacetDef,
+        existingFactions: factions.map((f) => ({
+          id: f.id,
+          name: f.canonicalName,
+          tier: f.tier,
+          brief: f.briefCard,
+        })),
+        existingOfTargetType: existingOfType.map((e) => ({
+          id: e.id,
+          name: e.canonicalName,
+          tier: e.tier,
+          brief: e.briefCard,
+        })),
+        entitiesNeedingDossierBackfill:
+          input.existingEntitiesMissingDossier.map((e) => ({
+            id: e.id,
+            name: e.canonicalName,
+            brief: e.briefCard,
+          })),
+        requiredNewEntitiesInThisBatch: input.neededNewCount,
+        batchIndex: input.batchIndex,
+        ...(input.truthBible
+          ? {
+              truthBibleSides: input.truthBible.sides.map((s) => ({
+                sideId: s.sideId,
+                name: s.name,
+                parentSideId: s.parentSideId,
+                coalitionWeight: s.coalitionWeight,
+                internalFactions: s.internalFactions,
+              })),
+              truthBibleCastSlots:
+                input.targetEntityType === "character"
+                  ? input.truthBible.castRoleSlots
+                      .filter(
+                        (slot) =>
+                          !slot.suggestedName ||
+                          !existingNames.has(slot.suggestedName),
+                      )
+                      .slice(0, Math.max(input.neededNewCount + 2, 6))
+                  : undefined,
+            }
+          : {}),
+      }),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    const newEntities: EntityRecord[] = [];
+    const newFacts: TemporalFactRecord[] = [];
+    const effCh = input.draft.effectiveFromChapter ?? 0;
+
+    // 1. Register new entities first so same-batch parentEntityId links resolve cleanly
+    let seq = existingOfType.length + 1;
+    const pendingRelations: Array<{
+      id: string;
+      name: string;
+      parentEntityId?: string;
+      belongsToFactionId?: string;
+      dossier?: Record<string, unknown>;
+    }> = [];
+
+    for (const ne of Array.isArray(parsed.newEntities) ? parsed.newEntities : []) {
+      const name = String(ne?.canonicalName ?? "").trim();
+      if (!name || existingNames.has(name)) continue;
+      let id = String(ne?.id ?? `${idPrefix}batch${input.batchIndex}_${seq}`)
+        .trim()
+        .replace(/[^a-zA-Z0-9_]/g, "_");
+      if (!id.startsWith(idPrefix)) id = `${idPrefix}${id}`;
+      while (existingIds.has(id)) {
+        id = `${id}_${seq++}`;
+      }
+      existingIds.add(id);
+      existingNames.add(name);
+      seq++;
+
+      const tier: EntityRecord["tier"] =
+        ne.tier === "major" || ne.tier === "supporting" || ne.tier === "minor"
+          ? ne.tier
+          : "supporting";
+      const gender: EntityRecord["gender"] =
+        input.targetEntityType === "character" &&
+        (ne.gender === "male" || ne.gender === "female" || ne.gender === "other")
+          ? ne.gender
+          : undefined;
+      const rawBrief = String(ne.briefCard ?? name)
+        .slice(0, 140)
+        .trim()
+        .replace(/^(?:\[(?:男|女)\]\s*)+/, "");
+      const briefCard =
+        gender === "male"
+          ? `[男] ${rawBrief}`
+          : gender === "female"
+            ? `[女] ${rawBrief}`
+            : rawBrief;
+
+      newEntities.push({
+        id,
+        type: input.targetEntityType,
+        canonicalName: name,
+        aliases: Array.isArray(ne.aliases) ? ne.aliases.map(String) : [],
+        ...(gender ? { gender } : {}),
+        tier,
+        lifecycle: "active",
+        briefCard,
+        firstSeenChapter: effCh,
+        lastSeenChapter: effCh,
+      });
+
+      if (input.targetEntityType === "character") {
+        newFacts.push({
+          id: `fact_alive_${id}`,
+          subjectId: id,
+          predicate: "exists_status",
+          value: "alive",
+          validFromChapter: effCh,
+          validToChapter: null,
+          provenance: {
+            sourceChapter: effCh,
+            evidenceQuote: "立项初始活跃状态",
+          },
+        });
+      }
+
+      pendingRelations.push({
+        id,
+        name,
+        parentEntityId: ne.parentEntityId ? String(ne.parentEntityId).trim() : undefined,
+        belongsToFactionId: ne.belongsToFactionId
+          ? String(ne.belongsToFactionId).trim()
+          : undefined,
+        dossier: ne.dossier,
+      });
+    }
+
+    for (const rel of pendingRelations) {
+      if (rel.dossier && typeof rel.dossier === "object") {
+        newFacts.push({
+          id: `fact_${input.targetFacetDef.facetKey}_${rel.id}`,
+          subjectId: rel.id,
+          predicate,
+          value: rel.dossier as any,
+          validFromChapter: effCh,
+          validToChapter: null,
+          provenance: {
+            sourceChapter: effCh,
+            evidenceQuote: `${rel.name} 初始结构化档案 (${input.targetFacetDef.label})`,
+          },
+        });
+      }
+      if (rel.parentEntityId && existingIds.has(rel.parentEntityId) && rel.parentEntityId !== rel.id) {
+        newFacts.push({
+          id: `fact_partof_${rel.id}_${rel.parentEntityId}`,
+          subjectId: rel.id,
+          predicate: "part_of",
+          objectEntityId: rel.parentEntityId,
+          value: rel.parentEntityId,
+          validFromChapter: effCh,
+          validToChapter: null,
+          provenance: {
+            sourceChapter: effCh,
+            evidenceQuote: `${rel.name} 层级隶属/依附关系`,
+          },
+        });
+      }
+      if (rel.belongsToFactionId && existingIds.has(rel.belongsToFactionId)) {
+        newFacts.push({
+          id: `fact_belong_${rel.id}`,
+          subjectId: rel.id,
+          predicate: "belongs_to",
+          objectEntityId: rel.belongsToFactionId,
+          value: rel.belongsToFactionId,
+          validFromChapter: effCh,
+          validToChapter: null,
+          provenance: {
+            sourceChapter: effCh,
+            evidenceQuote: `${rel.name} 所属阵营/代表团`,
+          },
+        });
+      }
+    }
+
+    // 2. Backfill dossiers & topology links for existing entities
+    for (const bf of Array.isArray(parsed.dossierBackfills)
+      ? parsed.dossierBackfills
+      : []) {
+      const eid = String(bf?.entityId ?? "").trim();
+      if (!eid || !existingIds.has(eid)) continue;
+      if (bf.dossier && typeof bf.dossier === "object") {
+        newFacts.push({
+          id: `fact_${input.targetFacetDef.facetKey}_${eid}`,
+          subjectId: eid,
+          predicate,
+          value: bf.dossier as any,
+          validFromChapter: effCh,
+          validToChapter: null,
+          provenance: {
+            sourceChapter: effCh,
+            evidenceQuote: `立项初始结构化档案 (${input.targetFacetDef.label})`,
+          },
+        });
+      }
+      const parentId = bf.parentEntityId ? String(bf.parentEntityId).trim() : "";
+      if (parentId && existingIds.has(parentId) && parentId !== eid) {
+        newFacts.push({
+          id: `fact_partof_${eid}_${parentId}`,
+          subjectId: eid,
+          predicate: "part_of",
+          objectEntityId: parentId,
+          value: parentId,
+          validFromChapter: effCh,
+          validToChapter: null,
+          provenance: {
+            sourceChapter: effCh,
+            evidenceQuote: "立项层级隶属/依附关系",
+          },
+        });
+      }
+      const facId = bf.belongsToFactionId ? String(bf.belongsToFactionId).trim() : "";
+      if (facId && existingIds.has(facId)) {
+        newFacts.push({
+          id: `fact_belong_${eid}`,
+          subjectId: eid,
+          predicate: "belongs_to",
+          objectEntityId: facId,
+          value: facId,
+          validFromChapter: effCh,
+          validToChapter: null,
+          provenance: {
+            sourceChapter: effCh,
+            evidenceQuote: "立项阵营归属",
+          },
+        });
+      }
+    }
+
+    return { newEntities, newFacts };
+  }
+
 
   async runOutlineDryRunner(input: {
     draft: CrystallizedBlueprintDraft;
@@ -1193,15 +1557,18 @@ export class GenesisBlueprintRoles {
         "【硬性排片指标（逐条对照，违反任意条都会被打回重排！）】",
         "1. 覆盖全部 targetArcs 的每一章，连续无遗漏。",
         "2. 每一章的 plannedDeltas 必须包含至少 1 条 irreversibility 为 'irreversible' 或 'info_shift' 的具体 StateDeltaSpec！禁止原地空转。",
-        "3. **时间流与结构化时钟（严禁跳步撞钩或两章原地冻结！）**：必须严格对齐每幕 `timeSpanBudget` 与 `timeHorizon`。**若全书为小时级封闭限时副本（`timeHorizon.unit === 'hours'`，如 12 小时大型副本）**：所有章均落在 `day: 1`，必须在 `targetStoryTime` 中填写严格递增的数值字段 **`elapsedMinutes`（0..720）**（例如 Ch.1 `elapsedMinutes: 10`, Ch.2 `elapsedMinutes: 35`, Ch.3 `elapsedMinutes: 65`… 直至终章 `710`，非平行视角章严禁连续两章停在同一分钟！）并同步标明 `period` 与 `label`（如 `第1天·00:35（副本第1小时）`），**且严禁把 12 小时误写作“十二个时辰”（1 时辰 = 2 小时，12 小时 = 6 个时辰）**，将 1 小时尸体保护期满系统回收出本的时间账算清！若为跨天/跨月长周期题材，则填写 `calendarMonth`（1..12）并显式交替安排 `continuous_cluster` / `routine_skip` / `time_jump_montage`，严守跳步前章必须 `quiet_cut` 或 `dialogue_cutoff` 收口。",
+        "3. **时间流与结构化时钟（严禁跳步撞钩或两章原地冻结！）**：必须严格对齐每幕 `timeSpanBudget` 与 `timeHorizon`。**若全书为小时级封闭限时事件（`timeHorizon.unit === 'hours'`，如 12 小时限时副本）**：所有章均落在 `day: 1`，必须在 `targetStoryTime` 中填写严格递增的数值字段 **`elapsedMinutes`（0..720）**（非平行视角章严禁连续两章停在同一分钟！）并同步标明 `period` 与 `label`，同时将 `constitution.timedRules` 中规定的定时窗口算清！若为跨天/跨月长周期题材，则填写 `calendarMonth`（1..12）并显式交替安排 `continuous_cluster` / `routine_skip` / `time_jump_montage`，严守跳步前章必须 `quiet_cut` 或 `dialogue_cutoff` 收口。",
         "4. **三轨节奏波浪、结构化去重键与角色抉择标记（硬门禁）**：**绝不允许连续 3 章维持高强度张力（`intensity >= 4` 或 `climax_cluster`）**，每 2 章高压推进后必须插入 1 章 `aftermath` 或 `daily_breather`；重大折损/出局后的 1~2 章内必须留有余波消化窗；**严禁在不同章节重复安排同一真相的公审或大型场面**——涉及重大揭示的章请填 `revealTopicKey`（如 `fake_weapon_clue`），涉及大型公共场面的章请填 `setpieceKey`，涉及核心人物两难/背叛/重大抉择的章请设 `requiresCharacterSim: true`。",
         "5. **打破八股：开篇与收尾形态必须多样化**：显式安排 `openingMode`（`mid_action` / `dialogue_cut_in` / `aftermath_cut` / `slice_of_life_detail`）与 `endingMode`（`quiet_cut` / `dialogue_cutoff` / `unresolved_action` / `dramatic_hook`）。**禁止连续 3 章用同一种开篇模式，也禁止连续 3 章都挂 dramatic_hook**（连续叙事的日常/过渡/余波章应以 `quiet_cut` 或 `dialogue_cutoff` 自然收束）。",
         "6. **剧情驱动的视角调度（`povConfig`）**：以主角视角为主（`main_lead`），在需要打破单一视角疲劳、交代对手阴谋或制造信息差缝隙时安排 `co_lead` 或 `parallel_cutaway`（如反派/配角的半段暗线，可搭配 `narrativeFraming`: `'half_revealed_clue'` 或 `'misdirection_framing'`，并标明 `surfacePresentation` 与真实底牌 `underlyingTruth`）。",
         "7. **三层配角与群演站位**：标明推进本集变化的 `focusCastIds`（核心角色/配角 ID）和营造氛围的非持久 `ambientCast`（如 `[\"外围放风的公会小队\", \"蹲在石阶上啃回血馒头的散人\"]`）。",
-        "8. stageId 必须来自 stageCatalog，同一 stageId 禁止连续出现超过 2 章；signatureActionTags 遵守 4~6 章冷却期；emotionTarget.intensity 呈波浪起伏（不能连平 3 章，每幕至少 1 个峰值 >=4）；" +
-          (input.template.templateId === "romance_v1"
-            ? `双主角互动占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}% 且绝不允许连续 > ${input.template.structuralRules.maxChaptersWithoutPrimaryDelta} 章无主轴情感推进。`
-            : `群像多方对手戏占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}%，轮换调度 20+ 名不同性格角色出场（严禁全程只写两三个人）；**每隔 2~3 章必须安排一场具体的小冲突或小规模交锋**（实战展示不同门派技能与物品）；全书必须穿插 **>= 2 处 misdirection_framing 或 half_revealed_clue 公平误导/线索章**（明确给出读者可见的 surfacePresentation 误导表象与线索，以及后台真实的 underlyingTruth），并在核心规则与巅峰决战节点推向高潮！`),
+        (input.draft.authorProfile.stagePolicy ??
+          input.template.structuralRules.stagePolicy) === "anchored_arena"
+          ? "8. **固定主舞台策略（anchored_arena）**：允许核心主会场/议会厅连续多章驻留，但每章必须填写具体的 `dramaticFocusZone`（如“主会场·规则武器全息演示台”、“茶歇走廊密谈区”、“四常闭门理事厅”、“边缘席同传译员舱”），严禁连续 3 章停留在同一焦点区且冲突形态雷同；同时在主会场与后台密室/代表团驻地之间交替呼吸；emotionTarget.intensity 呈波浪起伏（不能连平 3 章，每幕至少 1 个峰值 >=4）；注重停顿、欢乐吐槽、焦灼博弈、唇枪舌剑与众人喝彩的节奏变奏！"
+          : "8. stageId 必须来自 stageCatalog，同一 stageId 禁止连续出现超过 2 章；signatureActionTags 遵守 4~6 章冷却期；emotionTarget.intensity 呈波浪起伏（不能连平 3 章，每幕至少 1 个峰值 >=4）；" +
+            (input.template.templateId === "romance_v1"
+              ? `双主角互动占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}% 且绝不允许连续 > ${input.template.structuralRules.maxChaptersWithoutPrimaryDelta} 章无主轴情感推进。`
+              : `群像多方对手戏占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}%，轮换调度建档的不同性格角色出场（严禁全程只写两三个人）；每隔 2~3 章安排具体冲突或交锋；全书穿插 >= 2 处 misdirection_framing 或 half_revealed_clue 公平误导/线索章（明确给出读者可见的 surfacePresentation 与后台真实的 underlyingTruth），并在核心规则与巅峰对决节点推向高潮！`),
         input.repairViolations?.length
           ? `\n【上一轮大纲预演违规清单（必须精准修正以下具体章节！）】\n${input.repairViolations.map((v) => `- [${v.ruleId}] ${v.chapterNumber ? `Ch.${v.chapterNumber} ` : ""}${v.message}`).join("\n")}${
               input.previousCardsSummary
@@ -1331,6 +1698,12 @@ export class GenesisBlueprintRoles {
         arcId: String(c?.arcId ?? targetArcs[0]?.arcId ?? "arc_1_1"),
         workingTitle: String(c?.workingTitle ?? `第${chNum}章`),
         stageId: String(c?.stageId ?? c?.locationId ?? fallbackStage),
+        ...(c?.dramaticFocusZone
+          ? { dramaticFocusZone: String(c.dramaticFocusZone) }
+          : {}),
+        ...(c?.setpieceKey ? { setpieceKey: String(c.setpieceKey) } : {}),
+        ...(c?.revealTopicKey ? { revealTopicKey: String(c.revealTopicKey) } : {}),
+        ...(c?.requiresCharacterSim === true ? { requiresCharacterSim: true } : {}),
         participantIds: Array.isArray(c?.participantIds)
           ? c.participantIds.map(String)
           : Array.isArray(c?.participants)

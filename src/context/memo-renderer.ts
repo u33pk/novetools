@@ -89,6 +89,8 @@ export interface WriterMemoRenderParams {
   expandedViews: EntityTemporalView[];
   resolveName: (id: string) => string;
   isCharacterEntity: (id: string) => boolean;
+  /** Optional multi-hop parent hierarchy resolver (`belongs_to` / `part_of`) */
+  resolveHierarchyPath?: (entityId: string) => string[];
 }
 
 /**
@@ -267,7 +269,7 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
         .filter((id) => !focusIds.includes(id));
       const sceneStage = stageCatalogById.get(s.locationId);
       memoLines.push(
-        `#### 分镜 ${idx + 1}：${resolveName(s.locationId)}（建议篇幅约 ${sceneWords} 字）`,
+        `#### 分镜 ${idx + 1}：${resolveName(s.locationId)}${s.dramaticFocusZone ? ` · 焦点区【${s.dramaticFocusZone}】` : ""}（建议篇幅约 ${sceneWords} 字）`,
         ...(s.primaryExperienceGoal
           ? [`- 本镜唯一前台主导任务：${s.primaryExperienceGoal}`]
           : []),
@@ -509,6 +511,9 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
       chapterNumber: chNum,
     });
 
+    const isDialecticArena =
+      authorProfile?.templateId === "dialectic_arena_v1" ||
+      authorProfile?.stagePolicy === "anchored_arena";
     const stageRules = [
       "<writer_stage_rules>",
       `1. 本章正文字数严守区间：${brief.chapterTarget.targetWordRange[0]} ~ ${brief.chapterTarget.targetWordRange[1]} 字（中心约 ${targetMidWords} 字，**绝对不得超过 ${Math.round(brief.chapterTarget.targetWordRange[1] * 1.15)} 字**）。请对照分镜表“看图拍戏”，写完所有分镜后干脆收笔，严禁注水凑长！`,
@@ -517,6 +522,11 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
       "   - **日常戏克制情绪烈度**：非生死高潮时用自然平实的动作描写，避免每个小动作都配“极为/格外/骤然/死死/重重”；",
       "   - **潜台词绝不直说**：吵架或拉扯时，让角色通过顾左右而言他、停顿、具体小事交锋，严禁角色像辩论赛一样用排比句直接剖析彼此动机；保持充分灵动的人物对话占比（目标 >= 26%）；",
       "   - 严格执行分镜指定的『开篇切入方式』与『章末收尾方式』：未要求风景起手时直接用动作或台词入戏；未要求强悬念时自然收笔，禁止每章结尾用“窗外暮色/夜风+感悟总结”收尾；",
+      ...(isDialecticArena
+        ? [
+            "   - **【议会/多方文戏微节奏变奏铁律】**：严禁连续 3 段写成枯燥的官腔发言稿或互相背书干吵！每一轮严肃交锋之间必须刻意穿插**停顿寂静、异质生理/职业小动作、轻松吐槽或同传乌龙、旁席窃笑/倒吸冷气与全场喝彩**；展示奇观武器或物理规则装置时，必须用**肉眼可见的舞台震撼画面与反应**演出，严禁写成物理教科书公式推导！",
+          ]
+        : []),
       "3. 严格遵守信息差、硬事实与误导隔离：未知秘密的角色绝不能流露全知视角；写一半留一半或误导镜头只按表象演出；回忆早期关键场景（如初见地点、信物来历、人物年级）前，须调用 1 次 `search_memory` 或 `read_chapter_excerpt` 核实，禁止凭空改写历史事实；",
       "4. 经典样本探索与工具纪律：动笔前可调用 1 次 `explore_classic_samples` 工具，按下方『经典文学样本库探索指针』阅读真人名作切片体会白描留白与对白节奏；正文完成后调用 `submit_draft` 提交，正文内严禁出现任何“本卷终/任务完成/注：”等非小说元话术。",
       "</writer_stage_rules>",
@@ -559,39 +569,60 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
         !existingAliases.includes(deepCard.diegeticNicknamePlan.nickname)
           ? deepCard.diegeticNicknamePlan
           : undefined;
-      const belongsFact = view.activeFacts.find(
-        (f) => f.predicate === "belongs_to",
-      );
-      const loadoutFact = view.activeFacts.find(
-        (f) =>
-          f.predicate === "custom_facet:character_loadout" ||
-          f.predicate === "custom_facet:loadout" ||
-          f.predicate === "custom_facet:sect",
-      );
       const badgeParts: string[] = [];
-      if (belongsFact) {
-        const factionLabel = belongsFact.objectEntityId
-          ? resolveName(belongsFact.objectEntityId)
-          : typeof belongsFact.value === "string"
-            ? belongsFact.value.trim()
-            : "";
-        if (factionLabel) {
-          badgeParts.push(`所属阵营：${factionLabel}`);
+      const hierarchyChain = params.resolveHierarchyPath?.(view.entity.id) ?? [];
+      if (hierarchyChain.length > 0) {
+        badgeParts.push(
+          hierarchyChain.length > 1
+            ? `所属拓扑：${hierarchyChain.join(" -> ")}`
+            : `所属阵营/上级：${hierarchyChain[0]}`,
+        );
+      } else {
+        const belongsFact = view.activeFacts.find(
+          (f) => f.predicate === "belongs_to" || f.predicate === "part_of",
+        );
+        if (belongsFact) {
+          const factionLabel = belongsFact.objectEntityId
+            ? resolveName(belongsFact.objectEntityId)
+            : typeof belongsFact.value === "string"
+              ? belongsFact.value.trim()
+              : "";
+          if (factionLabel) {
+            badgeParts.push(`所属阵营/上级：${factionLabel}`);
+          }
         }
       }
-      if (
-        loadoutFact?.value &&
-        typeof loadoutFact.value === "object" &&
-        !Array.isArray(loadoutFact.value)
-      ) {
-        const vObj = loadoutFact.value as Record<string, unknown>;
-        if (typeof vObj.sect === "string" && vObj.sect.trim()) {
-          badgeParts.push(`门派/流派：${vObj.sect.trim()}`);
+      // Genre-agnostic identity summary extraction from any structured custom_facet:* object
+      const structuredFacet = view.activeFacts.find(
+        (f) =>
+          f.predicate.startsWith("custom_facet:") &&
+          f.value &&
+          typeof f.value === "object" &&
+          !Array.isArray(f.value),
+      );
+      if (structuredFacet?.value && typeof structuredFacet.value === "object") {
+        const vObj = structuredFacet.value as Record<string, unknown>;
+        const identityKeys: Array<[string, string]> = [
+          ["sect", "门派/流派"],
+          ["seatTier", "席位层级"],
+          ["tier", "层级"],
+          ["division", "内部划分"],
+          ["species", "种族/生态"],
+          ["speciesTraits", "感官特征"],
+          ["factionRole", "派系定位"],
+          ["stance", "立场"],
+        ];
+        for (const [k, label] of identityKeys) {
+          const rawVal = vObj[k];
+          if (typeof rawVal === "string" && rawVal.trim()) {
+            badgeParts.push(`${label}：${rawVal.trim().slice(0, 28)}`);
+            if (badgeParts.length >= 3) break;
+          }
         }
       }
       const sectBadge =
         badgeParts.length > 0
-          ? ` [${badgeParts.join(" | ")}，严禁写串阵营或职业！]`
+          ? ` [${badgeParts.join(" | ")}，严禁写串阵营/层级或身份特征！]`
           : "";
 
       if (view.entity.type === "character" && !isCoreCharacter) {
@@ -600,6 +631,7 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
           (f) =>
             f.predicate.startsWith("custom_facet:") ||
             f.predicate === "belongs_to" ||
+            f.predicate === "part_of" ||
             f.predicate === "controls_or_holds" ||
             f.predicate === "exists_status" ||
             f.predicate === "isolated_group",

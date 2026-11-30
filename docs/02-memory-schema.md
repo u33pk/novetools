@@ -103,7 +103,7 @@
   - 当前幕目标 + 剩余未完成 `remainingDeltas` + 最近 `3~5` 章 `chapter_digests` + 近期已销账黑名单
   - 活跃角色/势力目录（仅 `lifecycle = 'active'` 且处于当前地图/相关线，上限 `15~25` 条，仅放带性别标签的 `brief_card`）
   - 活跃伏笔指针（高优先级或接近/逾期回收窗口的 `8~12` 条 `open/hinted` 伏笔，附 `revealStage`）
-  - **三轨体验派生视图**：全书 `confirmedReveals`（防重播台账）、`pendingAftershockDebts`（未消化余波债务）、`consecutiveHighIntensityCount`（连打高强度计数）与 `expiredTimedRuleAlerts`（跨天或同日满 60 分钟的过期定时规则拦截告警）
+  - **三轨体验派生视图**：全书 `confirmedReveals`（防重播台账）、`pendingAftershockDebts`（未消化余波债务）、`consecutiveHighIntensityCount`（连打高强度计数）、`hierarchyDigest`（由通用谓词 `part_of` 派生的多层级组织/政权拓扑摘要，无 `part_of` 边时不占 token）与 `expiredTimedRuleAlerts`（由 `ConstitutionRecord.timedRules: TimedRuleSpec[]` 数据驱动的过期定时规则拦截告警，彻底消除硬编码题材规则）
 
 ---
 

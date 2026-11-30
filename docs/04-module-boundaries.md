@@ -9,7 +9,7 @@
 ```text
 src/
 ├── domain/        # 纯类型契约：五层记忆结构、StateDelta、三轨契约、AuthorProfile/Roadmap、FacetRegistry、ChapterBrief、配置与 IPC 契约（零外部依赖）
-├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包（romance_v1 / general_ensemble_v1）、ComplexityTriage、GenesisSlotGate、ArcSizer、TimeBudget/Drift、DryRunChecker、动作/舞台/意象冷却
+├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包（romance_v1 / general_ensemble_v1 / dialectic_arena_v1）、ComplexityTriage、GenesisSlotGate、ArcSizer、TimeBudget/Drift、DryRunChecker（支持 rotating_locations 与 anchored_arena 双舞台策略）、动作/舞台/意象冷却
 ├── storage/       # SQLite WAL 持久化（sqlite-store）、纯函数规范化（entity-normalizer）、跨表 ACID 提交协调器（commit-coordinator）、Outbox 文件投影
 ├── embedding/     # EmbeddingProvider 抽象（本地/云端）、Tier A/B 向量检索与异步增量重建器
 ├── decision/      # 可插拔 System One 非自回归决策层（标准 /v1/systemone 协议，兼容 OpenCode Go jev-1.14 / 自托管 laya）

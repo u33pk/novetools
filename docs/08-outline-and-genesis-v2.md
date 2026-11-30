@@ -410,5 +410,6 @@ export interface GenreBeatTemplate {
 
 ### 11.3 严格隔离铁律（绝不污染写手窗口）
 - 定稿的 `TruthBibleRecord` 随 `BookRoadmap` 落盘 SQLite，**仅向 `OutlineDryRun` 与单章 `Director` 开放**，用于统筹线索投放、误导镜头与势力博弈；
-- **`ContextCompiler.compileWriterContext` 严禁将整份 `TruthBible` 注入 `Writer` 窗口**！写手只看当章分镜的 `surfacePresentation` / `underlyingTruth` 边界与当章出场角色（含配角）的完整 `custom_facet:character_loadout` 配置；
-- 新增通用群像/武侠/智斗节拍模板 **`general_ensemble_v1`**（`src/outline/templates/general-ensemble-v1.ts`），并支持由 `inferTemplateIdFromSeed` 按种子自动路由，确保底层内核与立项流水线全面题材无关。
+- **`ContextCompiler.compileWriterContext` 严禁将整份 `TruthBible` 注入 `Writer` 窗口**！写手只看当章分镜的 `surfacePresentation` / `underlyingTruth` 边界、多跳 `part_of / belongs_to` 拓扑面包屑与当章出场实体（含配角/势力/概念）的动态结构化 `custom_facet:*` 档案；
+- 内置三套严格题材无关的通用节拍原型：**`romance_v1`**（双主角情感慢热与拉扯）、**`general_ensemble_v1`**（多势力群像、规则博弈与智斗对抗）与 **`dialectic_arena_v1`**（固定主舞台多方议会/峰会博弈、概念奇观展示与纯文戏节奏变奏），由 `inferTemplateIdFromSeed` 与 System One（`jev-1.14`）自动路由；
+- **Schema-Driven 扩员与可变舞台策略**：`EntityDossierExpander` 根据蓝图注册的任意 `json_object` Facet 动态批量扩展 `faction / character / concept` 实体与 `part_of` 拓扑；`stagePolicy: "rotating_locations" | "anchored_arena"` 允许主会场/法庭等固定主舞台连续驻留并以 `dramaticFocusZone` 防止议程停滞。

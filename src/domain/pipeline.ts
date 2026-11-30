@@ -105,6 +105,10 @@ export interface ComplexityTriageReport {
   hardTriggers: string[];
   softSignals: string[];
   requestedMinCast: number;
+  /** Optional minimum number of factions/polities requested in seed (e.g. 28 star systems) */
+  requestedMinFactions?: number;
+  /** True when seed explicitly describes nested political/organizational hierarchies */
+  requiresHierarchyTopology?: boolean;
   rationale: string;
 }
 
@@ -374,6 +378,8 @@ export interface CharacterChoiceSimResult {
 export interface SceneBeat {
   sceneIndex: number;
   locationId: string;
+  /** Optional focal sub-zone / agenda stage inside an anchored arena */
+  dramaticFocusZone?: string;
   participantIds: string[];
   focusCastIds?: string[];
   ambientCast?: string[];
@@ -539,6 +545,10 @@ export interface ProseQualityReport {
   wordCountOverflowRatio?: number;
   semanticAuditorHints?: string[];
   semanticNaturalnessScore?: number;
+  /** S-1: per-chunk dramatic rhythm labels from System One */
+  scenePacingSequence?: string[];
+  /** S-1: alert triggered when >= 3 consecutive chunks stall in stagnant_bickering */
+  stagnantBickeringAlert?: string;
   offendingSpans: OffendingSpan[];
   summary: string;
 }

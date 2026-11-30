@@ -110,6 +110,12 @@ export class IsolatedRoleAgentRunner {
     return this.genesis.runCastRosterExpander(...args);
   }
 
+  runEntityDossierExpander(
+    ...args: Parameters<GenesisBlueprintRoles["runEntityDossierExpander"]>
+  ): ReturnType<GenesisBlueprintRoles["runEntityDossierExpander"]> {
+    return this.genesis.runEntityDossierExpander(...args);
+  }
+
   runOutlineDryRunner(
     ...args: Parameters<GenesisBlueprintRoles["runOutlineDryRunner"]>
   ): ReturnType<GenesisBlueprintRoles["runOutlineDryRunner"]> {

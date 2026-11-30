@@ -7,6 +7,7 @@ import type {
   ExpiredTimedRuleAlert,
   ForeshadowingRecord,
   RevealLifecycleStage,
+  TimedRuleSpec,
 } from "../domain/index.js";
 import {
   estimateTokens,
@@ -416,8 +417,8 @@ export class ActiveIndexBuilder {
       }
     }
 
-    // Derive expired timed-rule alerts (e.g. 1-hour corpse protection already elapsed),
-    // plus active physical isolation groups and deceased/eliminated character roster.
+    // Derive data-driven expired timed-rule alerts (strictly configured via ConstitutionRecord.timedRules),
+    // plus active physical isolation groups, deceased/eliminated roster, and `part_of` hierarchy topology digest.
     const expiredTimedRuleAlerts: ExpiredTimedRuleAlert[] = [];
     const deceasedOrEliminatedEntities: NonNullable<
       ActiveIndexSnapshot["deceasedOrEliminatedEntities"]
@@ -433,106 +434,204 @@ export class ActiveIndexBuilder {
       }
     >();
 
+    const constitution = this.store.getConstitution();
+    const effectiveTimedRules: TimedRuleSpec[] = [
+      ...(constitution?.timedRules ?? []),
+    ];
+    // Legacy compatibility fallback ONLY when an older IDB explicitly mentions a timed corpse-protection law without structured timedRules
+    if (
+      effectiveTimedRules.length === 0 &&
+      (constitution?.worldLaws ?? []).some((law) =>
+        /尸体保护期|保护期.{0,12}(?:小时|分钟)|(?:1|一)\s*小时.{0,8}保护/.test(law),
+      )
+    ) {
+      effectiveTimedRules.push({
+        id: "legacy_corpse_protection",
+        ruleName: "1小时尸体保护期",
+        triggerPredicate: "exists_status",
+        triggerValues: ["dead", "eliminated"],
+        durationMinutes: 60,
+        expiryConsequenceNote:
+          "【{{entityName}}】已于第 {{triggerChapter}} 章（{{triggerTime}}）阵亡/出局，距今{{elapsedDesc}}——其 1 小时尸体保护期早已届满失效（按世界规则已结束保护/回收出局），严禁再写保护期倒计时或遗体滞留！",
+      });
+    }
+
+    const entitiesById = new Map(allEntities.map((e) => [e.id, e]));
+    const hierarchyChildrenByParent = new Map<string, string[]>();
+
     for (const ent of allEntities) {
-      if (ent.type !== "character") continue;
       const facts = this.store.listTemporalFacts({
         subjectId: ent.id,
         atChapter: latestCh,
       });
-      const statusFact = facts.find((f) => f.predicate === "exists_status");
-      const normVital = normalizeCanonicalVitalStatus(statusFact?.value);
-      const isDead =
-        ent.lifecycle === "deceased" ||
-        normVital === "dead" ||
-        normVital === "eliminated";
 
-      if (isDead) {
-        const sinceCh =
-          statusFact?.validFromChapter ?? ent.lastSeenChapter ?? latestCh;
-        deceasedOrEliminatedEntities.push({
-          id: ent.id,
-          canonicalName: ent.canonicalName,
-          status: normVital ?? "deceased",
-          sinceChapter: sinceCh,
-        });
-      } else {
-        // Track active physical isolation groups only for surviving/active characters
-        const isoFact = facts.find((f) => f.predicate === "isolated_group");
-        if (isoFact && isoFact.validToChapter === null) {
-          let groupId = "";
-          let barrier = "物理阻隔失联";
-          if (typeof isoFact.value === "string") {
-            groupId = isoFact.value.trim();
-            barrier = isoFact.provenance.evidenceQuote.slice(0, 48) || groupId;
-          } else if (
-            isoFact.value &&
-            typeof isoFact.value === "object" &&
-            !Array.isArray(isoFact.value)
-          ) {
-            const obj = isoFact.value as Record<string, unknown>;
-            groupId = String(obj.groupId ?? obj.group ?? obj.zone ?? "").trim();
-            barrier = String(
-              obj.barrier ?? obj.reason ?? isoFact.provenance.evidenceQuote ?? groupId,
-            ).slice(0, 60);
-          }
-          if (groupId) {
-            const bucket = isolatedGroupBuckets.get(groupId) ?? {
-              groupId,
-              barrier,
-              memberEntityIds: [],
-              memberNames: [],
-              sinceChapter: isoFact.validFromChapter,
-            };
-            if (!bucket.memberEntityIds.includes(ent.id)) {
-              bucket.memberEntityIds.push(ent.id);
-              bucket.memberNames.push(ent.canonicalName);
-            }
-            bucket.sinceChapter = Math.min(
-              bucket.sinceChapter,
-              isoFact.validFromChapter,
-            );
-            isolatedGroupBuckets.set(groupId, bucket);
+      // Collect `part_of` hierarchical topology links (strictly genre-agnostic: alliance -> main polity -> sub-region/branch)
+      if (ent.lifecycle === "active") {
+        for (const f of facts) {
+          if (f.predicate !== "part_of" || f.validToChapter !== null) continue;
+          const parentId =
+            f.objectEntityId ??
+            (typeof f.value === "string" ? f.value.trim() : "");
+          if (!parentId || parentId === ent.id) continue;
+          const children = hierarchyChildrenByParent.get(parentId) ?? [];
+          if (!children.includes(ent.canonicalName)) {
+            children.push(ent.canonicalName);
+            hierarchyChildrenByParent.set(parentId, children);
           }
         }
       }
 
-      if (latestCh > 0 && lastChapterRecord?.storyTime && isDead && statusFact) {
-        const curDay = lastChapterRecord.storyTime.day;
-        const curPeriod = inferStoryPeriodOrder(lastChapterRecord.storyTime);
-        const deathCh = statusFact.validFromChapter;
-        if (deathCh <= 0 || deathCh > latestCh) continue;
-        const deathChapterRec = this.store.getChapter(deathCh);
-        if (!deathChapterRec?.storyTime) continue;
-        const deathDay = deathChapterRec.storyTime.day;
-        const deathMin = extractStoryMinutes(deathChapterRec.storyTime);
-        const curMin = extractStoryMinutes(lastChapterRecord.storyTime);
-        const deathPeriod = inferStoryPeriodOrder(deathChapterRec.storyTime);
-        const minuteDiff =
-          curDay === deathDay && curMin !== undefined && deathMin !== undefined
-            ? curMin - deathMin
-            : undefined;
-        const isElapsed =
-          curDay > deathDay ||
-          (minuteDiff !== undefined
-            ? minuteDiff >= 60
-            : curDay === deathDay && curPeriod - deathPeriod >= 2);
-        if (isElapsed) {
-          const dayDiff = curDay - deathDay;
-          const elapsedDesc =
-            dayDiff >= 1
-              ? `已过去至少 ${dayDiff} 天（远超 1 小时）`
-              : minuteDiff !== undefined
-                ? `已过去约 ${minuteDiff} 分钟（已满 1 小时）`
-                : "已跨过数个时辰（远超 1 小时）";
-          expiredTimedRuleAlerts.push({
-            entityId: ent.id,
-            entityName: ent.canonicalName,
-            deathChapter: deathCh,
-            deathStoryTimeLabel: deathChapterRec.storyTime.label || `第${deathDay}天`,
-            alertText: `【${ent.canonicalName}】已于第 ${deathCh} 章（${deathChapterRec.storyTime.label}）阵亡/出局，距今${elapsedDesc}——其 1 小时尸体保护期早已届满失效（若副本/世界规则规定期满系统回收并移出副本，则其尸体早已消失且本人已出局无法重进），严禁再写保护期倒计时或遗体仍在现场！`,
+      if (ent.type === "character") {
+        const statusFact = facts.find((f) => f.predicate === "exists_status");
+        const normVital = normalizeCanonicalVitalStatus(statusFact?.value);
+        const isDead =
+          ent.lifecycle === "deceased" ||
+          normVital === "dead" ||
+          normVital === "eliminated";
+
+        if (isDead) {
+          const sinceCh =
+            statusFact?.validFromChapter ?? ent.lastSeenChapter ?? latestCh;
+          deceasedOrEliminatedEntities.push({
+            id: ent.id,
+            canonicalName: ent.canonicalName,
+            status: normVital ?? "deceased",
+            sinceChapter: sinceCh,
           });
+        } else {
+          // Track active physical isolation groups only for surviving/active characters
+          const isoFact = facts.find((f) => f.predicate === "isolated_group");
+          if (isoFact && isoFact.validToChapter === null) {
+            let groupId = "";
+            let barrier = "物理阻隔失联";
+            if (typeof isoFact.value === "string") {
+              groupId = isoFact.value.trim();
+              barrier = isoFact.provenance.evidenceQuote.slice(0, 48) || groupId;
+            } else if (
+              isoFact.value &&
+              typeof isoFact.value === "object" &&
+              !Array.isArray(isoFact.value)
+            ) {
+              const obj = isoFact.value as Record<string, unknown>;
+              groupId = String(obj.groupId ?? obj.group ?? obj.zone ?? "").trim();
+              barrier = String(
+                obj.barrier ?? obj.reason ?? isoFact.provenance.evidenceQuote ?? groupId,
+              ).slice(0, 60);
+            }
+            if (groupId) {
+              const bucket = isolatedGroupBuckets.get(groupId) ?? {
+                groupId,
+                barrier,
+                memberEntityIds: [],
+                memberNames: [],
+                sinceChapter: isoFact.validFromChapter,
+              };
+              if (!bucket.memberEntityIds.includes(ent.id)) {
+                bucket.memberEntityIds.push(ent.id);
+                bucket.memberNames.push(ent.canonicalName);
+              }
+              bucket.sinceChapter = Math.min(
+                bucket.sinceChapter,
+                isoFact.validFromChapter,
+              );
+              isolatedGroupBuckets.set(groupId, bucket);
+            }
+          }
         }
       }
+
+      // Evaluate data-driven TimedRuleSpecs against this entity's active facts
+      if (
+        latestCh > 0 &&
+        lastChapterRecord?.storyTime &&
+        effectiveTimedRules.length > 0
+      ) {
+        const curDay = lastChapterRecord.storyTime.day;
+        const curMin = extractStoryMinutes(lastChapterRecord.storyTime);
+        const curPeriod = inferStoryPeriodOrder(lastChapterRecord.storyTime);
+
+        for (const rule of effectiveTimedRules) {
+          const matchedFact = facts.find((f) => {
+            if (f.predicate !== rule.triggerPredicate) return false;
+            if (!rule.triggerValues || rule.triggerValues.length === 0) {
+              return true;
+            }
+            const allowed = new Set(
+              rule.triggerValues.map((v) => v.trim().toLowerCase()),
+            );
+            if (f.predicate === "exists_status") {
+              const nv = normalizeCanonicalVitalStatus(f.value);
+              return nv !== undefined && allowed.has(nv);
+            }
+            const rawStr =
+              typeof f.value === "string"
+                ? f.value.trim().toLowerCase()
+                : JSON.stringify(f.value).toLowerCase();
+            return allowed.has(rawStr);
+          });
+          if (!matchedFact) continue;
+
+          const triggerCh = matchedFact.validFromChapter;
+          if (triggerCh <= 0 || triggerCh > latestCh) continue;
+          const triggerChapterRec = this.store.getChapter(triggerCh);
+          if (!triggerChapterRec?.storyTime) continue;
+
+          const triggerDay = triggerChapterRec.storyTime.day;
+          const triggerMin = extractStoryMinutes(triggerChapterRec.storyTime);
+          const triggerPeriod = inferStoryPeriodOrder(triggerChapterRec.storyTime);
+          const dayDiff = curDay - triggerDay;
+          let elapsedMinutesEstimate: number;
+          if (dayDiff > 0) {
+            elapsedMinutesEstimate =
+              curMin !== undefined && triggerMin !== undefined
+                ? dayDiff * 1440 + (curMin - triggerMin)
+                : dayDiff * 1440;
+          } else if (curMin !== undefined && triggerMin !== undefined) {
+            elapsedMinutesEstimate = curMin - triggerMin;
+          } else {
+            elapsedMinutesEstimate = Math.max(0, (curPeriod - triggerPeriod) * 120);
+          }
+
+          if (elapsedMinutesEstimate >= rule.durationMinutes) {
+            const elapsedDesc =
+              dayDiff >= 1
+                ? `已过去至少 ${dayDiff} 天（超出规则时限 ${rule.durationMinutes} 分钟）`
+                : `已过去约 ${elapsedMinutesEstimate} 分钟（已满规则时限 ${rule.durationMinutes} 分钟）`;
+            const triggerTimeLabel =
+              triggerChapterRec.storyTime.label || `第${triggerDay}天`;
+            const templateText =
+              rule.expiryConsequenceNote?.trim() ||
+              `【{{entityName}}】在第 {{triggerChapter}} 章（{{triggerTime}}）触发的定时规则「${rule.ruleName}」距今{{elapsedDesc}}，早已届满失效，严禁再按未过期状态描写！`;
+            const renderedAlert = templateText
+              .replace(/\{\{entityName\}\}/g, ent.canonicalName)
+              .replace(/\{\{triggerChapter\}\}/g, String(triggerCh))
+              .replace(/\{\{triggerTime\}\}/g, triggerTimeLabel)
+              .replace(/\{\{elapsedDesc\}\}/g, elapsedDesc);
+
+            expiredTimedRuleAlerts.push({
+              ruleId: rule.id,
+              ruleName: rule.ruleName,
+              entityId: ent.id,
+              entityName: ent.canonicalName,
+              deathChapter: triggerCh,
+              deathStoryTimeLabel: triggerTimeLabel,
+              alertText: renderedAlert,
+            });
+          }
+        }
+      }
+    }
+
+    const hierarchyDigest: string[] = [];
+    for (const [parentId, children] of hierarchyChildrenByParent.entries()) {
+      const parentEnt = entitiesById.get(parentId);
+      const parentLabel = parentEnt
+        ? `${parentEnt.canonicalName}[${parentEnt.id}]`
+        : parentId;
+      hierarchyDigest.push(
+        `${parentLabel} <- 下辖/依附(${children.length}): ${children.slice(0, 6).join("、")}${children.length > 6 ? " 等" : ""}`,
+      );
+      if (hierarchyDigest.length >= 10) break;
     }
 
     const isolatedGroups = Array.from(isolatedGroupBuckets.values());
@@ -578,6 +677,9 @@ export class ActiveIndexBuilder {
       ...(isolatedGroups.length > 0 ? { isolatedGroups } : {}),
       ...(deceasedOrEliminatedEntities.length > 0
         ? { deceasedOrEliminatedEntities: deceasedOrEliminatedEntities.slice(0, 12) }
+        : {}),
+      ...(hierarchyDigest.length > 0
+        ? { hierarchyDigest }
         : {}),
       ...(longArcVaultItems.length > 0
         ? { longArcVaultCount: longArcVaultItems.length }

@@ -147,7 +147,9 @@ export class BlueprintStateMachine {
       templateId =
         semanticTriage.archetype === "romance_dual_lead"
           ? "romance_v1"
-          : "general_ensemble_v1";
+          : semanticTriage.archetype === "dialectic_arena_summit"
+            ? "dialectic_arena_v1"
+            : "general_ensemble_v1";
     }
 
     const now = Date.now();
@@ -421,53 +423,149 @@ export class BlueprintStateMachine {
           maxChaptersPerArc,
         });
 
-        // Ensemble cast roster & structured loadout expansion (e.g. >= 20 named players with full skills/items/sect traits)
+        // Schema-Driven multi-entity & structured dossier expansion:
+        // 1) Expand nested factions/polities (e.g. 28 star systems with `part_of` hierarchy) when requested or when faction json_object facet exists
+        const requestedMinFactions = triage.requestedMinFactions ?? 0;
+        const factionDossierFacet = draft.facetRegistry.find(
+          (f) =>
+            f.valueType === "json_object" &&
+            f.targetEntityTypes.includes("faction"),
+        );
+        if (
+          factionDossierFacet &&
+          (requestedMinFactions > 0 || triage.requiresHierarchyTopology)
+        ) {
+          const targetFactionCount = Math.max(
+            requestedMinFactions,
+            draft.seedEntities.filter((e) => e.type === "faction").length,
+          );
+          let facBatchIdx = 1;
+          while (facBatchIdx <= 4) {
+            const currentFactions = draft.seedEntities.filter(
+              (e) => e.type === "faction",
+            );
+            const hasFacDossier = new Set(
+              draft.seedFacts
+                .filter(
+                  (f) =>
+                    f.predicate ===
+                    `custom_facet:${factionDossierFacet.facetKey}`,
+                )
+                .map((f) => f.subjectId),
+            );
+            const missingFacDossier = currentFactions.filter(
+              (f) => !hasFacDossier.has(f.id),
+            );
+            const facDeficit = Math.max(
+              0,
+              targetFactionCount - currentFactions.length,
+            );
+            if (facDeficit === 0 && missingFacDossier.length === 0) {
+              break;
+            }
+            const expandedFacs =
+              await this.roleRunner.runEntityDossierExpander({
+                seedInput,
+                draft,
+                targetEntityType: "faction",
+                targetFacetDef: factionDossierFacet,
+                neededNewCount: Math.min(8, facDeficit),
+                existingEntitiesMissingDossier: missingFacDossier.slice(0, 8),
+                supportsHierarchyPartOf: true,
+                truthBible,
+                batchIndex: facBatchIdx,
+                signal,
+                onStream: this.emitStream(run.runId),
+              });
+            draft.seedEntities = [
+              ...draft.seedEntities,
+              ...expandedFacs.newEntities,
+            ];
+            draft.seedFacts = [...draft.seedFacts, ...expandedFacs.newFacts];
+            facBatchIdx += 1;
+          }
+        }
+
+        // 2) Expand characters & character structured dossiers (schema-driven: supports `character_loadout`, `delegate_profile`, or any custom json_object facet)
         const requestedMinCast = Math.max(
           extractRequestedMinCast(seedInput),
           triage.requestedMinCast,
         );
-        const requiresLoadoutFacet =
-          template.templateId === "general_ensemble_v1" ||
-          /技能列表|物品列表|门派特性|完整配置/.test(seedInput);
-        if (requestedMinCast > 6 || requiresLoadoutFacet) {
+        const charDossierFacet = draft.facetRegistry.find(
+          (f) =>
+            f.valueType === "json_object" &&
+            f.targetEntityTypes.includes("character"),
+        );
+        const requiresLegacyLoadout =
+          charDossierFacet?.facetKey === "character_loadout" &&
+          (template.templateId === "general_ensemble_v1" ||
+            /技能列表|物品列表|门派特性|完整配置/.test(seedInput));
+        const requiresGenericCharDossier = Boolean(
+          charDossierFacet && !requiresLegacyLoadout,
+        );
+
+        if (
+          requestedMinCast > 6 ||
+          requiresLegacyLoadout ||
+          requiresGenericCharDossier
+        ) {
           let batchIdx = 1;
           while (batchIdx <= 4) {
             const currentChars = draft.seedEntities.filter(
               (e) => e.type === "character",
             );
-            const hasLoadoutSet = new Set(
+            const targetFacetKey = charDossierFacet?.facetKey ?? "character_loadout";
+            const hasDossierSet = new Set(
               draft.seedFacts
-                .filter((f) => f.predicate === "custom_facet:character_loadout")
+                .filter((f) => f.predicate === `custom_facet:${targetFacetKey}`)
                 .map((f) => f.subjectId),
             );
-            const missingLoadout = requiresLoadoutFacet
-              ? currentChars.filter((c) => !hasLoadoutSet.has(c.id))
-              : [];
+            const missingDossier =
+              requiresLegacyLoadout || requiresGenericCharDossier
+                ? currentChars.filter((c) => !hasDossierSet.has(c.id))
+                : [];
             const deficit = Math.max(0, requestedMinCast - currentChars.length);
-            if (deficit === 0 && missingLoadout.length === 0) {
+            if (deficit === 0 && missingDossier.length === 0) {
               break;
             }
-            const expanded = await this.roleRunner.runCastRosterExpander({
-              seedInput,
-              draft,
-              neededNewCount: Math.min(7, deficit),
-              existingCharactersMissingLoadout: missingLoadout.slice(0, 7),
-              truthBible,
-              batchIndex: batchIdx,
-              signal,
-              onStream: this.emitStream(run.runId),
-            });
+            const expanded = requiresLegacyLoadout || !charDossierFacet
+              ? await this.roleRunner.runCastRosterExpander({
+                  seedInput,
+                  draft,
+                  neededNewCount: Math.min(7, deficit),
+                  existingCharactersMissingLoadout: missingDossier.slice(0, 7),
+                  truthBible,
+                  batchIndex: batchIdx,
+                  signal,
+                  onStream: this.emitStream(run.runId),
+                })
+              : await this.roleRunner.runEntityDossierExpander({
+                  seedInput,
+                  draft,
+                  targetEntityType: "character",
+                  targetFacetDef: charDossierFacet,
+                  neededNewCount: Math.min(7, deficit),
+                  existingEntitiesMissingDossier: missingDossier.slice(0, 7),
+                  supportsHierarchyPartOf: Boolean(triage.requiresHierarchyTopology),
+                  truthBible,
+                  batchIndex: batchIdx,
+                  signal,
+                  onStream: this.emitStream(run.runId),
+                });
             draft.seedEntities = [...draft.seedEntities, ...expanded.newEntities];
             draft.seedFacts = [...draft.seedFacts, ...expanded.newFacts];
             batchIdx += 1;
           }
         }
 
+        const effectiveStagePolicy =
+          draft.authorProfile.stagePolicy ?? template.structuralRules.stagePolicy;
         this.transitionStage(run, "SLOT_GATING");
         const gateReport = evaluateGenesisSlotGate(draft, {
           templateId: template.templateId,
           maxChaptersPerArc,
           minCastCount: requestedMinCast,
+          stagePolicy: effectiveStagePolicy,
         });
         run.crystallizedDraft = draft;
         run.slotGateReport = gateReport;
@@ -664,8 +762,8 @@ export class BlueprintStateMachine {
       run.truthBible = truthBible;
       this.store.saveBlueprintRun(run);
 
-      // Parallel isolated reviews: up to 2-3 Faction Red-Teamers + Strictly-Blind Detective
-      const sidesToTest = truthBible.sides.slice(0, 3);
+      // Parallel isolated reviews: up to 4 core Faction Red-Teamers + Strictly-Blind Detective
+      const sidesToTest = truthBible.sides.slice(0, 4);
       const [sideCritiques, blindDetective] = await Promise.all([
         Promise.all(
           sidesToTest.map((side) =>
@@ -802,6 +900,8 @@ export class BlueprintStateMachine {
 
       const report = checkOutlineDryRun(cards, draft.arcPlans.slice(0, 2), template, {
         maxConsecutiveSameStage,
+        stagePolicy:
+          draft.authorProfile.stagePolicy ?? template.structuralRules.stagePolicy,
         motifBudget: draft.authorProfile.motifBudget,
         leadEntityIds: leadIds,
       });

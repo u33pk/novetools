@@ -177,6 +177,17 @@ export function normalizeCanonicalPredicate(
   ) {
     return "belongs_to";
   }
+  if (
+    lower === "part_of" ||
+    lower === "sub_unit_of" ||
+    lower === "subsidiary_of" ||
+    lower === "satellite_of" ||
+    lower === "subordinate_to" ||
+    lower === "nested_in" ||
+    lower === "affiliated_with"
+  ) {
+    return "part_of";
+  }
   if (lower === "relation" || lower === "relationship") {
     return "relation";
   }

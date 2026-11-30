@@ -76,12 +76,27 @@ export interface ChapterRecord {
 // Layer 1: Constitution & Genre-Agnostic Facet Registry
 // ============================================================================
 
+export interface TimedRuleSpec {
+  id: string;
+  ruleName: string;
+  /** Fact predicate whose activation starts the countdown (e.g. "exists_status", "custom_facet:truce_state") */
+  triggerPredicate: FactPredicate;
+  /** Optional normalized string values matching the trigger (e.g. ["dead", "eliminated"]) */
+  triggerValues?: string[];
+  /** Countdown duration in story minutes (e.g. 60 for 1 hour, 1440 for 24 hours) */
+  durationMinutes: number;
+  /** Genre-neutral expiration consequence note (supports {{entityName}}, {{triggerChapter}}, {{triggerTime}}, {{elapsedDesc}}) */
+  expiryConsequenceNote: string;
+}
+
 export interface ConstitutionRecord {
   worldLaws: string[];
   scaleAnchors: string[];
   protagonistCore: string[];
   styleGuide: string[];
   taboos: string[];
+  /** Data-driven timed world rules (replaces hardcoded genre-specific countdown heuristics) */
+  timedRules?: TimedRuleSpec[];
   updatedAtChapter: number;
 }
 
@@ -297,6 +312,8 @@ export interface GenreBeatDefinition {
   antiPatterns: string[];
 }
 
+export type StageRotationPolicy = "rotating_locations" | "anchored_arena";
+
 export interface GenreBeatTemplate {
   templateId: string;
   genreLabel: string;
@@ -308,6 +325,8 @@ export interface GenreBeatTemplate {
     minLeadInteractionRatio: number;
     emotionCurveMinPeakPerArc: number;
     maxConsecutiveFlatEmotionChapters: number;
+    /** Controls whether dry-run & runtime guards rotate physical rooms or rotate focus zones inside an anchored arena */
+    stagePolicy?: StageRotationPolicy;
   };
 }
 
@@ -370,6 +389,8 @@ export interface ChapterOutlineCard {
   arcId: string;
   workingTitle: string;
   stageId: string;
+  /** Optional sub-zone / agenda focal area inside an anchored arena (e.g. "演示台", "茶歇走廊", "闭门理事室") */
+  dramaticFocusZone?: string;
   participantIds: string[];
   /** Core characters driving plot/relationship changes in this chapter */
   focusCastIds?: string[];
@@ -413,6 +434,8 @@ export interface AuthorProfile {
   };
   updatedAtChapter: number;
   templateId?: string;
+  /** Optional stage rotation mode: "rotating_locations" (default) vs "anchored_arena" (summits, courts, fixed halls) */
+  stagePolicy?: StageRotationPolicy;
   timeHorizon?: TimeHorizonSpec;
   readerContract?: ReaderContract;
   styleDna?: StyleDnaSpec;
@@ -439,14 +462,38 @@ export interface TruthBibleRuleExploit {
   targetChaptersHint: string;
 }
 
+export interface TruthBibleInternalFaction {
+  subFactionName: string;
+  stance: string;
+  leverageOrSplitPoint: string;
+}
+
 export interface TruthBibleSidePlan {
   sideId: string;
   name: string;
+  /** Optional parent sideId for hierarchical satellite/vassal/sub-unit topologies */
+  parentSideId?: string;
+  /** Optional coalition/voting/bargaining weight in multi-party arenas */
+  coalitionWeight?: string;
   surfaceGoal: string;
   hiddenConspiracy: string;
   executionChain: string[];
   keySkillsOrItemsUsed: string[];
+  /** Optional bargaining chips, proposals, or rule exploits held by this side */
+  bargainingChips?: string[];
+  /** Optional internal cracks/sub-factions showing this side is NOT monolithic */
+  internalFactions?: TruthBibleInternalFaction[];
   fatalFlaw: string;
+}
+
+export interface TruthBibleConceptShowcase {
+  id: string;
+  name: string;
+  ownerSideId?: string;
+  hookPrinciple: string;
+  dramaticDemoHint: string;
+  counterOrCost: string;
+  targetChaptersHint?: string;
 }
 
 export interface TruthBibleMisdirectionItem {
@@ -484,6 +531,10 @@ export interface TruthBibleCastSlot {
 export interface TruthBibleRecord {
   version: number;
   coreRuleExploits: TruthBibleRuleExploit[];
+  /** Optional structured timed rules synced into ConstitutionRecord.timedRules */
+  timedRules?: TimedRuleSpec[];
+  /** Optional ledger of high-concept devices/weapons/proposals/mechanics meant for vivid on-stage demos */
+  conceptShowcaseLedger?: TruthBibleConceptShowcase[];
   sides: TruthBibleSidePlan[];
   misdirectionPlan: TruthBibleMisdirectionItem[];
   fairClueLedger: TruthBibleFairClue[];
@@ -574,6 +625,7 @@ export type UniversalPredicate =
   | "located_at"
   | "isolated_group"
   | "belongs_to"
+  | "part_of"
   | "controls_or_holds"
   | "relation"
   | "knows"
@@ -659,6 +711,8 @@ export interface ReaderLoadBudget {
 }
 
 export interface ExpiredTimedRuleAlert {
+  ruleId?: string;
+  ruleName?: string;
   entityId: string;
   entityName: string;
   deathChapter: number;
@@ -849,6 +903,8 @@ export interface ActiveIndexSnapshot {
     status: string;
     sinceChapter: number;
   }>;
+  /** Compact hierarchical topology digest derived from `part_of` facts (omitted when unused) */
+  hierarchyDigest?: string[];
   /** v7.5 (3.3): Number of main-plot cross-volume foreshadowing items held in cold LongArcVault (excluded from hot ActiveIndex) */
   longArcVaultCount?: number;
   scaleAlerts: string[];

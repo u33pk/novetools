@@ -5,6 +5,7 @@ import type {
   DryRunViolation,
   GenreBeatTemplate,
   MotifBudgetItem,
+  StageRotationPolicy,
 } from "../domain/index.js";
 
 function parseCalendarMonth(label?: string): number | undefined {
@@ -58,6 +59,7 @@ export function checkOutlineDryRun(
   template: GenreBeatTemplate,
   options?: {
     maxConsecutiveSameStage?: number;
+    stagePolicy?: StageRotationPolicy;
     motifBudget?: MotifBudgetItem[];
     leadEntityIds?: string[];
     unintroducedCharacterIds?: string[];
@@ -66,6 +68,10 @@ export function checkOutlineDryRun(
   const violations: DryRunViolation[] = [];
   const sortedCards = [...cards].sort((a, b) => a.chapterNumber - b.chapterNumber);
   const maxSameStage = options?.maxConsecutiveSameStage ?? 2;
+  const stagePolicy: StageRotationPolicy =
+    options?.stagePolicy ??
+    template.structuralRules.stagePolicy ??
+    "rotating_locations";
 
   if (sortedCards.length === 0) {
     return {
@@ -104,37 +110,75 @@ export function checkOutlineDryRun(
     }
   }
 
-  // 2. Stage rotation & distinct stages
+  // 2. Stage rotation & distinct stages (supports both "rotating_locations" and "anchored_arena")
   const distinctStages = new Set<string>();
+  const distinctFocusZones = new Set<string>();
   let consecutiveStageCount = 0;
   let prevStageId = "";
+  let consecutiveFocusKeyCount = 0;
+  let prevFocusKey = "";
+
   for (const card of sortedCards) {
     if (card.stageId) {
       distinctStages.add(card.stageId);
     }
-    if (card.stageId && card.stageId === prevStageId) {
-      consecutiveStageCount += 1;
-      if (consecutiveStageCount > maxSameStage) {
-        violations.push({
-          ruleId: "STAGE_STAGNATION",
-          chapterNumber: card.chapterNumber,
-          arcId: card.arcId,
-          severity: "blocker",
-          message: `舞台 "${card.stageId}" 连续停留 ${consecutiveStageCount} 章，超出上限 ${maxSameStage} 章`,
-        });
+    const focusZone = (card.dramaticFocusZone ?? "").trim();
+    if (focusZone) {
+      distinctFocusZones.add(focusZone);
+    }
+
+    if (stagePolicy === "anchored_arena") {
+      // Anchored arena (summit hall / court / fixed headquarters): allow staying in main hall,
+      // but guard against 3+ consecutive chapters stuck in the exact same focusZone + conflictType.
+      const focusKey = `${card.stageId}::${focusZone || card.conflictType}`;
+      if (focusKey === prevFocusKey) {
+        consecutiveFocusKeyCount += 1;
+        if (consecutiveFocusKeyCount >= 3) {
+          violations.push({
+            ruleId: "ARENA_FOCUS_STAGNATION",
+            chapterNumber: card.chapterNumber,
+            arcId: card.arcId,
+            severity: "blocker",
+            message: `固定主舞台策略下连续 ${consecutiveFocusKeyCount} 章停留在同一焦点区/冲突形态 (${focusKey})，请切换 dramaticFocusZone（如演示台/茶歇走廊/闭门密室/后排席位）或转换议程冲突形态`,
+          });
+        }
+      } else {
+        prevFocusKey = focusKey;
+        consecutiveFocusKeyCount = 1;
       }
     } else {
-      prevStageId = card.stageId;
-      consecutiveStageCount = 1;
+      if (card.stageId && card.stageId === prevStageId) {
+        consecutiveStageCount += 1;
+        if (consecutiveStageCount > maxSameStage) {
+          violations.push({
+            ruleId: "STAGE_STAGNATION",
+            chapterNumber: card.chapterNumber,
+            arcId: card.arcId,
+            severity: "blocker",
+            message: `舞台 "${card.stageId}" 连续停留 ${consecutiveStageCount} 章，超出上限 ${maxSameStage} 章`,
+          });
+        }
+      } else {
+        prevStageId = card.stageId;
+        consecutiveStageCount = 1;
+      }
     }
   }
 
-  const minDistinctStages = sortedCards.length >= 8 ? 4 : Math.min(3, sortedCards.length);
+  const minDistinctStages =
+    stagePolicy === "anchored_arena"
+      ? Math.min(2, sortedCards.length)
+      : sortedCards.length >= 8
+        ? 4
+        : Math.min(3, sortedCards.length);
   if (distinctStages.size < minDistinctStages) {
     violations.push({
       ruleId: "INSUFFICIENT_STAGE_DIVERSITY",
       severity: "blocker",
-      message: `预演覆盖 ${sortedCards.length} 章仅使用了 ${distinctStages.size} 个不同舞台（至少需 ${minDistinctStages} 个）`,
+      message:
+        stagePolicy === "anchored_arena"
+          ? `固定主舞台预演覆盖 ${sortedCards.length} 章仅使用了 ${distinctStages.size} 个舞台（至少需 ${minDistinctStages} 个，如主会场 + 后台密室/驻地穿插呼吸）`
+          : `预演覆盖 ${sortedCards.length} 章仅使用了 ${distinctStages.size} 个不同舞台（至少需 ${minDistinctStages} 个）`,
     });
   }
 

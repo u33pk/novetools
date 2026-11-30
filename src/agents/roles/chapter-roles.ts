@@ -239,6 +239,7 @@ export class ChapterProductionRoles {
                 {
                   sceneIndex: 1,
                   locationId: "loc_xxx",
+                  dramaticFocusZone: "可选：主舞台子焦点区（如全息演示台/茶歇走廊/闭门密室）",
                   participantIds: ["char_xxx"],
                   focusCastIds: ["char_xxx"],
                   ambientCast: ["酒棚角落沉默添炭的老仆"],
