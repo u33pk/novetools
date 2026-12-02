@@ -18,7 +18,7 @@ src/
 ├── context/       # ContextCompiler（数据组装）+ memo-renderer（零 DB 依赖纯渲染层）+ RepetitionGuard（含招牌口癖自动冷却）
 ├── tools/         # 受控只读工具集（lookup_entity / search_memory / read_chapter_excerpt / explore_classic_samples）及截断护栏
 ├── agents/        # AgentRuntimeInvoker 隔离内核 + roles/ 按职责拆分的 6 大角色家族模块（含 evaluation-roles 异构盲审团）+ IsolatedRoleAgentRunner 薄门面
-├── pipeline/      # Blueprint 状态机（含分形跨卷立项）、单章状态机（chapter-machine + chapter-helpers 辅助职责）、Dreaming 调度器、EvaluationStateMachine（内置异构全书测评流水线）、AbortSignal 断点续跑
+├── pipeline/      # Blueprint 状态机（含分形跨卷立项）、单章状态机（chapter-machine + chapter-helpers 辅助职责 + chapter-recovery 候选恢复/修复分级 + director-brief-gate 分镜动作链验收 + director-challenge 高风险双候选协调/独立复核/整份择优）、Dreaming 调度器、EvaluationStateMachine（内置异构全书测评流水线）、AbortSignal 断点续跑
 ├── app/           # 核心宿主门面（NovelEngineHost）、多书工作空间管理器（BookWorkspaceManager）、配置加载
 └── gui/           # Electron 主进程、Preload 安全桥、本地 Web 调试服务、统一 JSON-RPC 路由与“哑光暗色”前端工作台
 ```
@@ -34,7 +34,7 @@ src/
 - `context/`：依赖 `domain/`、`outline/`、`memory/`、`quality/`（仅样本指针推荐）、`storage/`（工具函数）；只读装配，不负责写库。
 - `tools/`：依赖 `domain/`、`memory/`、`quality/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-schema`；**严禁向 `tools/` 注入写正式库能力**。
 - `agents/`：依赖 `domain/`、`memory/`（时间推断工具）、`tools/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-ai`；各角色只负责运行独立 `Agent` 并返回结构化输出，**不直接操作 SQLite**。
-- `pipeline/`：编排 `outline/`、`context/`、`agents/`、`memory/`、`quality/`、`decision/`、`storage/`，掌控状态机流转、`staging` 检查点、`AbortSignal` 与单点 ACID Commit。
+- `pipeline/`：编排 `outline/`、`context/`、`agents/`、`memory/`、`quality/`、`decision/`、`storage/`，掌控状态机流转、`staging` 检查点、`AbortSignal` 与单点 ACID Commit。`chapter-recovery.ts` 仅依赖 `domain/`，专门负责候选稿排序/恢复与结构修复判定，不直接调用模型或数据库。`director-brief-gate.ts` 负责分镜动作链/Delta/伏笔/余波验收，确定性部分仅依赖 `domain/`，可选语义复核仅经 `decision/`，不得直接写数据库或调用 Writer。`director-challenge.ts` 负责高风险风险画像、双候选独立生成/修复、独立 reviewer 的字段验真和确定性整份 brief 择优；候选记录由单章状态机统一持久化，协调器不得直接写 Canon，Writer 只能读取最终胜出 brief。`ContextCompiler` 是唯一宿主冷却雷达装配点，向单章状态机与 Director 提供同一份人物名豁免后的 `RepetitionGuard`；门禁只消费权威结构化禁入事实，不从模型禁词反推人物禁入。
 - `app/`：作为核心引擎对外唯一门面（`NovelEngineHost` 与 `BookWorkspaceManager`），不包含创作业务规则。
 - `gui/`：仅依赖 `domain/`、`app/` 与 `quality/`（只读扫描辅助），通过纯 JSON-RPC / Electron IPC 通信，严禁绕过 `app/` 直接操纵数据库或 `agents/`。
 
@@ -68,7 +68,7 @@ src/
 2. **`pipeline`（单章创作与跨卷 Dreaming 控制）**
    - 查询书级全局运行态（`UNINITIALIZED` / `IDLE` / `BLUEPRINT_LOCKED` / `CHAPTER_RUNNING` / `DREAMING_RUNNING` / `PAUSED` / `NEEDS_HUMAN`）；
    - 启动单章或连续多章自动推进、随时触发 `pause()`（透传 `AbortSignal` 安全停在最近检查点）、从 `PAUSED` 断点续跑或丢弃重跑；
-   - 处理单章 `NEEDS_HUMAN` 人工裁决（局部手改草稿、授权重规划、或一键转入 `blueprint.startAmendment()`）；
+   - 处理单章 `NEEDS_HUMAN` 人工裁决（基于恢复的最佳候选局部手改、在剩余累计预算内授权重规划、或一键转入 `blueprint.startAmendment()`）；
    - 手动或按策略触发跨卷 `Dreaming` 离线整理。
 3. **`memory`（五层记忆与时序切面只读查询）**
    - 支持传入任意历史章节切面 `atChapter?: number`，查询当时生效的实体面板、`TemporalFact` 关系/物品/状态快照（供未来 GUI 时间轴滑块回溯任意章节的世界状态）；

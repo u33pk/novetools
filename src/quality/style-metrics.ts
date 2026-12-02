@@ -21,6 +21,7 @@ import {
 export interface ScanOptions {
   customCliches?: string[];
   cooledMotifs?: string[];
+  cooledPatternRules?: Array<{ regex: RegExp; diagnostic: string }>;
   /** Entity canonical names, aliases, factions, and stage names immune from cliche/cooled-motif flagging. */
   protectedEntityNames?: string[];
   targetGenre?: string;
@@ -131,6 +132,26 @@ export class ProseStyleScanner {
           diagnostic: `包含高频套话或冷却期内意象【${phrase}】`,
         });
         startIndex = idx + phrase.length;
+      }
+    }
+
+    // 1.25 Morphological trope families produce candidates only; semantic review decides
+    // whether the occurrence is a meaningful callback or a mechanical replacement-skin tic.
+    for (const rule of options.cooledPatternRules ?? []) {
+      const regex = new RegExp(rule.regex.source, rule.regex.flags);
+      let match: RegExpExecArray | null;
+      while ((match = regex.exec(text)) !== null) {
+        if (match[0].length === 0) break;
+        if (offendingSpans.some((s) => s.start === match!.index)) continue;
+        clicheCount++;
+        offendingSpans.push({
+          start: match.index,
+          end: match.index + match[0].length,
+          originalText: match[0],
+          category: "cliche",
+          severity: "major",
+          diagnostic: rule.diagnostic,
+        });
       }
     }
 
@@ -622,6 +643,56 @@ export class ProseStyleScanner {
       overflowPenalty;
     const aiToneScore = Math.min(100, Math.round(rawAiScore));
 
+    let redundantEmotionCueClusters = 0;
+    let denseDescriptionParagraphCount = 0;
+    let maxDenseDescriptionParagraphStreak = 0;
+    let currentDenseStreak = 0;
+    let paragraphCursor = 0;
+    for (const rawParagraph of text.split(/\n+/)) {
+      const paragraph = rawParagraph.trim();
+      const start = text.indexOf(rawParagraph, paragraphCursor);
+      paragraphCursor = start >= 0 ? start + rawParagraph.length : paragraphCursor;
+      if (!paragraph) continue;
+      const bodyCues = paragraph.match(
+        /冷汗|指节|骨节|瞳孔|喉结|喉头|呼吸|心跳|后背|青筋|颤抖|发抖|一滞|一紧|汗毛|鸡皮疙瘩/g,
+      )?.length ?? 0;
+      const hasPsychExplanation =
+        /心里|心中|内心|暗道|意识到|感觉到|感到|明白|知道/.test(paragraph);
+      const hasDialogue = /[“「"]/.test(paragraph);
+      if ((bodyCues >= 2 && hasPsychExplanation) || (bodyCues >= 3 && hasDialogue)) {
+        redundantEmotionCueClusters++;
+      }
+      if (bodyCues >= 3) {
+        offendingSpans.push({
+          start: Math.max(0, start),
+          end: Math.max(0, start) + rawParagraph.length,
+          originalText: paragraph,
+          category: "narrative_saturation",
+          severity: "minor",
+          diagnostic:
+            "同段叠加多组生理反应/情绪提示候选：请确认是否可用一个人物独特动作或一句对白替代，不要继续换皮堆叠",
+        });
+      }
+
+      const channels = new Set<string>();
+      if (/光|灯|影|颜色|黑|白|红|灰|昏黄|刺眼/.test(paragraph)) channels.add("visual");
+      if (/声|响|嗡|轰|吱|啪|刮|呜咽|安静|寂静/.test(paragraph)) channels.add("sound");
+      if (/味|气味|腥|香|臭|油烟/.test(paragraph)) channels.add("smell");
+      if (/冷|热|凉|烫|风|湿|汗|冰凉|滚烫/.test(paragraph)) channels.add("touch");
+      if (/指|手|眼|喉|胸|背|脸|嘴|膝|皮肤|身体/.test(paragraph)) channels.add("body");
+      if (hasPsychExplanation) channels.add("psych");
+      if (paragraph.length >= 70 && channels.size >= 3) {
+        denseDescriptionParagraphCount++;
+        currentDenseStreak++;
+        maxDenseDescriptionParagraphStreak = Math.max(
+          maxDenseDescriptionParagraphStreak,
+          currentDenseStreak,
+        );
+      } else {
+        currentDenseStreak = 0;
+      }
+    }
+
     offendingSpans.sort((a, b) => a.start - b.start);
 
     const summaryParts: string[] = [
@@ -633,6 +704,7 @@ export class ProseStyleScanner {
       `节奏分布：句长均值 ${Math.round(meanLength)}，标准差 ${sentenceLengthStdDev} | 对白占比 ${Math.round(
         dialogueRatio * 100,
       )}% | 单句成段率 ${Math.round(singleSentenceParagraphRatio * 100)}%`,
+      `详略候选：重复情绪线索 ${redundantEmotionCueClusters} 处 | 高密度描述段 ${denseDescriptionParagraphCount} 段（最长连续 ${maxDenseDescriptionParagraphStreak} 段，仅供语义复核，不直接等同于缺陷）`,
     ];
 
     return {
@@ -656,6 +728,9 @@ export class ProseStyleScanner {
       melodramaVerbPerThousandWords,
       metaLeakHits: metaHits.length,
       wordCountOverflowRatio,
+      redundantEmotionCueClusters,
+      denseDescriptionParagraphCount,
+      maxDenseDescriptionParagraphStreak,
       offendingSpans,
       summary: summaryParts.join("\n"),
     };

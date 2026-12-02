@@ -10,6 +10,7 @@ import type {
   BookEvaluationRunRecord,
   BookRoadmap,
   CanonSnapshotRecord,
+  CanonicalDetailLock,
   CanonicalVitalStatus,
   ChapterDigestRecord,
   ChapterMemoryProposal,
@@ -29,8 +30,12 @@ import type {
   FactTransitionProposal,
   ForeshadowingRecord,
   ForeshadowingUpdateProposal,
+  NextArcSteeringPatch,
+  NarrativeObligation,
+  QualityEcgPoint,
   TemporalFactRecord,
   TimelineEventRecord,
+  TropeFingerprintLedger,
   UniversalPredicate,
   VolumePlan,
   VolumeSummaryRecord,
@@ -351,6 +356,184 @@ export class NovelSqliteStore {
     return this.getSingleton<string[]>("pending_diegetic_bridges") ?? [];
   }
 
+  appendPendingDiegeticBridges(
+    bridges: string[],
+    asOfChapter: number,
+  ): string[] {
+    const cleanNew = bridges
+      .map((b) => b.trim())
+      .filter((b) => b.length >= 6);
+    if (cleanNew.length === 0) return this.getPendingDiegeticBridges();
+    const merged = Array.from(
+      new Set([...this.getPendingDiegeticBridges(), ...cleanNew]),
+    ).slice(-12);
+    this.setSingleton("pending_diegetic_bridges", merged, asOfChapter);
+    return merged;
+  }
+
+  getCanonicalDetailLocks(): CanonicalDetailLock[] {
+    const all =
+      this.getSingleton<CanonicalDetailLock[]>("canonical_detail_locks") ?? [];
+    return all.filter(
+      (lock) =>
+        lock.validToChapter === undefined &&
+        !lock.supersededBy &&
+        this.isObjectiveDetailFact(lock.detailFact),
+    );
+  }
+
+  private isObjectiveDetailFact(text: string): boolean {
+    const clean = text.trim();
+    if (clean.length < 4 || clean.length > 180) return false;
+    return !/(?:复读|套话|打卡|台词维度|扁平|明喻|修辞|文风|审美|机械动作|高频|用力过猛|悬念蒸发|烂尾|情感支付|叙事效率|同构拖延)/.test(
+      clean,
+    );
+  }
+
+  private normalizeEvidenceText(text: string): string {
+    return text.replace(/[\s“”"‘’'「」《》…—\-·,.，。！？；：]/g, "");
+  }
+
+  upsertCanonicalDetailLocks(
+    incoming: CanonicalDetailLock[],
+    asOfChapter: number,
+  ): CanonicalDetailLock[] {
+    const all =
+      this.getSingleton<CanonicalDetailLock[]>("canonical_detail_locks") ?? [];
+    const byId = new Map(all.map((lock) => [lock.lockId, { ...lock }]));
+    const activeByKey = new Map<string, CanonicalDetailLock>();
+    const makeKey = (l: CanonicalDetailLock): string =>
+      `${(l.subjectEntityId ?? l.subjectName).trim().toLowerCase()}::${l.category}`;
+    for (const lock of this.getCanonicalDetailLocks()) {
+      activeByKey.set(makeKey(lock), lock);
+    }
+
+    for (const candidate of incoming) {
+      const subject = candidate.subjectName.trim();
+      const fact = candidate.detailFact.trim();
+      const quote = candidate.evidenceQuote?.trim() ?? "";
+      const sourceChapter = Math.round(
+        candidate.validFromChapter ?? candidate.sourceChapter,
+      );
+      if (
+        subject.length < 2 ||
+        !this.isObjectiveDetailFact(fact) ||
+        quote.length < 4 ||
+        sourceChapter < 1
+      ) {
+        continue;
+      }
+      const source = this.getChapter(sourceChapter);
+      if (!source) continue;
+      const compactQuote = this.normalizeEvidenceText(quote);
+      const compactSource = this.normalizeEvidenceText(source.content);
+      if (compactQuote.length < 4 || !compactSource.includes(compactQuote)) {
+        continue;
+      }
+
+      const key = makeKey(candidate);
+      const previous = activeByKey.get(key);
+      const next: CanonicalDetailLock = {
+        ...candidate,
+        subjectName: subject,
+        detailFact: fact,
+        evidenceQuote: quote,
+        sourceChapter,
+        validFromChapter: sourceChapter,
+        updatedAt: Date.now(),
+      };
+      if (
+        previous &&
+        this.normalizeEvidenceText(previous.detailFact) ===
+          this.normalizeEvidenceText(fact)
+      ) {
+        continue;
+      }
+      if (previous) {
+        byId.set(previous.lockId, {
+          ...previous,
+          validToChapter: Math.max(previous.sourceChapter, sourceChapter - 1),
+          supersededBy: next.lockId,
+          updatedAt: Date.now(),
+        });
+      }
+      byId.set(next.lockId, next);
+      activeByKey.set(key, next);
+    }
+
+    const merged = Array.from(byId.values())
+      .sort((a, b) => a.sourceChapter - b.sourceChapter)
+      .slice(-80);
+    this.setSingleton("canonical_detail_locks", merged, asOfChapter);
+    return this.getCanonicalDetailLocks();
+  }
+
+  getNextArcSteeringPatch(): NextArcSteeringPatch | undefined {
+    return this.getSingleton<NextArcSteeringPatch>("next_arc_steering_patch");
+  }
+
+  getNarrativeObligations(): NarrativeObligation[] {
+    return (
+      this.getSingleton<NarrativeObligation[]>("narrative_obligations") ?? []
+    );
+  }
+
+  upsertNarrativeObligations(
+    incoming: NarrativeObligation[],
+    asOfChapter: number,
+  ): NarrativeObligation[] {
+    const byId = new Map(
+      this.getNarrativeObligations().map((item) => [item.obligationId, item]),
+    );
+    for (const obligation of incoming) {
+      const previous = byId.get(obligation.obligationId);
+      byId.set(obligation.obligationId, {
+        ...previous,
+        ...obligation,
+        updatedAt: Date.now(),
+      });
+    }
+    const merged = Array.from(byId.values())
+      .sort((a, b) => a.dueByChapter - b.dueByChapter)
+      .slice(-40);
+    this.setSingleton("narrative_obligations", merged, asOfChapter);
+    return merged;
+  }
+
+  saveNextArcSteeringPatch(
+    patch: NextArcSteeringPatch,
+    asOfChapter: number,
+  ): void {
+    this.setSingleton("next_arc_steering_patch", patch, asOfChapter);
+  }
+
+  getTropeFingerprintLedger(): TropeFingerprintLedger | undefined {
+    return this.getSingleton<TropeFingerprintLedger>("trope_fingerprint_ledger");
+  }
+
+  saveTropeFingerprintLedger(
+    ledger: TropeFingerprintLedger,
+    asOfChapter: number,
+  ): void {
+    this.setSingleton("trope_fingerprint_ledger", ledger, asOfChapter);
+  }
+
+  getQualityEcg(): QualityEcgPoint[] {
+    return this.getSingleton<QualityEcgPoint[]>("quality_ecg") ?? [];
+  }
+
+  appendQualityEcgPoint(
+    point: QualityEcgPoint,
+    asOfChapter: number,
+  ): QualityEcgPoint[] {
+    const existing = this.getQualityEcg().filter((p) => p.runId !== point.runId);
+    const updated = [...existing, point].sort(
+      (a, b) => a.chapterRange[0] - b.chapterRange[0] || a.createdAt - b.createdAt,
+    );
+    this.setSingleton("quality_ecg", updated, asOfChapter);
+    return updated;
+  }
+
   getScaleAlerts(): string[] {
     return this.getSingleton<string[]>("scale_alerts") ?? [];
   }
@@ -514,6 +697,52 @@ export class NovelSqliteStore {
       );
 
       return this.getChapter(chapterNumber);
+    });
+  }
+
+  /**
+   * Single-writer ACID transaction for Class-A surgical chapter repairs.
+   * Reads the authoritative chapter text inside the transaction, runs the pure patcher
+   * (e.g. `applySafeStyleReplacements`), and atomically updates `chapters.content`,
+   * `word_count`, `content_hash`, and `export_outbox` only when >= 1 patch succeeded.
+   */
+  applySurgicalChapterPatchInTx<
+    T extends { content: string; applied: unknown[] },
+  >(
+    chapterNumber: number,
+    patcher: (currentContent: string, chapter: ChapterRecord) => T,
+  ): { updatedChapter?: ChapterRecord; patchResult?: T } {
+    return this.withTransaction(() => {
+      const existing = this.getChapter(chapterNumber);
+      if (!existing) return {};
+      const patchResult = patcher(existing.content, existing);
+      if (
+        patchResult.applied.length === 0 ||
+        patchResult.content === existing.content
+      ) {
+        return { updatedChapter: existing, patchResult };
+      }
+
+      const cleanBody = patchResult.content.trim();
+      const newHash = sha256Hex(cleanBody);
+      this.db
+        .prepare(
+          "UPDATE chapters SET content = ?, word_count = ?, content_hash = ? WHERE chapter_number = ?",
+        )
+        .run(cleanBody, cleanBody.length, newHash, chapterNumber);
+
+      const padded = String(chapterNumber).padStart(4, "0");
+      this.commitCoordinator.enqueueOutboxInTx(
+        "chapter",
+        String(chapterNumber),
+        `chapters/chapter-${padded}.md`,
+        `# 第${chapterNumber}章 ${existing.title}\n\n${cleanBody}\n`,
+      );
+
+      return {
+        updatedChapter: this.getChapter(chapterNumber),
+        patchResult,
+      };
     });
   }
 

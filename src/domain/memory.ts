@@ -182,6 +182,8 @@ export interface StateDeltaSpec {
   irreversibility: DeltaIrreversibility;
   costOrTrigger: string;
   source?: ProvenanceTag;
+  /** Scene indexes that must actually execute this delta, not merely mention it in planning. */
+  realizedBySceneIndexes?: number[];
 }
 
 export interface ObservedStateDelta {
@@ -418,6 +420,8 @@ export interface ChapterOutlineCard {
   revealTopicKey?: string;
   /** Explicit flag indicating a key character dilemma/turning point warranting P2 CharacterChoiceSimulation */
   requiresCharacterSim?: boolean;
+  obligationIds?: string[];
+  obligationResolutionNotes?: string[];
 }
 
 export interface AuthorProfile {
@@ -705,6 +709,8 @@ export interface ReaderLoadBudget {
   maxNewCoreClues: number;
   maxExplicitDeductionsPerScene: number;
   maxDecorativeNumbers: number;
+  maxRedundantEmotionCues?: number;
+  maxFullDescriptionParagraphStreak?: number;
   consecutiveHighIntensityChapters: number;
   mustInsertSequel: boolean;
   confirmedRevealsDoNotReplay: string[];

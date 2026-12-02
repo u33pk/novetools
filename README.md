@@ -117,3 +117,5 @@ src/
 - [`docs/10-three-track-narrative-engine.md`](docs/10-three-track-narrative-engine.md) — 三轨叙事引擎（P0~P2）、System One 语义决策层与 v6.5 补丁规范
 - [`docs/11-v7-scale-parallelism-and-systemone-roadmap.md`](docs/11-v7-scale-parallelism-and-systemone-roadmap.md) — v7 演进规划：流水线并行提速（`P-1~P-4`）、System One 进阶扩展（`S-1~S-5`）与 1000 章分形规模底座（**已实施**）
 - [`docs/12-benchmark-test-prompts.md`](docs/12-benchmark-test-prompts.md) — 全系十题多线复杂压测考题库（涵盖 `T-01 ~ T-10`，含科幻 28 星系峰会、APT 赛博朋克、搜打撤快穿、规则怪谈、论道修仙、洪荒封神同人、双时钟世代飞船与空气系轻小说）
+- [`docs/13-director-brief-gate-validation.md`](docs/13-director-brief-gate-validation.md) — DirectorBriefGate 实测复核、误报修复、三模型两章对照与 Director 保留/换型依据
+- [`docs/14-director-challenge.md`](docs/14-director-challenge.md) — 高风险章“主 Director + 挑战者”机制、字段验真、有限预算，以及六章 A/B 实测成本与默认关闭结论

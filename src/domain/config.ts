@@ -129,6 +129,14 @@ export interface GenesisConfig {
   sampleProseWordRange: [number, number];
 }
 
+export interface DirectorChallengeConfig {
+  enabled: boolean;
+  challenger?: RoleModelProfile;
+  reviewer?: RoleModelProfile;
+  candidateTimeoutMs?: number;
+  maxModelCalls?: number;
+}
+
 export interface NoveConfig {
   version: 1;
   project: ProjectMetaConfig;
@@ -139,5 +147,6 @@ export interface NoveConfig {
   decision?: DecisionConfig;
   evaluation?: EvaluationConfig;
   budgets: ContextAndPipelineBudgets;
+  directorChallenge?: DirectorChallengeConfig;
   genesis?: GenesisConfig;
 }

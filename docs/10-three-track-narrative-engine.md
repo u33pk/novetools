@@ -232,3 +232,71 @@ seeded（已埋下）
      - `called_by_peers` 类外号只能从对手挑衅、队友吐槽或背后议论的**真实台词**里自然喊出来；
      - `earned_in_scene` 类外号必须在某场具体高光或社死名场面（如怕脏踩塌机关、扛盾砸飞刺客顺手摸零件）发生后，**由在场人物起哄当场喊出来**；
      - `Extractor` 监测到正文中某角色在台词里获得了明确且被沿用的新外号后，自动将其追加写入该实体的 `aliases`，供后续章节其他角色自然称呼，形成真正的长程记忆点。
+
+---
+
+## 9. 叙事指纹冷却与分镜详略规划（代码已实施 · Ch.28 已恢复提交，完整六章验收仍未通过）
+
+> 对应核心代码：`src/domain/pipeline.ts`（`SceneDescriptionPlan`）、`src/agents/roles/chapter-roles.ts`（Director / L2 单场景修复）、`src/context/memo-renderer.ts`、`src/decision/provider.ts`、`src/quality/style-metrics.ts`。
+
+### 9.1 从口癖字符串升级为三层叙事指纹
+
+T-04 v2 证明“完整短语禁用 + 局部近义替换”会诱发 `死死盯着 → 死死咬住`、`翻江倒海 → 喉结滚动 + 指节发白` 等换皮。现统一拆为：
+
+1. **形态族候选**：如 `死死+动词`、`指节/骨节+发白`、`头/眼皮+没抬`，只由确定性扫描生成候选，不直接决定删除。
+2. **语义功能**：由 System One 判断是否仍在“用通用生理反应替代独特人物反应”“用同一功能台词消解情绪”，并检查是否带来新信息、新代价、关系变化或不同结果。
+3. **场景结构**：以“参与者 + 触发 + 应对 + 情绪功能”识别同构桥段；同一人物、道具或习惯允许作为有效 callback，禁止的是无新增效果的机械复读。
+
+**Writer 不再接收全书原始禁词表**，只接收当前场景的结构避重与必须产生的新效果；词根族、逐句冷却和语义复核放在后置 `StyleScanner / Auditor`，防止禁词本身诱导换皮。
+
+### 9.2 `SceneDescriptionPlan`：先决定不写什么，再决定怎么写
+
+每个 `SceneBeat` 必须包含：
+
+```ts
+interface SceneDescriptionPlan {
+  descriptionMode: "close_up" | "selective" | "skeletal" | "ellipsis";
+  focalDetail?: string;                 // 本镜唯一允许放大的叙事焦点
+  readerCanInfer: string[];             // 读者已知/可推断，禁止再解释
+  mustRemainUnsaid: string[];           // 必须保留的情绪/关系空白
+  offscreenEvents?: string[];           // 可省略的过程
+  stopWhen: string;                     // 达到什么动作/信息立即收镜
+  maxDetailClusters?: number;           // 软预算，非形容词硬指标
+  maxFullDescriptionParagraphStreak?: number;
+}
+```
+
+- `close_up`：只用于决定性动作、独特物件或不可逆人物转变，允许慢写；
+- `selective`：常规戏只保留一个改变画面、行动或关系的细节；
+- `skeletal`：过渡、已知舞台、重复动作只写动作骨架；
+- `ellipsis`：读者可推断的过程、情绪或结果允许整段省略。
+
+留白**不是**“再补旧物、停顿和生理动作”，而是可以不写。达到 `stopWhen` 后立即收镜，不补环境余韵、意义总结或同义心理说明。字数区间不得迫使 Writer 给每个动作补声音、给每个物件补材质、给每种情绪补生理反应。
+
+### 9.3 详略候选指标与语义复核
+
+纯代码只输出 `redundantEmotionCueClusters`、`denseDescriptionParagraphCount`、`maxDenseDescriptionParagraphStreak` 等**候选信号**，不把短文本或低形容词数直接判为优秀。System One 进一步判断：细节是否改变画面/行动/关系、是否侵占读者推断空间、是否有效省略。盲审 Rubric 同时奖励有效留白和决定性特写，惩罚叙事饱和与换皮复读，禁止设置可被刷分的“留白率”。
+
+### 9.4 L1 / L2 / L3 分级修复
+
+- **L1 客观字面修复**：左右、数字、颜色、明确物理事实，走窄补丁 + 上下文/语义复查；
+- **L2 单场景文学修复**：换皮口癖、叙事饱和、人物反应扁平，只替换对应 `sceneIndex` 的连续原文区间，保留其余场景；
+- **L3 结构重规划**：跨章吞悬念、时间线断裂、核心因果错误，走 `PLANNING_BEAT` 或受控回滚。
+
+`MINOR_REVISION` 不再默认整章重吐。`AuditViolation.repairScope` 显式区分 `objective_patch / single_scene / structural_replan`；核心 Delta 未发生、标题动作链缺环、跨场景因果/空间断裂，或正文低于目标下限 20% 以上时，直接走 L3，禁止先浪费三轮局部补丁。只有 minor 问题时，局部预算耗尽后进入 `NEEDS_HUMAN`，不得升级为整章重排。
+
+`revisionCount / replanCount` 为全章累计预算，重规划和人工闸门均不得清零。每轮审校保存 `candidateHistory`，进入人工闸门恢复最佳候选；预算耗尽的自动重试必须失败，不得以“再生成一版”覆盖近通过稿。
+
+### 9.5 DirectorBriefGate：分镜动作链先于正文验收
+
+在 `PLANNING_BEAT` 与 `COMPILING_CONTEXT` 之间加入 `VALIDATING_BRIEF`。Director 必须为每个 `plannedDelta` 指定 `realizedBySceneIndexes`，并仅用 1~3 个 `SceneAction` 描述每镜承重不可逆动作：`conceal / destroy / injure / transfer / inspect / send / disclose`。动作与 `fulfillsDeltaIds`、`fulfillsObligationIds` 建立双向映射；这些结构只用于后台验证，Writer 仍接收自然语言备忘录。
+
+门禁分三层：Schema/Delta 完整性、Canon/身体部位/物品位置/知识边界/伏笔窗口/到期余波的确定性检查，以及少量 System One 语义复核。严禁只用题材正则猜语义，也禁止把“与参考分镜不同”直接判为失败；合理三轨覆盖通过 `contractOverrideReason` 放行。
+
+宿主冷却雷达只由 `ContextCompiler` 统一计算并必须豁免人物名，Director 不能追加自造禁词或把高频人物变成禁入实体。`injure` 按受伤 `targetId` 校验身体锁，物品的移交/藏匿必须匹配已知来源位置。`deferredObligations` 先归一化为 `obligationId`，真实到期欠账只能由受影响人物的场景或同 ID 合法延期处理；非台账剧情桥承接意图只记 minor，不能抵销到期欠账。
+
+System One 结果必须保存 `semanticReviewStatus / semanticSignals`。`completed` 且无高置信告警不代表空间、权限、多人余波或未来身体事实已被充分验证；这些剩余边界和两章三模型实测见 `docs/13-director-brief-gate-validation.md`。
+
+`briefRepairCount` 最多 2 次，结构重排继续消费全章累计 `replanCount`，均不得重置。每次保存 `BriefCandidateSnapshot`，预算耗尽恢复最佳分镜候选并进入 `NEEDS_HUMAN`，**禁止近似放行给 Writer 或生成 Canon**。
+
+所有修复在落库前必须重新执行风格/语义检查、`Extractor + Verifier`，并复用 `CanonCommitCoordinator.commitChapterRun` 在单事务内同步正文、时序事实、摘要与 Outbox；校验失败即放弃，严禁只改 `content_hash` 造成正文与记忆脱节。

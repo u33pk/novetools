@@ -161,6 +161,18 @@ export class IsolatedRoleAgentRunner {
     return this.chapter.runStyleEditor(...args);
   }
 
+  runSurgicalDetailRepair(
+    ...args: Parameters<ChapterProductionRoles["runSurgicalDetailRepair"]>
+  ): ReturnType<ChapterProductionRoles["runSurgicalDetailRepair"]> {
+    return this.chapter.runSurgicalDetailRepair(...args);
+  }
+
+  runLocalizedSceneRepair(
+    ...args: Parameters<ChapterProductionRoles["runLocalizedSceneRepair"]>
+  ): ReturnType<ChapterProductionRoles["runLocalizedSceneRepair"]> {
+    return this.chapter.runLocalizedSceneRepair(...args);
+  }
+
   runAuditor(
     ...args: Parameters<ChapterProductionRoles["runAuditor"]>
   ): ReturnType<ChapterProductionRoles["runAuditor"]> {

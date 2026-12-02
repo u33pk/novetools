@@ -1,9 +1,11 @@
 import type {
   ActiveIndexSnapshot,
   AuthorProfile,
+  CanonicalDetailLock,
   ChapterBrief,
   ChapterRecord,
   EntityTemporalView,
+  NextArcSteeringPatch,
   StageLocationSpec,
   TimeHorizonSpec,
 } from "../domain/index.js";
@@ -152,6 +154,10 @@ export interface WriterMemoRenderParams {
   isCharacterEntity: (id: string) => boolean;
   /** Optional multi-hop parent hierarchy resolver (`belongs_to` / `part_of`) */
   resolveHierarchyPath?: (entityId: string) => string[];
+  /** Book-level immutable fine-grained physical detail locks pinned by incremental blind evaluation */
+  canonicalDetailLocks?: CanonicalDetailLock[];
+  /** Feed-forward steering patch from prior arc incremental blind evaluation */
+  nextArcSteeringPatch?: NextArcSteeringPatch;
 }
 
 /**
@@ -258,7 +264,7 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
             `- 本章叙事视角 (POV)：由【${resolveName(pov.povEntityId)}】主视角推进（模式：${pov.povMode}${pov.reason ? `，用途：${pov.reason}` : ""}）`,
           ]
         : []),
-      `- 建议正文字数：${brief.chapterTarget.targetWordRange[0]} ~ ${brief.chapterTarget.targetWordRange[1]} 字（中心目标约 ${targetMidWords} 字；靠对话交锋、具体小动作与留白撑足戏份，严禁靠心理独白和景物凑字数）`,
+      `- 建议正文字数：${brief.chapterTarget.targetWordRange[0]} ~ ${brief.chapterTarget.targetWordRange[1]} 字（中心目标约 ${targetMidWords} 字；完成既定分镜和状态变化即可收束，**严禁为达到字数给动作补声音、给物品补材质、给情绪补生理反应或给对白补心理解释**）`,
       `- 节奏基调：${brief.chapterTarget.pacingGoal}${brief.chapterTarget.pacingRole ? `（节拍角色：${brief.chapterTarget.pacingRole}）` : ""}`,
       ...(brief.chapterTarget.primaryExperienceGoal
         ? [
@@ -329,8 +335,22 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
         .filter(isCharacterEntity)
         .filter((id) => !focusIds.includes(id));
       const sceneStage = stageCatalogById.get(s.locationId);
+      const dp = s.descriptionPlan;
+      const modeDirective: Record<string, string> = {
+        close_up: "【决定性特写】仅围绕 focalDetail 放慢并聚焦，允许丰富描写，但不得平均描写所有物件和动作。",
+        selective: "【精选细节】只保留 1 个能改变画面、行动或关系的细节，其余用动作和对白推进。",
+        skeletal: "【骨架略写】这是过渡/已知场景，只写动作骨架与必要信息，不写装饰性环境、材质和生理反应。",
+        ellipsis: "【省略留白】读者可以推断的过程、情绪或结果直接省略；可以不解释、不补心理、不补环境，甚至整段不写。",
+      };
+      const descriptionMode = dp?.descriptionMode ?? "selective";
       memoLines.push(
-        `#### 分镜 ${idx + 1}：${resolveName(s.locationId)}${s.dramaticFocusZone ? ` · 焦点区【${s.dramaticFocusZone}】` : ""}（建议篇幅约 ${sceneWords} 字）`,
+        `#### 分镜 ${idx + 1}：${resolveName(s.locationId)}${s.dramaticFocusZone ? ` · 焦点区【${s.dramaticFocusZone}】` : ""}（建议篇幅约 ${sceneWords} 字；完成本镜目标即可提前收镜）`,
+        `- 本镜详略模式（${descriptionMode}）：${modeDirective[descriptionMode]}`,
+        ...(dp?.focalDetail ? [`- 唯一允许放大的叙事焦点：${dp.focalDetail}`] : []),
+        ...(dp?.readerCanInfer?.length ? [`- 读者已知/可推断，正文不得再解释：${dp.readerCanInfer.join("；")}`] : []),
+        ...(dp?.mustRemainUnsaid?.length ? [`- 必须保留的空白（不得用动作、生理反应或旁白变相说破）：${dp.mustRemainUnsaid.join("；")}`] : []),
+        ...(dp?.offscreenEvents?.length ? [`- 可直接省略的过程：${dp.offscreenEvents.join("；")}`] : []),
+        ...(dp?.stopWhen ? [`- 收镜硬条件：${dp.stopWhen}。到达此点立即停，不补意义总结或环境余韵。`] : []),
         ...(s.primaryExperienceGoal
           ? [`- 本镜唯一前台主导任务：${s.primaryExperienceGoal}`]
           : []),
@@ -465,6 +485,19 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
       memoLines.push("");
     }
 
+    const detailLocks = params.canonicalDetailLocks ?? [];
+    if (detailLocks.length > 0) {
+      memoLines.push(
+        "### 5.6 书级细粒度物理细节钉子（CanonicalDetailLocks · 严禁写反左右手/伤位/楼层/硬数字/道具状态！）",
+      );
+      for (const lock of detailLocks.slice(0, 24)) {
+        memoLines.push(
+          `- 【${lock.subjectName}】（${lock.category} · Ch.${lock.sourceChapter}确立）：${lock.detailFact}`,
+        );
+      }
+      memoLines.push("");
+    }
+
     // 6. Render repetitionGuard & recentResolvedProblems directly into authorSceneMemo
     const rg = brief.repetitionGuard;
     const hasGuardItems =
@@ -473,6 +506,7 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
       (rg?.recentTropeTagsToAvoid?.length ?? 0) > 0 ||
       (rg?.cooledMotifLabels?.length ?? 0) > 0 ||
       (rg?.bannedActionTags?.length ?? 0) > 0 ||
+      (params.nextArcSteeringPatch?.bannedFormulaLoops?.length ?? 0) > 0 ||
       (activeIndex.recentResolvedProblems?.length ?? 0) > 0 ||
       (activeIndex.confirmedReveals?.length ?? 0) > 0 ||
       (activeIndex.expiredTimedRuleAlerts?.length ?? 0) > 0;
@@ -493,24 +527,13 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
           `- 本章收尾避重（近期已用过以下章末定格，请换不同情绪或行动落点）：${rg.recentEndingHooksToAvoid.join("；")}`,
         );
       }
-      if (rg?.cooledMotifLabels?.length) {
-        const replacements = (authorProfile?.motifBudget ?? [])
-          .filter((m) => rg.cooledMotifLabels!.includes(m.label))
-          .flatMap((m) => m.alternativePool);
+      const structuralAvoids = [
+        ...(rg?.recentTropeTagsToAvoid ?? []).slice(0, 2),
+        ...(params.nextArcSteeringPatch?.bannedFormulaLoops ?? []).slice(0, 2),
+      ];
+      if (structuralAvoids.length > 0) {
         memoLines.push(
-          `- 处于冷却期的道具/天气意象（本章请勿再写）：[${rg.cooledMotifLabels.join("、")}]${
-            replacements.length > 0
-              ? ` -> 推荐改用新鲜生活细节：[${replacements.slice(0, 5).join("、")}]`
-              : ""
-          }`,
-        );
-      }
-      const recurringTicBans = (rg?.overusedPhrasesToBan ?? []).filter((p) =>
-        p.includes("高频打卡"),
-      );
-      if (recurringTicBans.length > 0) {
-        memoLines.push(
-          `- 【人物招牌道具/动作口癖冷却禁令（严禁每章机械打卡报幕！）】：${recurringTicBans.join("；")}`,
+          `- 【结构避重，不是禁词表】以下叙事功能已经用老：${structuralAvoids.join("；")}。若本章必须再涉及同一人物/道具，必须带来新信息、新代价、关系变化或不同结果；否则直接省略，**不要只换近义词、动作或明喻重写一遍。**`,
         );
       }
       if (activeIndex.recentResolvedProblems?.length) {

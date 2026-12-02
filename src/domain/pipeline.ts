@@ -1,3 +1,4 @@
+import type { RoleModelProfile } from "./config.js";
 import type {
   ActiveIndexSnapshot,
   AftershockDebt,
@@ -157,6 +158,8 @@ export type BlueprintRunStage =
 export type ChapterRunStage =
   | "CREATED"
   | "PLANNING_BEAT"
+  | "VALIDATING_BRIEF"
+  | "SELECTING_BRIEF"
   | "COMPILING_CONTEXT"
   | "DRAFTING"
   | "STYLE_SCANNING"
@@ -375,8 +378,42 @@ export interface CharacterChoiceSimResult {
   unspokenLine: string;
 }
 
+export interface SceneDescriptionPlan {
+  descriptionMode: "close_up" | "selective" | "skeletal" | "ellipsis";
+  focalDetail?: string;
+  readerCanInfer: string[];
+  mustRemainUnsaid: string[];
+  offscreenEvents?: string[];
+  stopWhen: string;
+  maxDetailClusters?: number;
+  maxFullDescriptionParagraphStreak?: number;
+}
+
+export type SceneActionType =
+  | "conceal"
+  | "destroy"
+  | "injure"
+  | "transfer"
+  | "inspect"
+  | "send"
+  | "disclose";
+
+export interface SceneAction {
+  actionId?: string;
+  type: SceneActionType;
+  actorId: string;
+  targetId: string;
+  fromLocationId?: string;
+  toLocationId?: string;
+  bodyFacet?: string;
+  knowledgeKey?: string;
+  recipientIds?: string[];
+  fulfillsDeltaIds?: string[];
+}
+
 export interface SceneBeat {
   sceneIndex: number;
+  descriptionPlan?: SceneDescriptionPlan;
   locationId: string;
   /** Optional focal sub-zone / agenda stage inside an anchored arena */
   dramaticFocusZone?: string;
@@ -398,6 +435,9 @@ export interface SceneBeat {
   underlyingTruth?: string;
   characterMotivations?: CharacterMotivation[];
   targetWordsEstimated?: number;
+  actions?: SceneAction[];
+  fulfillsDeltaIds?: string[];
+  fulfillsObligationIds?: string[];
 }
 
 export interface ForeshadowingDirectiveItem {
@@ -413,6 +453,7 @@ export interface ForeshadowingDirectiveItem {
 }
 
 export interface EpistemicBoundaryRule {
+  secretId?: string;
   secretSummary: string;
   knownByEntityIds: string[];
   unknownToEntityIds: string[];
@@ -476,6 +517,13 @@ export interface ChapterBrief {
     scenes: SceneBeat[];
   };
   plannedDeltas?: StateDeltaSpec[];
+  addressedObligationIds?: string[];
+  contractOverrideReason?: string;
+  deferredObligations?: Array<{
+    obligationId: string;
+    reason: string;
+    carryToChapter: number;
+  }>;
   emotionTarget?: ChapterEmotionTarget;
   stageId?: string;
   signatureActions?: string[];
@@ -517,6 +565,7 @@ export interface OffendingSpan {
     | "low_dialogue"
     | "structural_pacing"
     | "modifier_overload"
+    | "narrative_saturation"
     | "intensifier_overload"
     | "meta_leak"
     | "word_count_overflow";
@@ -547,6 +596,9 @@ export interface ProseQualityReport {
   wordCountOverflowRatio?: number;
   semanticAuditorHints?: string[];
   semanticNaturalnessScore?: number;
+  redundantEmotionCueClusters?: number;
+  denseDescriptionParagraphCount?: number;
+  maxDenseDescriptionParagraphStreak?: number;
   /** S-1: per-chunk dramatic rhythm labels from System One */
   scenePacingSequence?: string[];
   /** S-1: alert triggered when >= 3 consecutive chunks stall in stagnant_bickering */
@@ -584,12 +636,18 @@ export type AuditViolationCategory =
   | "pacing_or_cliche"
   | "scale_inflation";
 
+export type AuditRepairScope =
+  | "objective_patch"
+  | "single_scene"
+  | "structural_replan";
+
 export interface AuditViolation {
   category: AuditViolationCategory;
   severity: "blocker" | "major" | "minor";
   locationHint: string;
   description: string;
   fixInstruction: string;
+  repairScope?: AuditRepairScope;
 }
 
 export interface AuditReport {
@@ -711,6 +769,131 @@ export interface CompiledContextBundle {
   estimatedTokens: number;
 }
 
+export interface BriefGateViolation {
+  code: string;
+  severity: "blocker" | "major" | "minor";
+  repairScope: AuditRepairScope;
+  path: string;
+  message: string;
+  suggestion: string;
+}
+
+export interface BriefGateReport {
+  passed: boolean;
+  violations: BriefGateViolation[];
+  semanticAlerts: string[];
+  semanticReviewStatus?: "not_run" | "unavailable" | "completed";
+  semanticSignals?: Record<string, number>;
+  checkedAt: number;
+}
+
+export interface BriefCandidateSnapshot {
+  capturedAt: number;
+  repairCount: number;
+  replanCount: number;
+  brief: ChapterBrief;
+  report: BriefGateReport;
+}
+
+export interface DirectorChallengeRiskProfile {
+  triggered: boolean;
+  reasons: string[];
+  dueAftershockCount: number;
+  irreversibleDeltaCount: number;
+  parallelPov: boolean;
+  complexSecrets: boolean;
+  climaxOrExit: boolean;
+}
+
+export type DirectorCandidateRole = "main" | "challenger";
+export type DirectorCandidateStatus =
+  | "pending"
+  | "generated"
+  | "gate_failed"
+  | "repairing"
+  | "passed"
+  | "rejected"
+  | "error";
+
+export interface DirectorCandidateUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  costFromProvider: boolean;
+}
+
+export interface DirectorReviewViolation extends BriefGateViolation {
+  evidence: string;
+}
+
+export interface DirectorCandidateReviewReport {
+  passed: boolean;
+  violations: DirectorReviewViolation[];
+  discardedClaims: string[];
+  reviewerProvider: string;
+  reviewerModelId: string;
+  checkedAt: number;
+}
+
+export interface DirectorCandidateRecord {
+  candidateId: string;
+  role: DirectorCandidateRole;
+  provider: string;
+  modelId: string;
+  profile?: RoleModelProfile;
+  status: DirectorCandidateStatus;
+  brief?: ChapterBrief;
+  gateReport?: BriefGateReport;
+  reviewReport?: DirectorCandidateReviewReport;
+  reviewError?: string;
+  pendingRequest?: { fresh: boolean; feedback?: string };
+  briefCandidateHistory: BriefCandidateSnapshot[];
+  briefRepairCount: number;
+  replanCount: number;
+  modelCalls: number;
+  directorCalls: number;
+  reviewCalls: number;
+  latencyMs: number;
+  reviewLatencyMs: number;
+  usage: DirectorCandidateUsage;
+  directorUsage: DirectorCandidateUsage;
+  reviewUsage: DirectorCandidateUsage;
+  lastError?: string;
+}
+
+export interface DirectorChallengeSelection {
+  decision: "KEEP_MAIN" | "ADOPT_CHALLENGER" | "REPAIR_SELECTED" | "NEEDS_HUMAN";
+  winnerCandidateId?: string;
+  reason: string;
+  evidence: string[];
+  degraded: boolean;
+}
+
+export interface DirectorChallengeRunRecord {
+  inputHash: string;
+  reviewerProfile?: RoleModelProfile;
+  risk: DirectorChallengeRiskProfile;
+  status: "active" | "selected" | "exhausted";
+  candidates: DirectorCandidateRecord[];
+  selection?: DirectorChallengeSelection;
+  selectionRepairCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChapterCandidateSnapshot {
+  capturedAt: number;
+  revisionCount: number;
+  replanCount: number;
+  brief: ChapterBrief;
+  draft: ChapterDraftPayload;
+  styleQualityReport?: ProseQualityReport;
+  auditReport: AuditReport;
+}
+
 export interface ChapterRunRecord {
   runId: string;
   chapterNumber: number;
@@ -718,7 +901,9 @@ export interface ChapterRunRecord {
   arcId: string;
   stage: ChapterRunStage;
   lastActiveStage?: ChapterRunStage;
+  /** Cumulative across local repairs, replans, and human gates; never reset to reopen budget. */
   revisionCount: number;
+  /** Cumulative across local repairs, replans, and human gates; never reset to reopen budget. */
   replanCount: number;
   extractRepairCount?: number;
   characterChoiceSims?: CharacterChoiceSimResult[];
@@ -732,6 +917,15 @@ export interface ChapterRunRecord {
   auditReport?: AuditReport;
   memoryProposal?: ChapterMemoryProposal;
   verificationResult?: VerificationResult;
+  candidateHistory?: ChapterCandidateSnapshot[];
+  briefCandidateHistory?: BriefCandidateSnapshot[];
+  briefGateReport?: BriefGateReport;
+  briefRepairCount?: number;
+  directorChallenge?: DirectorChallengeRunRecord;
+  directorFeedback?: string;
+  directorModelCalls?: number;
+  directorLatencyMs?: number;
+  directorUsage?: DirectorCandidateUsage;
   lastError?: string;
   createdAt: number;
   updatedAt: number;

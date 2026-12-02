@@ -1,7 +1,12 @@
 import type {
   BookEvaluationRunRecord,
+  CanonicalDetailLock,
   EvaluationRunStage,
+  NextArcSteeringPatch,
+  NarrativeObligation,
+  QualityEcgPoint,
   RunBookEvaluationOptions,
+  TropeFingerprintLedger,
 } from "./evaluation.js";
 import type {
   ActiveIndexSnapshot,
@@ -276,9 +281,21 @@ export interface EvaluationControllerFacade {
   runBookEvaluation(
     options?: RunBookEvaluationOptions,
   ): Promise<BookEvaluationRunRecord>;
+  runArcEvaluation(options?: {
+    chapterRange?: [number, number];
+    arcId?: string;
+    triggerReason?: "manual" | "arc_end" | "batch_complete" | "cli";
+    enableSurgicalRepair?: boolean;
+    skipLayer2?: boolean;
+  }): Promise<BookEvaluationRunRecord>;
   getEvaluationRun(runId: string): BookEvaluationRunRecord | undefined;
   listEvaluationRuns(): BookEvaluationRunRecord[];
   getLatestEvaluationRun(): BookEvaluationRunRecord | undefined;
+  getCanonicalDetailLocks(): CanonicalDetailLock[];
+  getNextArcSteeringPatch(): NextArcSteeringPatch | undefined;
+  getNarrativeObligations(): NarrativeObligation[];
+  getQualityEcg(): QualityEcgPoint[];
+  getTropeFingerprintLedger(): TropeFingerprintLedger | undefined;
 }
 
 export interface NovelEngineHost {

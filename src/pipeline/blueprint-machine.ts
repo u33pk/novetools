@@ -926,6 +926,43 @@ export class BlueprintStateMachine {
         )
         .join(" | ");
       if (attempt === 3) {
+        // Deterministic safe self-healing for pure jump-seam closure leftovers (e.g. across parallel_cutaway)
+        const unclosedJumpBlockers = repairViolations.filter(
+          (v) => v.ruleId === "TIME_JUMP_UNCLOSED_PREV_HOOK" && v.chapterNumber,
+        );
+        if (
+          unclosedJumpBlockers.length > 0 &&
+          unclosedJumpBlockers.length === repairViolations.length
+        ) {
+          const fixChNums = new Set(
+            unclosedJumpBlockers.map((v) => v.chapterNumber!),
+          );
+          const healedCards = cards.map((c) =>
+            fixChNums.has(c.chapterNumber)
+              ? { ...c, endingMode: "quiet_cut" as const }
+              : c,
+          );
+          const recheck = checkOutlineDryRun(
+            healedCards,
+            draft.arcPlans.slice(0, 2),
+            template,
+            {
+              maxConsecutiveSameStage,
+              stagePolicy:
+                draft.authorProfile.stagePolicy ??
+                template.structuralRules.stagePolicy,
+              motifBudget: draft.authorProfile.motifBudget,
+              leadEntityIds: leadIds,
+            },
+          );
+          recheck.attempts = attempt;
+          if (recheck.passed) {
+            run.dryRunCards = healedCards;
+            run.dryRunReport = recheck;
+            this.store.saveBlueprintRun(run);
+            return;
+          }
+        }
         throw new Error(
           `大纲预演门禁连续 3 轮未通过：${repairViolations.map((v) => v.message).join("；")}`,
         );

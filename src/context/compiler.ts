@@ -5,6 +5,7 @@ import type {
   ContextAndPipelineBudgets,
   EntityTemporalView,
   ProtectedSurvivalAnchor,
+  RepetitionGuardReport,
 } from "../domain/index.js";
 import type { MemoryService } from "../memory/index.js";
 import { computeRuntimeOutlineGuards } from "../outline/index.js";
@@ -311,6 +312,7 @@ export class ContextCompiler {
     invariantsSection: string;
     activeIndexSection: string;
     userPrompt: string;
+    repetitionGuard: RepetitionGuardReport;
   } {
     const prevChNum = targetChapterNumber - 1;
     const invariantsSection = this.renderPinnedInvariantsSection();
@@ -360,6 +362,41 @@ export class ContextCompiler {
     });
     const dormantAlerts = this.memory.detectDormantForeshadowing(prevChNum);
     const pendingBridges = this.memory.store.getPendingDiegeticBridges();
+    const steeringPatch = this.memory.store.getNextArcSteeringPatch();
+    const canonicalDetailLocks = this.memory.store.getCanonicalDetailLocks();
+    const narrativeObligations = this.memory.store
+      .getNarrativeObligations()
+      .filter(
+        (o) =>
+          o.status === "open" ||
+          o.status === "scheduled" ||
+          o.status === "addressed",
+      );
+
+    if (steeringPatch?.extraCooledPhrases?.length) {
+      const entityNameSet = knownEntityNames
+        .map((n) => n.trim())
+        .filter((n) => n.length >= 2);
+      const safeExtraCooled = steeringPatch.extraCooledPhrases.filter(
+        (phrase) =>
+          phrase.length >= 2 &&
+          !entityNameSet.some(
+            (en) => phrase === en || phrase.includes(en) || en.includes(phrase),
+          ),
+      );
+      repetitionGuard.cooledMotifLabels = Array.from(
+        new Set([
+          ...(repetitionGuard.cooledMotifLabels ?? []),
+          ...safeExtraCooled,
+        ]),
+      ).slice(0, 18);
+      repetitionGuard.overusedPhrasesToBan = Array.from(
+        new Set([
+          ...(repetitionGuard.overusedPhrasesToBan ?? []),
+          ...safeExtraCooled.map((p) => `跨幕盲审高频打卡冷却：「${p}」`),
+        ]),
+      ).slice(0, 18);
+    }
 
     const arcEmotionTarget = arcPlan?.emotionCurve?.find(
       (e) => e.chapterNumber === targetChapterNumber,
@@ -394,6 +431,8 @@ export class ContextCompiler {
       maxNewCoreClues: 1,
       maxExplicitDeductionsPerScene: 1,
       maxDecorativeNumbers: 0,
+      maxRedundantEmotionCues: 1,
+      maxFullDescriptionParagraphStreak: 2,
       consecutiveHighIntensityChapters: consecutiveHighIntensity,
       mustInsertSequel,
       confirmedRevealsDoNotReplay:
@@ -679,10 +718,72 @@ export class ContextCompiler {
       );
     }
 
+    if (
+      steeringPatch &&
+      (steeringPatch.bannedFormulaLoops.length > 0 ||
+        steeringPatch.staleThreadReminders.length > 0 ||
+        steeringPatch.extraCooledPhrases.length > 0)
+    ) {
+      promptLines.push(
+        "",
+        "【跨幕异构外脑纠偏令 (NextArcSteeringPatch —— 必须在本章分镜落实，禁止沿用上幕审疲套路！）】",
+        ...(steeringPatch.bannedFormulaLoops.length > 0
+          ? [
+              `- 本幕禁止复演的同构剧情/劝降/对峙公式（必须换招或升级策略）：${steeringPatch.bannedFormulaLoops.join("；")}`,
+            ]
+          : []),
+        ...(steeringPatch.staleThreadReminders.length > 0
+          ? [
+              `- 沉睡/待兑现支线唤醒提醒（择机自然接入推进）：${steeringPatch.staleThreadReminders.join("；")}`,
+            ]
+          : []),
+        ...(steeringPatch.extraCooledPhrases.length > 0
+          ? [
+              `- 强制冷却的本书高频原创口癖/道具梗（分镜中勿再安排打卡）：${steeringPatch.extraCooledPhrases.join("、")}`,
+            ]
+          : []),
+      );
+    }
+
+    if (canonicalDetailLocks.length > 0) {
+      const directorReference = JSON.stringify({
+        prePlannedCard,
+        coreCharacterTrack,
+        stageCatalog: authorProfile?.stageCatalog?.map((s) => s.name),
+      });
+      const relevantLocks = canonicalDetailLocks.filter((lock) =>
+        directorReference.includes(lock.subjectName),
+      );
+      if (relevantLocks.length > 0) {
+        promptLines.push(
+          "",
+          "【本章相关客观物理事实锁（只含原文验真事实，严禁写反）】",
+          ...relevantLocks
+            .slice(0, 16)
+            .map(
+              (l) =>
+                `- [${l.subjectName} | ${l.category} | Ch.${l.sourceChapter}] ${l.detailFact}`,
+            ),
+        );
+      }
+    }
+
+    if (narrativeObligations.length > 0) {
+      promptLines.push(
+        "",
+        "【叙事欠账（必须在 addressedObligationIds 中登记本章实际兑现项；只安排真实场景，不得用一句二手转述糊弄）】",
+        ...narrativeObligations.slice(0, 10).map(
+          (o) =>
+            `- [${o.obligationId} | ${o.status} | due Ch.${o.dueByChapter}${o.scheduledChapter ? ` | scheduled Ch.${o.scheduledChapter}` : ""}] ${o.summary}`,
+        ),
+      );
+    }
+
     return {
       invariantsSection,
       activeIndexSection,
       userPrompt: promptLines.join("\n"),
+      repetitionGuard,
     };
   }
 
@@ -829,6 +930,23 @@ export class ContextCompiler {
       resolveName,
       isCharacterEntity,
       resolveHierarchyPath: resolveParentChain,
+      canonicalDetailLocks: this.memory.store
+        .getCanonicalDetailLocks()
+        .filter((lock) => {
+          const reference = JSON.stringify({
+            scenes: brief.beats.scenes,
+            entities: expandedViews.map((v) => ({
+              id: v.entity.id,
+              name: v.entity.canonicalName,
+              aliases: v.entity.aliases,
+            })),
+          });
+          return (
+            neededEntityIds.has(lock.subjectEntityId ?? "") ||
+            reference.includes(lock.subjectName)
+          );
+        }),
+      nextArcSteeringPatch: this.memory.store.getNextArcSteeringPatch(),
     });
 
     const estimatedTokens =

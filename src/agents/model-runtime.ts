@@ -350,7 +350,7 @@ export class NovelModelRuntime {
 }
 
 export function modelIgnoresSamplingParams(modelId: string): boolean {
-  return /gemini-(?:3\.8|4)/i.test(modelId);
+  return /^(?:gemini-(?:3\.8|4)|gpt-6-luna)(?:-|$)/i.test(modelId);
 }
 
 export function sanitizeSamplingParamsForModel(

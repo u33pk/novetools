@@ -142,6 +142,9 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
       this.roleRunner,
       this.eventBus,
       this.config,
+      this.outboxProjector,
+      this.decisionProvider,
+      this.memoryService,
     );
 
     // Recover any unmaterialized outbox files left from prior interrupted sessions
@@ -517,9 +520,18 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
         await this.runWithManagedAbort((signal) =>
           this.evaluationMachine.runBookEvaluation(options, signal),
         ),
+      runArcEvaluation: async (options) =>
+        await this.runWithManagedAbort((signal) =>
+          this.evaluationMachine.runArcEvaluation(options, signal),
+        ),
       getEvaluationRun: (runId) => this.store.getEvaluationRun(runId),
       listEvaluationRuns: () => this.store.listEvaluationRuns(),
       getLatestEvaluationRun: () => this.store.getLatestEvaluationRun(),
+      getCanonicalDetailLocks: () => this.store.getCanonicalDetailLocks(),
+      getNextArcSteeringPatch: () => this.store.getNextArcSteeringPatch(),
+      getNarrativeObligations: () => this.store.getNarrativeObligations(),
+      getQualityEcg: () => this.store.getQualityEcg(),
+      getTropeFingerprintLedger: () => this.store.getTropeFingerprintLedger(),
     };
   }
 

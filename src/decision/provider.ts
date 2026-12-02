@@ -72,6 +72,8 @@ export interface SemanticProseScanResult {
   stagnantBickeringAlert?: string;
   /** S-4: count of chunks with memorable punchlines, witty turns, or payoff moments */
   punchlineChunkCount?: number;
+  /** Chunks where selective detail or deliberate omission is doing effective narrative work. */
+  effectiveEllipsisChunkCount?: number;
 }
 
 export interface SemanticConsistencyCheckResult {
@@ -111,6 +113,8 @@ export interface TypedDecisionProvider {
     options: {
       worldMediumAnchor?: string;
       maxChunks?: number;
+      tropeLedgerSummary?: string;
+      readerInferenceGuidance?: string;
     },
     signal?: AbortSignal,
   ): Promise<SemanticProseScanResult | null>;
@@ -336,6 +340,8 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
     options: {
       worldMediumAnchor?: string;
       maxChunks?: number;
+      tropeLedgerSummary?: string;
+      readerInferenceGuidance?: string;
     },
     signal?: AbortSignal,
   ): Promise<SemanticProseScanResult | null> {
@@ -462,6 +468,32 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
         instructions:
           "Does this excerpt contain a vivid memorable line, sharp comeback, clever twist, or resonant emotional/spectacle beat that hooks a seasoned novel reader?",
       },
+      is_narratively_saturated: {
+        type: "noul",
+        instructions:
+          "Does this excerpt exhaustively describe every object/action/emotion with redundant modifiers, sensory channels, bodily reactions or post-dialogue psychological explanation, leaving the reader no useful inference space? Judge narrative function, NOT adjective count: a decisive close-up with new information is good and should be false; a plain but over-explained passage should be true.",
+      },
+      has_effective_selective_detail_or_ellipsis: {
+        type: "noul",
+        instructions:
+          "Does this excerpt trust the reader by selecting one meaningful detail or deliberately omitting inferable process/emotion/explanation, while preserving clarity and emotional force? Shortness alone is not merit; it must retain a clear focal point or meaningful unstated tension.",
+      },
+      ...(options.tropeLedgerSummary?.trim()
+        ? {
+            is_functionally_repeated_trope: {
+              type: "noul" as const,
+              instructions: `The prior arc trope ledger is: ${options.tropeLedgerSummary.slice(0, 600)}. Does this excerpt repeat the SAME narrative function (not necessarily the same words) without adding new information, cost, relationship change, or a different outcome? A meaningful callback with a new effect must be false.`,
+            },
+          }
+        : {}),
+      ...(options.readerInferenceGuidance?.trim()
+        ? {
+            violates_reader_inference_space: {
+              type: "noul" as const,
+              instructions: `The scene's description plan says: ${options.readerInferenceGuidance.slice(0, 600)}. Does the excerpt explain or embellish things the reader can already infer, violate required unstated tension, or continue after the scene should have stopped?`,
+            },
+          }
+        : {}),
     };
 
     const results = await Promise.all(
@@ -478,6 +510,7 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
     let scoreSum = 0;
     let scoreCount = 0;
     let punchlineChunkCount = 0;
+    let effectiveEllipsisChunkCount = 0;
     let consecutiveStagnant = 0;
     let maxConsecutiveStagnant = 0;
     let stagnantStreakChunks: Array<(typeof results)[number]["chunk"]> = [];
@@ -518,9 +551,67 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
       if (punch?.type === "noul" && punch.noul >= 0.68) {
         punchlineChunkCount += 1;
       }
+      const effectiveOmission = ans.has_effective_selective_detail_or_ellipsis;
+      if (effectiveOmission?.type === "noul" && effectiveOmission.noul >= 0.68) {
+        effectiveEllipsisChunkCount += 1;
+      }
 
       const target = item.chunk.anchorPara;
       const preview = target.text.slice(0, 42);
+
+      const saturation = ans.is_narratively_saturated;
+      if (saturation?.type === "noul") {
+        if (saturation.noul >= 0.74) {
+          spans.push({
+            start: target.start,
+            end: target.end,
+            originalText: target.text,
+            category: "narrative_saturation",
+            severity: "major",
+            diagnostic: `[语义决策模型·叙事饱和 p=${saturation.noul.toFixed(2)}] 同义情绪/材质/环境/生理解释堆叠且无新增叙事信息；请只留一个有效焦点或删除读者可推断部分，不要换成另一组生理套话`,
+          });
+        } else if (saturation.noul >= 0.58) {
+          auditorHints.push(
+            `[语义初筛·叙事饱和灰区 p=${saturation.noul.toFixed(2)}] 「${preview}…」`,
+          );
+        }
+      }
+
+      const repeatedTrope = ans.is_functionally_repeated_trope;
+      if (repeatedTrope?.type === "noul") {
+        if (repeatedTrope.noul >= 0.72) {
+          spans.push({
+            start: target.start,
+            end: target.end,
+            originalText: target.text,
+            category: "cliche",
+            severity: "major",
+            diagnostic: `[语义决策模型·换皮复读 p=${repeatedTrope.noul.toFixed(2)}] 与既有套路账本承担同一叙事功能且无新信息/代价/关系变化；不得仅替换近义词、动作或明喻重演`,
+          });
+        } else if (repeatedTrope.noul >= 0.56) {
+          auditorHints.push(
+            `[语义初筛·疑似换皮复读 p=${repeatedTrope.noul.toFixed(2)}] 「${preview}…」`,
+          );
+        }
+      }
+
+      const inferenceBreach = ans.violates_reader_inference_space;
+      if (inferenceBreach?.type === "noul") {
+        if (inferenceBreach.noul >= 0.72) {
+          spans.push({
+            start: target.start,
+            end: target.end,
+            originalText: target.text,
+            category: "narrative_saturation",
+            severity: "major",
+            diagnostic: `[语义决策模型·侵占读者推断空间 p=${inferenceBreach.noul.toFixed(2)}] 正文解释了分镜标明可推断/须留白的信息，或在 stopWhen 后继续补情绪与环境`,
+          });
+        } else if (inferenceBreach.noul >= 0.56) {
+          auditorHints.push(
+            `[语义初筛·可能过度解释 p=${inferenceBreach.noul.toFixed(2)}] 「${preview}…」`,
+          );
+        }
+      }
 
       if (bioDump?.type === "noul") {
         if (bioDump.noul >= 0.78) {
@@ -625,6 +716,7 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
       ...(pacingSequence.length > 0 ? { pacingSequence } : {}),
       ...(stagnantBickeringAlert ? { stagnantBickeringAlert } : {}),
       punchlineChunkCount,
+      effectiveEllipsisChunkCount,
     };
   }
 

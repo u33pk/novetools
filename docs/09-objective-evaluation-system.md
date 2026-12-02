@@ -78,7 +78,7 @@ finalScore      = min(blendedUncapped, hardCeilingCap)
 
 1. **流水线内闭环（`src/agents/role-runner.ts` + `src/pipeline/chapter-machine.ts`）**：
    - `runAuditor` 强制归一化 `severity`（`critical/high/severe/error -> blocker`、`medium/moderate/warn -> major`、`low/info -> minor`），若 `verdict !== "PASS"` 但 `violations` 为空则自动补齐默认违规项；同时在 `participatingEntitiesSummary` 中显式注入每位出场角色的 **`[物种/形态 · 所属阵营拓扑 · briefCard · 当前核心状态]` 铁表**，杜绝跨物种/跨阵营写串。
-   - `ChapterStateMachine` 仅在 `verdict === "PASS" && !hasActionableHardViolations` 时放行至 `EXTRACTING_DELTA`；任何非 `PASS` 一律强制进 `REVISING` 或 `PLANNING_BEAT` 重规划。
+   - `ChapterStateMachine` 仅在 `verdict === "PASS" && !hasActionableHardViolations` 时放行至 `EXTRACTING_DELTA`；任何非 `PASS` 按 `repairScope` 进入局部 `REVISING`、结构重规划或 `NEEDS_HUMAN`，不得把 minor-only 升级为整章重排。
    - `COMMITTING` 入库前执行终极 `detectMetaLeaks` 纯代码检查，杜绝任何元话术写入 `chapters` 正式表。
 2. **历史人工基线回测校准**：
    - **v3 30 章言情基线（`book-1795677043956-5cd58b`）**：人工体感 **5.8 / 10**；自动回测 Layer 1 底座分 **5.68 / 10**、木桶封顶 **6.0 / 10**，彻底消除了旧评测 9.1 vs 4.36 的失真极化。
@@ -111,9 +111,9 @@ finalScore      = min(blendedUncapped, hardCeilingCap)
 
 ---
 
-## 7. 百章 / 千章级演进规划：金字塔分层增量测评与跨幕自纠偏闭环（规划中 · 未实施）
+## 7. 百章 / 千章级演进：金字塔分层增量测评与跨幕自纠偏闭环（Phase 1 已实施 · Phase 2 规划中）
 
-> **状态**：设计已定型并落盘，**尚未编码实施**（待 T-04 压测收官后统一推进）。
+> **状态**：**Phase 1（增量幕评 `runArcEvaluation` + `NextArcSteeringPatch` 向前纠偏 + `CanonicalDetailLocks` 物理钉子表 + A 级 `ArcSurgicalRepair` ACID 外科修复 + B 级 `pendingDiegeticBridges` 桥接 + 质量心电图 `QualityEcg` + 累计《套路指纹账本》）已编码实施并接入幕末自动闭环**（对应核心代码：`src/domain/evaluation.ts`、`src/storage/sqlite-store.ts`、`src/agents/roles/evaluation-roles.ts`、`src/agents/roles/chapter-roles.ts`、`src/pipeline/evaluation-machine.ts`、`src/context/compiler.ts`、`src/context/memo-renderer.ts`、`src/pipeline/chapter-machine.ts`、`src/gui/rpc-router.ts`）；**Phase 2（`EntityLifelineSlice` 纵向生命线切片审计、`EditorInspectionPack` 10 分钟主编巡检包与 B 级自动触发 `amendment`）规划中待后续推进**。
 
 ### 7.1 为什么 30 章全书通读方案在 100 章 / 1000 章会撞墙
 第 6 节的 Map-Reduce 全书盲审在 30 章规模下表现精准，但在 100 章（~30 万字）乃至 1000 章（~300 万字）场景下存在三类结构性瓶颈：
@@ -150,10 +150,135 @@ finalScore      = min(blendedUncapped, hardCeilingCap)
    - **随机盲抽 2 章的“前 500 字 + 尾 300 字”**：防高光段掩盖平庸，用真人直觉检验普通日常过渡章的可读性与追读欲。
 3. **里程碑对账单（3 分钟）**：汇总《核心人物弧光变迁表》《超期未回收/疑似蒸发伏笔清单》《铁律与绝对红线遵从体检》。
 
-### 7.5 第四层：跨幕自纠偏闭环（`NextArcSteeringPatch`）
-将增量幕评从“事后打分器”升级为“长程防腐烂导航仪”：
-- 每幕盲审完成并经由宿主机确定性验真后，自动蒸馏出一份极轻量的 **`NextArcSteeringPatch`**（严格只作用于下一幕的 `Director` 避重清单与 `StyleScanner` 动态冷却池，**严禁改写 `Constitution` 铁律层**）：
-  - `extraCooledPhrases`：本幕被 `ai_forensic` 实锤泛滥的感官打卡词、明喻词根与单句模板（自动排除实体名）；
-  - `bannedFormulaLoops`：本幕被 `veteran_reader` 实锤连用 `>= 3` 次的同构剧情/救场套路，下一幕强制换招或迫使反派策略升级；
-  - `staleThreadReminders`：本幕/纵向切片检出超期未动或线索漂移的伏笔提醒，喂给下一幕 `OutlineDryRunner` 安排呼应或收口。
-- 由此在 100 章 ~ 1000 章创作中形成**“创作 1 幕 → Dreaming 记忆蒸馏 → 异构三外脑增量盲审 → 生成动态纠偏令注入下一幕”**的自治理闭环。
+### 7.5 第四层：盲审反哺写作双闭环（Feed-Forward 向前纠偏 + Backward Surgical Repair 向后分级修复）
+
+将增量幕评从“事后打分器”升级为**“边写边纠偏的异构外脑”**，通过向前预防与向后外科修复双闭环消除 T-03 / T-04 中暴露的跨章口癖泛滥与细粒度物理穿帮。
+
+#### 工程安全底线（严禁好心办坏事）
+- **严禁推翻整章重写**：整章重写会引入新口癖并破坏已落库的 `StateDelta` 因果链；
+- **严禁污染 `Constitution` 铁律层**：动态纠偏令只作用于幕级上下文与扫描冷却池；
+- **单写者 ACID 事务铁律**：任何向后正文修正必须在单个 SQLite 事务内同步更新 `chapters.content`、`word_count`、`content_hash` 并经 `export_outbox` 原子投影，绝不允许正文与记忆库割裂。
+
+#### 闭环 A：向前纠偏（`NextArcSteeringPatch` + `CanonicalDetailLocks`）
+每幕增量盲审完成并经宿主机原文验真后，自动蒸馏出一份结构化 **`NextArcSteeringPatch`**（落盘持久化，自动注入下一幕的 `OutlineDryRunner`、`Director`、`Writer` 与 `StyleScanner`）：
+
+```ts
+export interface CanonicalDetailLock {
+  lockId: string;
+  subjectName: string; // 实体/角色/地点/关键规则名
+  category: "body_side" | "location_floor" | "numeric_rule" | "physiological" | "prop_state";
+  detailFact: string;  // e.g. "赵铁柱机械臂在右手；哑巴不可开口说话" / "SOC位于天穹大厦32层" / "苏茜死人开关时限72小时"
+  sourceChapter: number;
+  updatedAt: number;
+}
+
+export interface NextArcSteeringPatch {
+  patchId: string;
+  sourceEvaluationRunId: string;
+  generatedAfterChapter: number;
+  targetArcRange?: [number, number];
+  /** 来自 ai_forensic：本幕实锤泛滥的本书原创口癖/感官打卡短词根（自动过 protectedEntityNames 免疫保护） */
+  extraCooledPhrases: string[];
+  /** 来自 veteran_reader：本幕实锤重复的同构剧情/劝降/救场套路，下一幕强制换招或升级反派策略 */
+  bannedFormulaLoops: string[];
+  /** 来自 veteran_reader & Lifeline Audit：沉睡过久或未兑现支线/伏笔唤醒提醒 */
+  staleThreadReminders: string[];
+  /** 来自 logic_continuity：本幕新确立的细粒度不可变物理事实钉子，永久并入书级 detailLocks 置顶提示 Writer 与 Auditor */
+  newDetailLocks: CanonicalDetailLock[];
+}
+```
+
+- **精准打击效果**：
+  - `extraCooledPhrases` 直接并入下一幕 `StyleScanner.cooledMotifs` 与 `authorSceneMemo`，写完第 1 幕即刻按停“一度电四毛二 / 头也不抬 / 嚼胃药 / 五星好评”等本书原创高频打卡词；
+  - `bannedFormulaLoops` 与 `staleThreadReminders` 喂给下一幕 `OutlineDryRunner` 与 `Director`，阻止“连续 4 章门外劝降”与配角支线挂空；
+  - `canonicalDetailLocks` 持久写入书级物理钉子表并置顶注入后续所有章节的 `Writer` 与 `Auditor`，根治跨 20 章机械臂左右横跳、伤位左右写反、楼层/规则时限互斥。
+
+#### 闭环 B：向后分级外科修复（`ArcSurgicalRepair`）
+对刚写完的本幕内已落盘硬伤，按是否改变剧情因果链自动划分为 **A 级 / B 级**，绝不“一刀切”：
+
+1. **A 级：局部字面 / 物理细节硬伤（不改变剧情走向与 `StateDelta`）**
+   - **适用范围**：肢体/伤位左右写反（机械右臂错写左臂）、楼层/票数/倒计时数字互斥（32 层错写地下 3 层、28 席算成 29 票）、三章逐字复制的同一句口头禅台词、已毁道具误写。
+   - **执行机制（`ArcSurgicalRepair`）**：
+     - 由宿主机提取对应章节正文 + 盲审验真 `quote` + `CanonicalDetailLock`，调度隔离的 `StyleEditor` 仅输出局部最小替换补丁（禁止改写其余剧情与对白）；
+     - 严格经 `applySafeStyleReplacements` 安全替换阀校验（保护人名与标点边界，单幕最多修复 `<= 8` 处防过度改动）；
+     - 在单个 ACID 事务内原子更新 `chapters.content`、`content_hash` 并入队 `export_outbox`，同时把每处 diff 记入 `evaluation_runs.repairLog` 可追溯。
+2. **B 级：结构性因果硬伤（涉及时间线断裂、跨章吞悬念、重复大型高潮）**
+   - **适用范围**：前章末生死破门/无人机压顶悬念被下章跳过、一张“明早高铁票”顺延 26 天、同一围困战写出两次破门高潮。
+   - **执行机制（绝不做硬字面替换）**：自动生成结构化 `StructuralRepairTicket`：
+     - 若属**本幕末章悬念未收口** → 自动写入 `pendingDiegeticBridges`，强制下一幕第 1 章开篇正面交代脱险经过或合理时间圆谎（并由 `Verifier` 强校验）；
+     - 若属**本幕内部严重时间线/剧情矛盾** → 生成可一键触发的 `blueprint_runs(mode: "amendment")` 整改提案（交互模式交人类拍板，无人值守模式按策略选择自动 `diegetic_bridge` 补桥或由 `SimulatedAuthorAgent` 裁决 `controlled_rewind` 定向重拍受损 1~2 章）。
+
+### 7.6 百章长程自治理完整闭环与建议落地分期
+
+```text
+写完 1 幕 (8~12 章)
+   │
+   ▼
+[Dreaming 记忆蒸馏] ──► 压缩 Wiki / 老化退场 / 产幕级梗概
+   │
+   ▼
+[三家异构外脑 · 增量幕评] (2~3 分钟，仅读本幕 + 纵向实体切片 + 累计套路指纹)
+   ├── 1. 写入质量心电图 (Quality ECG) & 更新套路指纹账本
+   ├── 2. 向后修复 A 级硬伤 ──► ArcSurgicalRepair 安全局部擦净 (ACID + Outbox)
+   ├── 3. 向后处置 B 级硬伤 ──► 挂强制过渡桥 pendingDiegeticBridges 或触发 amendment
+   └── 4. 向前蒸馏 NextArcSteeringPatch + CanonicalDetailLocks ──► 注入下一幕规划与扫描
+   │
+   ▼
+带着“已擦净硬伤 + 已冷却口癖 + 已钉死物理锁”的状态写下一幕 ……
+   │
+   ▼ (卷末 30~50 章)
+[卷级合议 + 纵向实体/伏笔生命线切片审计] ──► 导出《10 分钟人类主编巡检包》
+```
+
+- **实施分期与当前状态**：
+  - **Phase 1（已实施 ✅）**：落地 `ArcEvaluation` 增量幕评（`host.evaluation.runArcEvaluation` 与 `runBatchChapters` 幕末 Dreaming 后自动串联）、`NextArcSteeringPatch`（自动注入 `OutlineDryRunner`、`Director`、`Writer`、`StyleScanner`）、`CanonicalDetailLocks` 书级细粒度物理钉子（置顶注入 `Director / Writer / Auditor`）、累计《套路指纹账本》、全书《质量心电图（Quality ECG）》、A 级 `ArcSurgicalRepair`（隔离 `StyleEditor` + `applySafeStyleReplacements` + 单点 ACID `applySurgicalChapterPatchInTx` + `export_outbox`）与 B 级幕末悬念自动写入 `pendingDiegeticBridges`；
+  - **Phase 2（规划中 ⏳）**：落地 `EntityLifelineSlice` 纵向生命线切片审计、`EditorInspectionPack`（10 分钟主编巡检包）与 B 级内部因果硬伤自动桥接 `blueprint_runs(mode: "amendment")`。
+
+---
+
+## 8. T-04 v2 反哺回退整改：事实分层、非重叠幕评与叙事欠账闭环（代码已实施 · Ch.28 已恢复提交，完整六章验收仍未通过）
+
+T-04 v2（`book-1796035052709-f1dbc3`）全书校准分 **6.28**，低于 v1 的 **6.40**。复盘确认：机制虽然跑通，但原始口癖冷却、自由外科润色与事实锁污染共同造成了“换皮”和“补丁味”。本轮整改取代第 7.5 节中“原始短语直接注入 Writer”和“仅更新正文 hash 即完成外科修复”的旧实现。
+
+### 8.1 幕评区间与事实锁硬约束
+
+1. **Dreaming 回看窗口不再等于 Arc Eval 区间**：自动增量幕评从“最近一次已完成增量幕评结束章 + 1”开始，仅覆盖新章；空区间跳过，人工显式复评保留独立入口。
+2. **`CanonicalDetailLock` 必须带 `evidenceQuote` 并由宿主机验真**：只保存客观物理事实，禁止“复读/台词扁平/明喻泛滥/应修改”等评论或编辑指令入库；同主体事实冲突通过有效期与 supersession 关闭旧窗口，不再用 `；` 无限拼接。
+3. **按当前场景披露锁**：Writer / Director / Auditor 仅接收与出场实体和本分镜相关的事实锁，不整表倾倒。
+
+### 8.2 补丁安全与 Canon 一致性
+
+- `applySafeStyleReplacements` 新增同句实体叠写、主语重复、标点粘连、解释性扩写、换皮词族检查；角色姓名保护与阵营/地点限定语分离。
+- L1 客观补丁与 L2 单场景修复在写入前必须重新跑风格/语义检查、`Extractor + Verifier`，通过 `CanonCommitCoordinator.commitChapterRun` 原子同步正文、记忆与 `export_outbox`。验证失败整组放弃，不再只更新 `chapters.content + content_hash`。
+
+### 8.3 `NarrativeObligation` 生命周期
+
+`staleThreadReminders` 升级为：
+
+```text
+open → scheduled → addressed → resolved | intentionally_abandoned
+```
+
+- 滚动 `OutlineDryRunner` 必须在章卡 `obligationIds` 中安排正面兑现，或给出剧情内放弃理由；
+- 单章 Director 通过 `addressedObligationIds` 登记实际落实，提交后进入 `addressed`；
+- 增量幕评只能依据正文逐字证据将其结项为 `resolved` 或 `intentionally_abandoned`，否则保持开放；
+- 禁止用路人的一句二手转述蒸发核心人物情感欠账，禁止欠账无限滚动为提醒。
+
+### 8.4 验收门禁
+
+先对 Ch.1 / 8 / 14 / 22 / 28 / 30 做同底座六章 A/B：零补丁句法事故、零新增 Canon 矛盾、零评论事实锁、零重复幕评区间，至少 4/6 组真人盲读偏好新版且高光章不退化后，才允许重跑同题 30 章。
+
+### 8.5 Ch.28 返工失控复盘与硬停止（代码已实施，真实 A/B 待重跑）
+
+首轮 OpenCode Go 六章 A/B 在 Ch.28 主动停止，不计为验收通过。故障记录出现 9 次 Director 规划、15 次 `REVISING` 和 2 次人工闸门：测试脚本每次自动 `retry_replan`，而旧实现同时清零 `revisionCount / replanCount` 并删除当前草稿，导致“局部预算”被反复重开。前一版 3023 字且仅剩 minor 的候选被丢弃后，后续出现 1358 字、核心燎伤动作链缺环的退化学稿。
+
+现实施以下硬约束：
+
+1. `revisionCount / replanCount` 全章累计，重排、人工闸门、人工稿均不得清零；预算耗尽的 `retry_replan` 必须在调用模型前失败。
+2. `candidateHistory` 保存每次审校候选，进入人工闸门恢复最佳版本；同一正文的 Verifier 失败必须覆盖旧 PASS，防止陈旧评价复活。
+3. `repairScope` 显式分级；大幅缺字和结构缺环直接重排，minor-only 禁止自动整章重排。
+4. A/B 脚本遇 `NEEDS_HUMAN` 直接终止该章，不再模拟人工无限授权。
+
+无 API 回归已验证：3023 字近通过稿优先于 1358 字退化学稿、1358/2600 严重缺字直接走结构路径、minor-only 在预算内停在人工闸门、预算耗尽重试零模型调用。
+
+随后真实 Ch.28 独立副本冒烟在约 22 分钟后按预期 `NEEDS_HUMAN`：共 3 次 Director 规划、2 次结构重排、0 次局部修订，未再发生计数重置或闸门后继续生成；系统从 3 个候选中恢复 2077 字、2 major + 1 minor 的较优版本，未提交新 Canon。这证明**有界停止与候选恢复已在真实链路生效**，但该章文学质量仍未通过，六章验收依旧待重跑。

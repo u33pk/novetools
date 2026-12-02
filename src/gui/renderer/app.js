@@ -1061,17 +1061,18 @@ function renderStudioPipelineRight() {
       key: "planning",
       step: "01",
       title: "导演排戏 (PLANNING)",
-      dot: brief
-        ? "ok"
-        : effectiveStage === "PLANNING_BEAT"
-          ? isPausedRun
-            ? "warn"
-            : "running"
-          : "",
+      dot:
+        brief && !["VALIDATING_BRIEF", "SELECTING_BRIEF"].includes(effectiveStage)
+          ? "ok"
+          : ["PLANNING_BEAT", "VALIDATING_BRIEF", "SELECTING_BRIEF"].includes(effectiveStage)
+            ? isPausedRun
+              ? "warn"
+              : "running"
+            : "",
       summary: brief
         ? `已拆解 ${brief.beats?.scenes?.length || 0} 个场景节拍 · 目标 ${brief.chapterTarget?.targetWordRange?.[0] || 2200}~${brief.chapterTarget?.targetWordRange?.[1] || 2800} 字`
-        : isPausedRun && effectiveStage === "PLANNING_BEAT"
-          ? "已暂停在导演排戏阶段检查点，点击【▶ 续跑】继续"
+        : isPausedRun && ["PLANNING_BEAT", "VALIDATING_BRIEF", "SELECTING_BRIEF"].includes(effectiveStage)
+          ? "已暂停在导演排戏/分镜验收/候选择优阶段，点击【▶ 续跑】继续"
           : "等待导演规划本章戏剧矛盾与场景节拍",
       renderDetail: () => {
         if (!brief) return `<div style="color:var(--text-muted);">尚未生成导演场记单</div>`;

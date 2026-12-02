@@ -534,6 +534,20 @@ export class GuiRpcRouter {
                 if (dreamRun.stage !== "COMMITTED") {
                   break;
                 }
+                if (
+                  this.batchRunning &&
+                  host.config.evaluation?.enabled &&
+                  host.config.evaluation?.autoRunAfterArc !== false
+                ) {
+                  try {
+                    await host.evaluation.runArcEvaluation({
+                      chapterRange: dreamRun.chapterRange,
+                      triggerReason: "arc_end",
+                    });
+                  } catch {
+                    // Arc evaluation failure must not block continuing the batch pipeline
+                  }
+                }
               }
             }
 
@@ -895,6 +909,48 @@ export class GuiRpcRouter {
         const runId = String(params.runId ?? "");
         return {
           run: host.evaluation.getEvaluationRun(runId) ?? null,
+        };
+      }
+
+      case "evaluation.runArc": {
+        const host = this.workspaceManager.getHost();
+        if (!host) throw new Error("当前没有打开的书籍项目。");
+        const run = await host.evaluation.runArcEvaluation({
+          triggerReason: "manual",
+          ...(Array.isArray(params.chapterRange) && params.chapterRange.length === 2
+            ? {
+                chapterRange: [
+                  Number(params.chapterRange[0]),
+                  Number(params.chapterRange[1]),
+                ] as [number, number],
+              }
+            : {}),
+          ...(typeof params.arcId === "string" && params.arcId.trim()
+            ? { arcId: params.arcId.trim() }
+            : {}),
+          ...(typeof params.enableSurgicalRepair === "boolean"
+            ? { enableSurgicalRepair: params.enableSurgicalRepair }
+            : {}),
+          ...(typeof params.skipLayer2 === "boolean"
+            ? { skipLayer2: params.skipLayer2 }
+            : {}),
+        });
+        return {
+          run,
+          snapshot: this.buildActiveBookSnapshot(),
+        };
+      }
+
+      case "evaluation.getFeedbackState": {
+        const host = this.workspaceManager.getHost();
+        if (!host) throw new Error("当前没有打开的书籍项目。");
+        return {
+          canonicalDetailLocks: host.evaluation.getCanonicalDetailLocks(),
+          nextArcSteeringPatch: host.evaluation.getNextArcSteeringPatch() ?? null,
+          narrativeObligations: host.evaluation.getNarrativeObligations(),
+          qualityEcg: host.evaluation.getQualityEcg(),
+          tropeFingerprintLedger:
+            host.evaluation.getTropeFingerprintLedger() ?? null,
         };
       }
 

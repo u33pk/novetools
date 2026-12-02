@@ -17,6 +17,16 @@ export interface BookDeterministicMetrics {
   avgDecorativeNumberPer1k?: number;
   avgComfortZoneHitsPer1k?: number;
   totalExpositionDumps?: number;
+  redundantEmotionCueClusters?: number;
+  denseDescriptionParagraphCount?: number;
+  maxDenseDescriptionParagraphStreak?: number;
+  narrativeObligationStats?: {
+    open: number;
+    scheduled: number;
+    addressed: number;
+    resolved: number;
+    intentionallyAbandoned: number;
+  };
   /** P2 Three-Track metrics */
   maxConsecutiveHighIntensity?: number;
   aftershockCoverage?: {
@@ -177,9 +187,16 @@ function getBodyParagraphs(content: string): string[] {
  */
 export function evaluateBookDeterministicMetrics(
   store: NovelSqliteStore,
-  options?: { targetWordRange?: [number, number] },
+  options?: { targetWordRange?: [number, number]; chapterRange?: [number, number] },
 ): BookDeterministicMetrics {
-  const chapters: ChapterRecord[] = store.listChapters();
+  const allChapters: ChapterRecord[] = store.listChapters();
+  const chapters: ChapterRecord[] = options?.chapterRange
+    ? allChapters.filter(
+        (c) =>
+          c.chapterNumber >= options.chapterRange![0] &&
+          c.chapterNumber <= options.chapterRange![1],
+      )
+    : allChapters;
   const profile = store.getAuthorProfile();
   const targetWordRange: [number, number] =
     options?.targetWordRange ??
@@ -237,6 +254,9 @@ export function evaluateBookDeterministicMetrics(
   let totalDecoNum1k = 0;
   let totalComfort1k = 0;
   let totalExpositionDumps = 0;
+  let redundantEmotionCueClusters = 0;
+  let denseDescriptionParagraphCount = 0;
+  let maxDenseDescriptionParagraphStreak = 0;
   let onomatopoeiaOpeningCount = 0;
   let scenerySummaryEndingCount = 0;
   let cardDatedCount = 0;
@@ -275,6 +295,12 @@ export function evaluateBookDeterministicMetrics(
     totalDecoNum1k += report.decorativeNumberPerThousandWords ?? 0;
     totalComfort1k += report.comfortZonePerThousandWords ?? 0;
     totalExpositionDumps += report.expositionDumpCount ?? 0;
+    redundantEmotionCueClusters += report.redundantEmotionCueClusters ?? 0;
+    denseDescriptionParagraphCount += report.denseDescriptionParagraphCount ?? 0;
+    maxDenseDescriptionParagraphStreak = Math.max(
+      maxDenseDescriptionParagraphStreak,
+      report.maxDenseDescriptionParagraphStreak ?? 0,
+    );
 
     if (ch.wordCount > Math.round(targetWordRange[1] * 1.2)) {
       wordCountOverflowChapters.push(ch.chapterNumber);
@@ -774,6 +800,16 @@ export function evaluateBookDeterministicMetrics(
     avgDecorativeNumberPer1k,
     avgComfortZoneHitsPer1k,
     totalExpositionDumps,
+    redundantEmotionCueClusters,
+    denseDescriptionParagraphCount,
+    maxDenseDescriptionParagraphStreak,
+    narrativeObligationStats: {
+      open: store.getNarrativeObligations().filter((o) => o.status === "open").length,
+      scheduled: store.getNarrativeObligations().filter((o) => o.status === "scheduled").length,
+      addressed: store.getNarrativeObligations().filter((o) => o.status === "addressed").length,
+      resolved: store.getNarrativeObligations().filter((o) => o.status === "resolved").length,
+      intentionallyAbandoned: store.getNarrativeObligations().filter((o) => o.status === "intentionally_abandoned").length,
+    },
     maxConsecutiveHighIntensity,
     aftershockCoverage,
     confirmedRevealReplayHits,

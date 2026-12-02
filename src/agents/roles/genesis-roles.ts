@@ -33,6 +33,8 @@ import type {
   FacetDefinition,
   ForeshadowingRecord,
   GenesisPitchOption,
+  NextArcSteeringPatch,
+  NarrativeObligation,
   GenesisSlotGateReport,
   GenreBeatTemplate,
   IdeationTurnRecord,
@@ -1543,6 +1545,8 @@ export class GenesisBlueprintRoles {
     repairViolations?: DryRunViolation[];
     previousCardsSummary?: string;
     unintroducedCharacterIds?: string[];
+    steeringPatch?: NextArcSteeringPatch;
+    narrativeObligations?: NarrativeObligation[];
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
   }): Promise<ChapterOutlineCard[]> {
@@ -1569,6 +1573,9 @@ export class GenesisBlueprintRoles {
             (input.template.templateId === "romance_v1"
               ? `双主角互动占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}% 且绝不允许连续 > ${input.template.structuralRules.maxChaptersWithoutPrimaryDelta} 章无主轴情感推进。`
               : `群像多方对手戏占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}%，轮换调度建档的不同性格角色出场（严禁全程只写两三个人）；每隔 2~3 章安排具体冲突或交锋；全书穿插 >= 2 处 misdirection_framing 或 half_revealed_clue 公平误导/线索章（明确给出读者可见的 surfacePresentation 与后台真实的 underlyingTruth），并在核心规则与巅峰对决节点推向高潮！`),
+        input.narrativeObligations?.length
+          ? "9. **叙事欠账必须排片或明确放弃**：输入中的每个 `NarrativeObligation` 都是盲审实锤的未兑现期待。若属于本幕，必须在最合适章卡的 `obligationIds` 中登记，并让该章场景正面交代结果或真实代价；确需放弃时必须给出剧情内理由并写 `obligationResolutionNotes`，严禁继续滚动成一句提醒。"
+          : "",
         input.repairViolations?.length
           ? `\n【上一轮大纲预演违规清单（必须精准修正以下具体章节！）】\n${input.repairViolations.map((v) => `- [${v.ruleId}] ${v.chapterNumber ? `Ch.${v.chapterNumber} ` : ""}${v.message}`).join("\n")}${
               input.previousCardsSummary
@@ -1583,6 +1590,8 @@ export class GenesisBlueprintRoles {
               {
                 chapterNumber: targetArcs[0]?.chapterRange[0] ?? 1,
                 arcId: targetArcs[0]?.arcId ?? "arc_1_1",
+                obligationIds: [],
+                obligationResolutionNotes: [],
                 workingTitle: "暂定章名",
                 stageId: "loc_xxx",
                 participantIds: ["char_lead_a", "char_lead_b"],
@@ -1659,8 +1668,33 @@ export class GenesisBlueprintRoles {
                   input.unintroducedCharacterIds,
               }
             : {}),
+          ...(input.steeringPatch &&
+          (input.steeringPatch.bannedFormulaLoops.length > 0 ||
+            input.steeringPatch.staleThreadReminders.length > 0 ||
+            input.steeringPatch.extraCooledPhrases.length > 0)
+            ? {
+                nextArcSteeringPatchFromBlindAudit: {
+                  instruction:
+                    "以下为上一幕三家异构盲审团实锤提炼的跨幕纠偏令：新幕排片必须彻底避开 bannedFormulaLoops 中的同构套路（换招或升级反派策略），并择机唤醒 staleThreadReminders 中的沉睡支线！",
+                  bannedFormulaLoops: input.steeringPatch.bannedFormulaLoops,
+                  staleThreadReminders: input.steeringPatch.staleThreadReminders,
+                  extraCooledPhrases: input.steeringPatch.extraCooledPhrases,
+                },
+              }
+            : {}),
           stageCatalog: input.draft.authorProfile.stageCatalog,
           motifBudget: input.draft.authorProfile.motifBudget,
+          ...(input.narrativeObligations?.length
+            ? {
+                narrativeObligationsMustScheduleOrResolve:
+                  input.narrativeObligations.map((o) => ({
+                    obligationId: o.obligationId,
+                    summary: o.summary,
+                    dueByChapter: o.dueByChapter,
+                    status: o.status,
+                  })),
+              }
+            : {}),
           templateStructuralRules: input.template.structuralRules,
           ...(input.draft.truthBible ?? input.draft.bookRoadmap.truthBible
             ? {
@@ -1769,6 +1803,12 @@ export class GenesisBlueprintRoles {
           : [],
         hookType: String(c?.hookType ?? "生活余韵"),
         summary: String(c?.summary ?? c?.workingTitle ?? "推进主线情感"),
+        obligationIds: Array.isArray(c?.obligationIds)
+          ? c.obligationIds.map(String)
+          : [],
+        obligationResolutionNotes: Array.isArray(c?.obligationResolutionNotes)
+          ? c.obligationResolutionNotes.map(String)
+          : [],
       };
     });
   }

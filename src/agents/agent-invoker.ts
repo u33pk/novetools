@@ -3,7 +3,7 @@ import {
   type AgentOptions,
   type AgentTool,
 } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, SystemMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, SystemMessage, Usage } from "@earendil-works/pi-ai";
 import type { AgentRoleName, DomainThinkingLevel } from "../domain/index.js";
 import { extractStructuredJson } from "./json-extract.js";
 import type { NovelModelRuntime } from "./model-runtime.js";
@@ -14,6 +14,8 @@ export type RoleStreamObserver = (delta: {
   textDelta?: string;
   toolName?: string;
 }) => void;
+
+export type RoleUsageListener = (usage: Usage) => void;
 
 export interface RoleExecutionOverrides {
   providerOverride?: string;
@@ -31,7 +33,14 @@ export interface RoleExecutionOverrides {
  * transient retry, JSON self-repair, and full AbortSignal propagation.
  */
 export class AgentRuntimeInvoker {
+  private readonly usageListeners = new Set<(event: { role: AgentRoleName; modelId: string; usage: Usage }) => void>();
+
   constructor(readonly runtime: NovelModelRuntime) {}
+
+  onUsage(listener: (event: { role: AgentRoleName; modelId: string; usage: Usage }) => void): () => void {
+    this.usageListeners.add(listener);
+    return () => this.usageListeners.delete(listener);
+  }
 
   async runIsolatedAgent(options: {
     role: AgentRoleName;
@@ -43,15 +52,36 @@ export class AgentRuntimeInvoker {
     executionOverrides?: RoleExecutionOverrides;
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
+    onUsage?: RoleUsageListener;
   }): Promise<string> {
     const maxAttempts = 3;
+    let downgradeHighForFinalAttempt = false;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       options.signal?.throwIfAborted();
+
+      let effectiveOverrides = options.executionOverrides;
+      if (downgradeHighForFinalAttempt) {
+        const baseResolved = this.runtime.resolveRoleExecution(
+          options.role,
+          undefined,
+          options.executionOverrides,
+        );
+        if (baseResolved.profile.thinkingLevel === "high") {
+          const downgradedModelId = /-high$/i.test(baseResolved.model.id)
+            ? baseResolved.model.id.replace(/-high$/i, "-medium")
+            : undefined;
+          effectiveOverrides = {
+            ...options.executionOverrides,
+            thinkingLevel: "medium",
+            ...(downgradedModelId ? { modelIdOverride: downgradedModelId } : {}),
+          };
+        }
+      }
 
       const execCfg = this.runtime.resolveRoleExecution(
         options.role,
         undefined,
-        options.executionOverrides,
+        effectiveOverrides,
       );
       const leadingSystemMessage: SystemMessage = {
         role: "system",
@@ -124,7 +154,14 @@ export class AgentRuntimeInvoker {
           /Connection error|ETIMEDOUT|ECONNRESET|EAI_AGAIN|fetch failed|502|503|504|429|rate limit|Response incomplete|interrupted|socket hang up|Premature close|other side closed|terminated/i.test(
             errMsg,
           );
+        const isTimeoutInterruption =
+          /Response incomplete|interrupted|ETIMEDOUT|504|Premature close|terminated/i.test(
+            errMsg,
+          );
         if (isTransient && attempt < maxAttempts) {
+          if (isTimeoutInterruption && attempt === maxAttempts - 1) {
+            downgradeHighForFinalAttempt = true;
+          }
           await new Promise((r) => setTimeout(r, 2000 * attempt));
           continue;
         }
@@ -136,6 +173,13 @@ export class AgentRuntimeInvoker {
       const assistantMessages = agent.state.messages.filter(
         (m): m is AssistantMessage => m.role === "assistant",
       );
+      for (const assistant of assistantMessages) {
+        if (!assistant.usage) continue;
+        options.onUsage?.(assistant.usage);
+        for (const listener of this.usageListeners) {
+          listener({ role: options.role, modelId: execCfg.model.id, usage: assistant.usage });
+        }
+      }
       const lastAssistant = assistantMessages[assistantMessages.length - 1];
       if (!lastAssistant) {
         return "";
@@ -161,6 +205,7 @@ export class AgentRuntimeInvoker {
     executionOverrides?: RoleExecutionOverrides;
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
+    onUsage?: RoleUsageListener;
     maxJsonAttempts?: number;
   }): Promise<T> {
     const maxJsonAttempts = options.maxJsonAttempts ?? 3;

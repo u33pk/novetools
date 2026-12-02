@@ -124,7 +124,7 @@
 ## 八、文风治理与反 AI 味铁律（Prose Quality & Anti-AI Tone）
 
 1. **严禁在写手 Prompt 中罗列海量负向禁用词**：
-   - 负向规则堆砌会引发注意力逆向激发与模型平庸化。词汇口癖的拦截与清洗必须由后置的纯代码扫描与局部补丁完成。
+   - 负向规则堆砌会引发注意力逆向激发、模型平庸化与“只换近义词”的换皮。Writer 只接收当前场景的结构避重与必须产生的新效果；词根族只负责生成候选，语义功能与场景结构由后置 System One / Auditor 判断。同一人物、道具或习惯带来新信息、新代价、关系变化或不同结果时，应作为有效 callback，而非机械封禁。
 2. **写手输入必须解耦结构化 JSON**：
    - 严禁将 `ChapterBrief` 机械序列化后直接注入写手窗口。必须由 `ContextCompiler` 转换为富有呼吸感的人类作家《场景叙事备忘录》，隐藏机器 ID，提供人物即时动机、认知盲区与潜台词。
 3. **严禁整章重写式润色，必须执行安全手术刀替换、句法减负、装饰数字清洗、解说转潜台词与元话术硬闸门**：
@@ -133,6 +133,27 @@
 4. **近期原文参考严格截断与大跳步隔离**：
    - 连续时间章节的前章原文参考窗口严控在上一章结尾 600~800 字以内，阻断 AI 口癖近亲繁殖。
    - 当本章与前章时间差 `>= 7` 天（或 `timeFlowMode === "time_jump_montage"`）且非平行视角时，**禁止向写手注入前章末 700 字原文**，改用《时间跨越过渡说明》，同时大纲预演门禁强制跳步前章必须收口（禁止挂未决即时动作钩子）。
-5. **对齐基线以 2015 年前经典真人小说为准，评估坚持三层客观量化体系**：
+5. **对齐基线以 2015 年前经典真人小说为准，评估坚持三层客观量化体系与增量幕评反哺双闭环**：
    - 系统内置与动态检索的语言节奏样本，必须选用 2015 年前公开发表的经典真人文学名作切片，严禁拿现代 LLM 生成的伪网文作为文风对齐参照。
    - 审核与评测必须采用**确定性硬指标底座（40%）+ 基准 7.0 证据扣分制 Rubric（60%）+ 木桶封顶律（Hard Ceiling Caps）**，消除 LLM 主观光环极化。
+   - 幕末增量异构盲审（`host.evaluation.runArcEvaluation`）产出的向前纠偏令（`NextArcSteeringPatch`、`CanonicalDetailLocks`）与向后修复必须严守底线：严禁默认整章重写、严禁污染 `Constitution`；评论不得进入客观事实锁，事实锁必须有原文证据；L1 客观补丁与 L2 单场景修复均须通过 `applySafeStyleReplacements`、上下文/语义复查及 `Extractor + Verifier`，再复用 `CanonCommitCoordinator.commitChapterRun` 单事务同步正文、记忆与 `export_outbox`，严禁只改正文 hash。
+
+6. **单章累计修复预算、候选保留与结构分级硬闸门**：
+   - `revisionCount / replanCount` 是同一 `chapter_run` 的全章累计值，重规划、人工闸门与人工稿处理均不得清零重开预算；预算耗尽的 `retry_replan` 必须在任何模型调用前失败。
+   - 每次审校必须经 `src/pipeline/chapter-recovery.ts` 保存 `candidateHistory`；进入 `NEEDS_HUMAN` 恢复问题最少的候选，严禁丢弃近通过稿后用退化学稿继续。相同正文经 Verifier 复查失败时必须替换旧 PASS 记录。
+   - `AuditViolation.repairScope` 必须区分 `objective_patch / single_scene / structural_replan`。核心 Delta 未发生、标题动作链缺环、跨场景因果/空间断裂，或低于目标字数下限 20% 以上时直接走结构重排；只有 minor 问题时，局部预算耗尽后进入人工闸门，严禁自动重排整章。
+   - 测试/无人值守脚本严禁在 `NEEDS_HUMAN` 硬编码无限 `retry_replan`；需要讨论或授权的节点必须真实裁决，不得用计数重置伪装无人值守闭环。
+
+7. **DirectorBriefGate 先于 Writer 的动作链验收铁律**：
+   - 任何单章 `ChapterBrief` 必须先通过 `src/pipeline/director-brief-gate.ts` 的 `VALIDATING_BRIEF`，严禁未验收直接进入 `COMPILING_CONTEXT` 或调用 Writer。核心 Delta 必须有 `realizedBySceneIndexes` 或场景/动作 `fulfillsDeltaIds` 映射，余波必须有 `fulfillsObligationIds` 或合法延期，不得只改元数据。
+   - `SceneAction` 仅用于每镜 1~3 个承重不可逆动作，后台验证物品位置、销毁后复用、身体部位、秘密披露、伏笔窗口、禁入实体与场景目标；严禁把全场景细节表格化或把原始动作 JSON 倾倒给 Writer。合理三轨覆盖必须记录 `contractOverrideReason`，不得把创意差异误判为错误。
+   - `briefRepairCount` 最多 2 次且不得重置，结构重排必须消费全章累计 `replanCount`。每次保存 `BriefCandidateSnapshot`，预算耗尽恢复最佳分镜候选并进入 `NEEDS_HUMAN`，严禁近似放行、继续生成正文或写入 Canon。
+   - **人物名不是口癖，冷却不是禁演**：`RepetitionGuard` 只能由 `ContextCompiler` 统一计算并提供，必须传 `knownEntityNames`；Director 不得追加自造禁词。严禁从自然语言冷却词反推实体禁入，物理禁入只能来自权威结构化事实/ID。伤位必须检查 `injure.targetId`（受伤者），已知位置物品的 `transfer/conceal` 必须核对真实来源，不得绕过取回动作。
+   - **延期不得逃债**：模型返回的 `id` 先归一化为 `obligationId`；只有真实台账 ID + 剧情理由 + 未来承接章可以豁免到期余波。非台账剧情桥只能作为 minor 承接意图，绝不能核销真实欠账。多人余波至少须有真实受影响人物在场，且仍需检查是否覆盖核心响应人。
+   - `semanticReviewStatus` 与 `semanticSignals` 必须保留，System One 无告警不等于场景可执行。门禁通过是 Writer 的必要非充分条件；空间可行性、未来身体事实锁和多人余波核心响应人仍是显式后续约束。实测与选型证据见 `docs/13-director-brief-gate-validation.md`。
+
+8. **高风险章双 Director 只作按需补盲，严禁全量双写与模型投票**：
+   - `directorChallenge.enabled` 默认关闭；仅多笔到期余波、多不可逆 Delta、多线并行、复杂信息差、关键高潮/退场或主 Director 连续修复失败时，允许生成一名挑战者。普通章节继续单 GLM，不得为了“更保险”让 1000 章全部双 Director。
+   - 主/挑战者必须冻结同一输入 hash、使用独立上下文并分别验收。`SELECTING_BRIEF` 的独立 reviewer 不得复用任一候选模型；其缺陷必须带 `path + evidence` 并经字段验真，严禁按均分或模型喜好选型。双方可用默认保留主候选，双方不可用禁止进入 Writer；初期只选完整 brief，禁止自由拼盘。
+   - 每章最多一名挑战者，每份候选最多两次分镜修复，重排共享全章预算，选择后修复与 Director/reviewer 总调用均有硬顶。恢复只重试失败候选，已通过候选不得重生；任何失败不得靠新增候选或清零计数绕过。
+   - Director 与 reviewer 的 token/耗时分别记录，供应商未回报的费用只能标目录估算。双 Director 必须经过共享同一 GLM 主候选的 A/B 验证，最终 brief 和预算相同可复用 Writer 结果并明确标记；未证明稳定减少正文缺陷前不得改为全局默认。六章实测挑战者采用数为 0、完成版可比正文对为 0，双候选规划约 6.55 倍时间、3.58 倍 token，本轮不支持启用；除非后续有新的可重复补盲证据，不得借实验名义开启规模生产。详见 `docs/14-director-challenge.md`。

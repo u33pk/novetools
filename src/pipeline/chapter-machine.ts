@@ -41,13 +41,90 @@ import {
 } from "../quality/index.js";
 import type { BlueprintStateMachine } from "./blueprint-machine.js";
 import { ChapterPipelineHelpers } from "./chapter-helpers.js";
+import {
+  getBestChapterCandidate,
+  hasActionableAuditViolations,
+  recordChapterCandidate,
+  requiresStructuralRepair,
+  restoreBestChapterCandidate,
+} from "./chapter-recovery.js";
+import {
+  evaluateDirectorBrief,
+  formatBriefGateFeedback,
+  recordBriefCandidate,
+  requiresBriefStructuralRepair,
+  restoreBestBriefCandidate,
+} from "./director-brief-gate.js";
 import type { EngineEventBus } from "./event-bus.js";
+import {
+  computeDirectorChallengeRisk,
+  DirectorChallengeCoordinator,
+  shouldEscalateDirectorChallenge,
+  type DirectorChallengeContext,
+} from "./director-challenge.js";
+
+function emptyUsage() {
+  return {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    totalTokens: 0,
+    costUsd: 0,
+    costFromProvider: false,
+  };
+}
+
+function buildCooledPatternRules(
+  patch: ReturnType<NovelSqliteStore["getNextArcSteeringPatch"]>,
+): Array<{ regex: RegExp; diagnostic: string }> {
+  if (!patch) return [];
+  const families = new Set(
+    (patch.tropeFingerprints ?? [])
+      .filter((f) => f.kind === "morphological_family")
+      .map((f) => f.pattern),
+  );
+  const phrases = new Set(patch.extraCooledPhrases);
+  const rules: Array<{ regex: RegExp; diagnostic: string }> = [];
+  if (
+    families.has("死死+动词") ||
+    Array.from(phrases).some((p) => p.startsWith("死死"))
+  ) {
+    rules.push({
+      regex: /死死[\u4e00-\u9fa5]{1,5}/g,
+      diagnostic:
+        "命中冷却词族「死死+动词」候选：若只是重复替代具体动作而无新增叙事效果，请删除或改为该人物独有行动，禁止只换动词",
+    });
+  }
+  if (
+    families.has("指节/骨节+发白") ||
+    phrases.has("指节泛白") ||
+    families.has("用生理反应代替独特人物反应")
+  ) {
+    rules.push({
+      regex: /(?:指节|骨节|手指)[^，。！？\n]{0,6}(?:发白|泛白|惨白)/g,
+      diagnostic:
+        "命中生理套话词族候选：若与既有紧张反应同义重复，请删除或改用人物独特选择，禁止换成喉结/冷汗继续换皮",
+    });
+  }
+  if (
+    Array.from(phrases).some((p) => p.includes("头也没抬") || p.includes("眼皮都没抬"))
+  ) {
+    rules.push({
+      regex: /(?:头|眼皮)(?:也|都|依然|仍然)?没(?:有)?抬/g,
+      diagnostic:
+        "命中「头/眼皮没抬」词族候选：若只是重复人物标签，请删除，不要换成垂眼/低头继续打卡",
+    });
+  }
+  return rules;
+}
 
 export class ChapterStateMachine {
   private readonly triggeredDriftForArcs = new Set<string>();
   /** P-2: Background lookahead rolling outline promises keyed by target arcId */
   private readonly lookaheadOutlineTasks = new Map<string, Promise<void>>();
   private readonly helpers: ChapterPipelineHelpers;
+  private readonly directorChallenge: DirectorChallengeCoordinator;
 
   constructor(
     private readonly store: NovelSqliteStore,
@@ -62,12 +139,19 @@ export class ChapterStateMachine {
     private readonly decisionProvider?: TypedDecisionProvider,
   ) {
     this.helpers = new ChapterPipelineHelpers(store, memory);
+    this.directorChallenge = new DirectorChallengeCoordinator(
+      roleRunner,
+      config,
+      decisionProvider,
+    );
   }
 
   private readonly styleScanner = new ProseStyleScanner();
 
   private static readonly RESUMABLE_ACTIVE_STAGES = new Set<ChapterRunStage>([
     "PLANNING_BEAT",
+    "VALIDATING_BRIEF",
+    "SELECTING_BRIEF",
     "COMPILING_CONTEXT",
     "DRAFTING",
     "STYLE_SCANNING",
@@ -112,6 +196,101 @@ export class ChapterStateMachine {
       chapterNumber: run.chapterNumber,
       timestamp: Date.now(),
     });
+  }
+
+  private prepareChapterBrief(
+    run: ChapterRunRecord,
+    brief: NonNullable<ChapterRunRecord["brief"]>,
+    prePlannedCard?: ChapterOutlineCard,
+  ): void {
+    if (run.characterChoiceSims?.length) {
+      brief.characterChoiceSims = run.characterChoiceSims;
+    }
+    const previousChapter = this.memory.getChapter(run.chapterNumber - 1);
+    if (previousChapter?.exitAnchor) {
+      brief.continuityAnchor.prevExitState = previousChapter.exitAnchor;
+    }
+    if (prePlannedCard?.targetStoryTime && !brief.continuityAnchor.targetStoryTime) {
+      brief.continuityAnchor.targetStoryTime = prePlannedCard.targetStoryTime;
+    }
+    this.helpers.sanitizeBriefParticipants(brief);
+    if (brief.repetitionGuard?.cooledMotifLabels?.length) {
+      const protectedNames = new Set([
+        ...this.store.listEntities().flatMap((entity) => [entity.canonicalName, ...(entity.aliases ?? [])]),
+        ...(this.memory.getAuthorProfile()?.stageCatalog ?? []).map((stage) => stage.name),
+      ]);
+      const names = [...protectedNames].map((name) => name.trim()).filter((name) => name.length >= 2);
+      brief.repetitionGuard.cooledMotifLabels = brief.repetitionGuard.cooledMotifLabels.filter((label) => {
+        const clean = label.trim();
+        return clean.length > 0 && !names.some((name) => clean === name || clean.includes(name) || name.includes(clean));
+      });
+    }
+  }
+
+  private createBriefGateInput(run: ChapterRunRecord): DirectorChallengeContext["gateInput"] {
+    const entities = this.store.listEntities();
+    const activeSnapshot = this.memory.getActiveIndex(run.chapterNumber - 1);
+    const aftershockDebts = Array.from(new Map([
+      ...(activeSnapshot.pendingAftershockDebts ?? []),
+      ...(run.brief?.pendingAftershockDebts ?? []),
+    ].map((debt) => [debt.id, debt])).values());
+    return {
+      foreshadowing: this.store.listForeshadowing(),
+      aftershockDebts,
+      obligations: this.store.getNarrativeObligations(),
+      canonicalDetailLocks: this.store.getCanonicalDetailLocks(),
+      entityIds: new Set(entities.map((entity) => entity.id)),
+      entityNames: Object.fromEntries(entities.map((entity) => [entity.id, entity.canonicalName])),
+      stageIds: new Set([
+        ...entities.map((entity) => entity.id),
+        ...(this.memory.getAuthorProfile()?.stageCatalog ?? []).map((stage) => stage.entityId),
+      ]),
+      prePlannedCard: this.store.getOutlineChapterCard(run.chapterNumber),
+    };
+  }
+
+  private createDirectorChallengeContext(
+    run: ChapterRunRecord,
+    prePlannedCard = this.store.getOutlineChapterCard(run.chapterNumber),
+    signal?: AbortSignal,
+  ): DirectorChallengeContext {
+    return {
+      directorInput: this.contextCompiler.compileDirectorInput(run.chapterNumber, {
+        characterChoiceSims: run.characterChoiceSims ?? [],
+      }),
+      prePlannedCard,
+      stageCatalog: this.memory.getAuthorProfile()?.stageCatalog,
+      gateInput: this.createBriefGateInput(run),
+      prepareBrief: (brief) => {
+        this.prepareChapterBrief(run, brief, prePlannedCard);
+        return brief;
+      },
+      persist: () => this.store.saveChapterRun(run),
+      signal,
+      onMainStream: (delta) => this.emitStreamDelta(run.runId, delta),
+    };
+  }
+
+  private transitionToReplan(
+    run: ChapterRunRecord,
+    feedback: string,
+  ): void {
+    this.directorChallenge.retire(run);
+    run.replanCount += 1;
+    run.directorFeedback = feedback;
+    run.brief = undefined;
+    run.briefGateReport = undefined;
+    run.compiledContext = undefined;
+    run.draft = undefined;
+    run.styleQualityReport = undefined;
+    run.styleEditRound = 0;
+    run.styleReplacements = [];
+    run.auditReport = undefined;
+    run.memoryProposal = undefined;
+    run.verificationResult = undefined;
+    run.extractRepairCount = 0;
+    run.lastError = undefined;
+    this.transitionStage(run, "PLANNING_BEAT");
   }
 
   /**
@@ -197,7 +376,7 @@ export class ChapterStateMachine {
       } else if (!run.compiledContext) {
         run.stage = "COMPILING_CONTEXT";
       } else if (!run.draft) {
-        run.stage = run.revisionCount > 0 ? "REVISING" : "DRAFTING";
+        run.stage = "DRAFTING";
       } else if (!run.styleQualityReport) {
         run.stage = "STYLE_SCANNING";
       } else if (
@@ -217,6 +396,18 @@ export class ChapterStateMachine {
         run.stage = "COMMITTING";
       }
       this.store.saveChapterRun(run);
+      if (run.directorChallenge?.status === "active") {
+        await this.directorChallenge.retryFailedCandidates(
+          run,
+          this.createDirectorChallengeContext(run, undefined, signal),
+        );
+        if (run.directorChallenge.candidates.some((candidate) =>
+          ["pending", "generated", "gate_failed", "repairing"].includes(candidate.status)
+        )) {
+          run.stage = "VALIDATING_BRIEF";
+          this.store.saveChapterRun(run);
+        }
+      }
     }
 
     return await this.driveRunLoop(run, signal);
@@ -229,7 +420,6 @@ export class ChapterStateMachine {
     run: ChapterRunRecord,
     signal?: AbortSignal,
   ): Promise<ChapterRunRecord> {
-    let rejectionFeedbackForDirector: string | undefined;
     let extractorFeedbackFromVerifier: string | undefined;
     const exploredSamplesInRun = new Set<string>();
 
@@ -250,23 +440,6 @@ export class ChapterStateMachine {
             const prevChForGuard =
               prevChNum > 0 ? this.memory.getChapter(prevChNum) : undefined;
             const activeSnapshot = this.memory.getActiveIndex(prevChNum);
-            const hostRepetitionGuard =
-              this.contextCompiler.repetitionAnalyzer.computeRepetitionGuard({
-                targetChapterNumber: run.chapterNumber,
-                recentDigests: this.memory.listChapterDigests([
-                  Math.max(1, run.chapterNumber - 8),
-                  prevChNum,
-                ]),
-                recentChapters: this.memory.store.getRecentChapters(
-                  6,
-                  prevChNum,
-                ),
-                constitution: this.memory.getConstitution(),
-                stageCatalog: this.memory.getAuthorProfile()?.stageCatalog,
-                motifBudget: this.memory.getAuthorProfile()?.motifBudget,
-                stagePolicy: this.memory.getAuthorProfile()?.stagePolicy,
-                confirmedReveals: activeSnapshot.confirmedReveals,
-              });
 
             // P2: Isolated single-round CharacterChoiceSimulation at key decision points (<=2 core characters)
             const characterChoiceSims =
@@ -289,70 +462,190 @@ export class ChapterStateMachine {
               run.chapterNumber,
               { characterChoiceSims },
             );
-            const brief = await this.roleRunner.runDirector({
-              targetChapterNumber: run.chapterNumber,
-              invariantsSection: directorInput.invariantsSection,
-              activeIndexSection: directorInput.activeIndexSection,
-              userPrompt: directorInput.userPrompt,
-              hostRepetitionGuard,
+            const hostRepetitionGuard = directorInput.repetitionGuard;
+            if (run.directorChallenge?.status === "active") {
+              this.transitionStage(run, "VALIDATING_BRIEF");
+              break;
+            }
+            const challengeRisk = computeDirectorChallengeRisk({
               prePlannedCard,
-              rejectionFeedback: rejectionFeedbackForDirector,
-              signal,
-              onStream: (delta) => this.emitStreamDelta(run.runId, delta),
+              pendingAftershockDebts: activeSnapshot.pendingAftershockDebts ?? [],
+              isolatedGroupCount: activeSnapshot.isolatedGroups?.length ?? 0,
             });
-            rejectionFeedbackForDirector = undefined;
-
-            if (characterChoiceSims.length > 0) {
-              brief.characterChoiceSims = characterChoiceSims;
+            if (this.config.directorChallenge?.enabled && challengeRisk.triggered && !run.directorChallenge) {
+              await this.directorChallenge.initializePair(
+                run,
+                challengeRisk,
+                this.createDirectorChallengeContext(run, prePlannedCard, signal),
+              );
+              run.directorFeedback = undefined;
+              if (run.brief) {
+                run.volumeNumber = run.brief.chapterTarget.volumeNumber;
+                run.arcId = run.brief.chapterTarget.arcId;
+              }
+              this.transitionStage(run, "VALIDATING_BRIEF");
+              break;
             }
-
-            // 1. Force host hydration of prevExitState for Ch.2+ so Writer & Extractor never lose continuity or storyTime
-            if (prevChForGuard?.exitAnchor) {
-              brief.continuityAnchor.prevExitState = prevChForGuard.exitAnchor;
+            run.directorModelCalls = (run.directorModelCalls ?? 0) + 1;
+            const directorStartedAt = Date.now();
+            let brief;
+            try {
+              brief = await this.roleRunner.runDirector({
+                targetChapterNumber: run.chapterNumber,
+                invariantsSection: directorInput.invariantsSection,
+                activeIndexSection: directorInput.activeIndexSection,
+                userPrompt: directorInput.userPrompt,
+                hostRepetitionGuard,
+                prePlannedCard,
+                rejectionFeedback: run.directorFeedback,
+                previousBrief: run.brief,
+                signal,
+                onStream: (delta) => this.emitStreamDelta(run.runId, delta),
+                onUsage: (usage) => {
+                  const target = run.directorUsage ??= emptyUsage();
+                  target.inputTokens += usage.input;
+                  target.outputTokens += usage.output;
+                  target.cacheReadTokens += usage.cacheRead;
+                  target.cacheWriteTokens += usage.cacheWrite;
+                  target.totalTokens += usage.totalTokens;
+                  target.costUsd += usage.cost.total;
+                  target.costFromProvider ||= usage.cost.totalFromProvider === true;
+                },
+              });
+            } finally {
+              run.directorLatencyMs = (run.directorLatencyMs ?? 0) + Date.now() - directorStartedAt;
+              this.store.saveChapterRun(run);
             }
-            if (
-              prePlannedCard?.targetStoryTime &&
-              !brief.continuityAnchor.targetStoryTime
-            ) {
-              brief.continuityAnchor.targetStoryTime =
-                prePlannedCard.targetStoryTime;
-            }
+            run.directorFeedback = undefined;
 
-            // 2. Sanitize scene.participantIds and focusCastIds to exclude factions/locations/artifacts and deceased characters
-            this.helpers.sanitizeBriefParticipants(brief);
-
-            // 2.5 Strip any known entity/faction/stage names that Director accidentally put into cooledMotifLabels
-            if (brief.repetitionGuard?.cooledMotifLabels?.length) {
-              const allProtectedNames = Array.from(
-                new Set([
-                  ...this.store
-                    .listEntities()
-                    .flatMap((e) => [e.canonicalName, ...(e.aliases ?? [])]),
-                  ...(this.memory.getAuthorProfile()?.stageCatalog ?? []).map(
-                    (s) => s.name,
-                  ),
-                ]),
-              )
-                .map((n) => n.trim())
-                .filter((n) => n.length >= 2);
-              brief.repetitionGuard.cooledMotifLabels =
-                brief.repetitionGuard.cooledMotifLabels.filter((label) => {
-                  const clean = label.trim();
-                  if (!clean) return false;
-                  return !allProtectedNames.some(
-                    (pn) => clean === pn || clean.includes(pn) || pn.includes(clean),
-                  );
-                });
-            }
+            this.prepareChapterBrief(run, brief, prePlannedCard);
 
             run.brief = brief;
             run.volumeNumber = brief.chapterTarget.volumeNumber;
             run.arcId = brief.chapterTarget.arcId;
-            this.transitionStage(run, "COMPILING_CONTEXT");
+            this.transitionStage(run, "VALIDATING_BRIEF");
+            break;
+          }
+
+          case "VALIDATING_BRIEF": {
+            if (run.directorChallenge?.status === "active") {
+              await this.directorChallenge.validateCandidates(
+                run,
+                this.createDirectorChallengeContext(run, undefined, signal),
+              );
+              this.transitionStage(run, "SELECTING_BRIEF");
+              break;
+            }
+            if (!run.brief) {
+              this.transitionStage(run, "PLANNING_BEAT");
+              break;
+            }
+            const report = await evaluateDirectorBrief(
+              {
+                ...this.createBriefGateInput(run),
+                brief: run.brief,
+              },
+              this.decisionProvider,
+              signal,
+            );
+            run.briefGateReport = report;
+            recordBriefCandidate(run, report);
+            this.store.saveChapterRun(run);
+
+            if (report.passed) {
+              this.transitionStage(run, "COMPILING_CONTEXT");
+              break;
+            }
+
+            if (
+              this.config.directorChallenge?.enabled &&
+              !run.directorChallenge &&
+              shouldEscalateDirectorChallenge(report, run.briefRepairCount ?? 0)
+            ) {
+              const activeSnapshot = this.memory.getActiveIndex(run.chapterNumber - 1);
+              const risk = computeDirectorChallengeRisk({
+                prePlannedCard: this.store.getOutlineChapterCard(run.chapterNumber),
+                pendingAftershockDebts: activeSnapshot.pendingAftershockDebts ?? [],
+                isolatedGroupCount: activeSnapshot.isolatedGroups?.length ?? 0,
+              });
+              await this.directorChallenge.initializeFromMain(
+                run,
+                risk,
+                this.createDirectorChallengeContext(run, undefined, signal),
+              );
+              break;
+            }
+
+            const feedback = formatBriefGateFeedback(report);
+            if ((run.briefRepairCount ?? 0) < 2) {
+              run.briefRepairCount = (run.briefRepairCount ?? 0) + 1;
+              run.directorFeedback = `分镜门禁未通过，请仅修复以下字段，保留其余有效场景：\n${feedback}`;
+              this.transitionStage(run, "PLANNING_BEAT");
+              break;
+            }
+            if (
+              requiresBriefStructuralRepair(report) &&
+              run.replanCount < this.config.budgets.maxReplansPerChapter
+            ) {
+              this.transitionToReplan(
+                run,
+                `分镜门禁在定向修复后仍存在结构问题，请仅重排相关场景：\n${feedback}`,
+              );
+              break;
+            }
+            this.enterNeedsHumanGate(
+              run,
+              `第 ${run.chapterNumber} 章分镜门禁未通过，已停止在 Writer 之前：${feedback}`,
+            );
+            return run;
+          }
+
+          case "SELECTING_BRIEF": {
+            if (run.directorChallenge?.status === "active" && run.directorChallenge.candidates.some((candidate) =>
+              ["pending", "generated", "gate_failed", "repairing"].includes(candidate.status)
+            )) {
+              this.transitionStage(run, "VALIDATING_BRIEF");
+              break;
+            }
+            if (run.directorChallenge?.status === "selected") {
+              this.transitionStage(run, "COMPILING_CONTEXT");
+              break;
+            }
+            if (run.directorChallenge?.status === "active") {
+              const selection = await this.directorChallenge.selectCandidate(
+                run,
+                this.createDirectorChallengeContext(run, undefined, signal),
+              );
+              if (selection.decision === "REPAIR_SELECTED") {
+                this.transitionStage(run, "VALIDATING_BRIEF");
+              } else if (selection.winnerCandidateId) {
+                if (run.brief) {
+                  run.volumeNumber = run.brief.chapterTarget.volumeNumber;
+                  run.arcId = run.brief.chapterTarget.arcId;
+                }
+                this.transitionStage(run, "COMPILING_CONTEXT");
+              } else {
+                this.enterNeedsHumanGate(
+                  run,
+                  `第 ${run.chapterNumber} 章双 Director 候选均未通过验收：${selection.reason}${selection.evidence.length ? `；${selection.evidence.join("；")}` : ""}`,
+                );
+                return run;
+              }
+              break;
+            }
+            if (run.briefGateReport?.passed) {
+              this.transitionStage(run, "COMPILING_CONTEXT");
+            } else {
+              this.transitionStage(run, "PLANNING_BEAT");
+            }
             break;
           }
 
           case "COMPILING_CONTEXT": {
+            if (run.directorChallenge?.status === "active") {
+              this.transitionStage(run, "VALIDATING_BRIEF");
+              break;
+            }
             if (!run.brief) {
               this.transitionStage(run, "PLANNING_BEAT");
               break;
@@ -362,7 +655,7 @@ export class ChapterStateMachine {
             );
             this.transitionStage(
               run,
-              run.revisionCount > 0 ? "REVISING" : "DRAFTING",
+              "DRAFTING",
             );
             break;
           }
@@ -372,6 +665,72 @@ export class ChapterStateMachine {
             if (!run.brief || !run.compiledContext) {
               this.transitionStage(run, "COMPILING_CONTEXT");
               break;
+            }
+
+            if (run.stage === "REVISING") {
+              if (!run.auditReport || !run.draft) {
+                this.transitionStage(run, "PLANNING_BEAT");
+                break;
+              }
+              const sceneRepair = await this.roleRunner.runLocalizedSceneRepair({
+                chapterNumber: run.chapterNumber,
+                chapterTitle: run.draft.title,
+                chapterContent: run.draft.content,
+                brief: run.brief,
+                audit: run.auditReport,
+                signal,
+                onStream: (delta) => this.emitStreamDelta(run.runId, delta),
+              });
+              if (sceneRepair.replacements.length > 0) {
+                const protectedEntityNames = this.store
+                  .listEntities()
+                  .flatMap((e) => [e.canonicalName, ...(e.aliases ?? [])]);
+                const characterNames = this.store
+                  .listEntities()
+                  .filter((e) => e.type === "character")
+                  .flatMap((e) => [e.canonicalName, ...(e.aliases ?? [])]);
+                const safe = applySafeStyleReplacements(
+                  run.draft.content,
+                  sceneRepair.replacements,
+                  protectedEntityNames,
+                  {
+                    characterNames,
+                    cooledPhrasePatterns: buildCooledPatternRules(
+                      this.store.getNextArcSteeringPatch(),
+                    ).map((r) => r.regex),
+                    maxExpansionRatio: 1.8,
+                  },
+                );
+                if (safe.applied.length > 0) {
+                  run.draft = {
+                    ...run.draft,
+                    content: safe.content,
+                    wordCount: safe.content.length,
+                  };
+                  run.styleReplacements = safe.applied;
+                  run.memoryProposal = undefined;
+                  run.styleEditRound = 0;
+                  this.transitionStage(run, "STYLE_SCANNING");
+                  break;
+                }
+              }
+
+              const repairFeedback = `局部场景修复无法安全完成，请仅针对以下问题重排该场景，不得整章换皮重写：${run.auditReport.summary}\n${run.auditReport.violations
+                .map((v) => `- [${v.category}/${v.severity}/${v.repairScope ?? "single_scene"}] ${v.description} -> ${v.fixInstruction}`)
+                .join("\n")}`;
+              const canReplanFailedScene =
+                (requiresStructuralRepair(run) ||
+                  hasActionableAuditViolations(run.auditReport)) &&
+                run.replanCount < this.config.budgets.maxReplansPerChapter;
+              if (canReplanFailedScene) {
+                this.transitionToReplan(run, repairFeedback);
+                break;
+              }
+              this.enterNeedsHumanGate(
+                run,
+                `第 ${run.chapterNumber} 章局部场景修复未通过，已保留最佳候选并停止自动重排：${run.auditReport.summary}`,
+              );
+              return run;
             }
 
             let submittedDraft: ChapterDraftPayload | undefined;
@@ -391,18 +750,11 @@ export class ChapterStateMachine {
               this.config.budgets.toolResultMaxChars,
             );
 
-            const isRevising =
-              run.stage === "REVISING" &&
-              run.auditReport !== undefined &&
-              run.draft !== undefined;
-
             const draft = await this.roleRunner.runWriter({
               compiledContext: run.compiledContext,
               brief: run.brief,
               tools,
               afterToolCall,
-              revisionFeedback: isRevising ? run.auditReport : undefined,
-              previousDraft: isRevising ? run.draft : undefined,
               getSubmittedDraft: () => submittedDraft,
               signal,
               onStream: (delta) => this.emitStreamDelta(run.runId, delta),
@@ -421,7 +773,14 @@ export class ChapterStateMachine {
             }
 
             const customCliches = this.memory.getConstitution()?.taboos ?? [];
-            const cooledMotifs = run.brief?.repetitionGuard?.cooledMotifLabels ?? [];
+            const steeringPatch = this.store.getNextArcSteeringPatch();
+            const steeringCooled = steeringPatch?.extraCooledPhrases ?? [];
+            const cooledMotifs = Array.from(
+              new Set([
+                ...(run.brief?.repetitionGuard?.cooledMotifLabels ?? []),
+                ...steeringCooled,
+              ]),
+            );
             const protectedEntityNames = Array.from(
               new Set([
                 ...this.store
@@ -445,6 +804,7 @@ export class ChapterStateMachine {
             const qualityReport = this.styleScanner.scan(run.draft.content, {
               customCliches,
               cooledMotifs,
+              cooledPatternRules: buildCooledPatternRules(steeringPatch),
               protectedEntityNames,
               targetGenre:
                 this.memory.getConstitution()?.styleGuide.join(" ") ?? "",
@@ -462,7 +822,18 @@ export class ChapterStateMachine {
                 this.memory.getAuthorProfile()?.readerContract?.worldMediumAnchor;
               const semRes = await this.decisionProvider.scanProseParagraphsSemantically(
                 run.draft.content,
-                { worldMediumAnchor, maxChunks: 8 },
+                {
+                  worldMediumAnchor,
+                  maxChunks: 8,
+                  tropeLedgerSummary:
+                    this.store.getTropeFingerprintLedger()?.compactSummary,
+                  readerInferenceGuidance: JSON.stringify(
+                    run.brief?.beats.scenes.map((s) => ({
+                      sceneIndex: s.sceneIndex,
+                      descriptionPlan: s.descriptionPlan,
+                    })) ?? [],
+                  ).slice(0, 1200),
+                },
                 signal,
               );
               if (semRes) {
@@ -657,6 +1028,11 @@ export class ChapterStateMachine {
               prevChapterTail,
               styleQualityReport: run.styleQualityReport,
               systemOneConsistencyAlerts,
+              canonicalDetailLocks: this.store
+                .getCanonicalDetailLocks()
+                .filter((lock) =>
+                  JSON.stringify(run.brief).includes(lock.subjectName),
+                ),
               auditTier,
               brief: run.brief,
               draft: run.draft,
@@ -682,11 +1058,11 @@ export class ChapterStateMachine {
             ]);
 
             run.auditReport = auditReport;
+            recordChapterCandidate(run);
             this.store.saveChapterRun(run);
 
-            const hasActionableHardViolations = auditReport.violations.some(
-              (v) => v.severity === "blocker" || v.severity === "major",
-            );
+            const hasActionableHardViolations =
+              hasActionableAuditViolations(auditReport);
 
             // Never silently pass when verdict !== "PASS" (prevents non-standard severities from slipping through)
             if (auditReport.verdict === "PASS" && !hasActionableHardViolations) {
@@ -705,7 +1081,20 @@ export class ChapterStateMachine {
               break;
             }
 
+            const rejectionFeedback = `${auditReport.summary}\n${auditReport.violations
+              .map((v) => `- [${v.category}/${v.severity}/${v.repairScope ?? "single_scene"}] ${v.description} -> ${v.fixInstruction}`)
+              .join("\n")}`;
+            const structuralRepairRequired = requiresStructuralRepair(run);
+            const canReplan =
+              run.replanCount < this.config.budgets.maxReplansPerChapter;
+
+            if (structuralRepairRequired && canReplan) {
+              this.transitionToReplan(run, rejectionFeedback);
+              break;
+            }
+
             if (
+              !structuralRepairRequired &&
               auditReport.verdict !== "REJECT_STRUCTURAL" &&
               run.revisionCount < this.config.budgets.maxRevisionsPerChapter
             ) {
@@ -714,23 +1103,18 @@ export class ChapterStateMachine {
               break;
             }
 
-            // Structural rejection or max revisions exceeded -> replan or escalate to NEEDS_HUMAN
-            if (run.replanCount < this.config.budgets.maxReplansPerChapter) {
-              run.replanCount += 1;
-              run.revisionCount = 0;
-              rejectionFeedbackForDirector = `${auditReport.summary}\n${auditReport.violations
-                .map((v) => `- [${v.category}/${v.severity}] ${v.description} -> ${v.fixInstruction}`)
-                .join("\n")}`;
-              run.brief = undefined;
-              run.compiledContext = undefined;
-              run.draft = undefined;
-              this.transitionStage(run, "PLANNING_BEAT");
+            if (
+              !structuralRepairRequired &&
+              hasActionableHardViolations &&
+              canReplan
+            ) {
+              this.transitionToReplan(run, rejectionFeedback);
               break;
             }
 
             this.enterNeedsHumanGate(
               run,
-              `第 ${run.chapterNumber} 章连续审校/重规划未通过 (revisions=${run.revisionCount}, replans=${run.replanCount})：${auditReport.summary}`,
+              `第 ${run.chapterNumber} 章已达到累计自动修复预算或不宜继续自动重排 (revisions=${run.revisionCount}, replans=${run.replanCount})：${auditReport.summary}`,
             );
             return run;
           }
@@ -846,51 +1230,46 @@ export class ChapterStateMachine {
               break;
             }
 
-            // Hard canon conflict detected by deterministic verifier!
+            const verifierViolations: AuditViolation[] =
+              verification.issues.map((iss) => ({
+                category: iss.code.startsWith("FACET_")
+                  ? "scale_inflation"
+                  : "continuity",
+                severity: "blocker",
+                locationHint: iss.subjectId ?? "全章状态变更",
+                description: `[硬校验拦截 ${iss.code}] ${iss.message}`,
+                fixInstruction:
+                  "修正正文中的设定冲突、已死角色行为或超限数值跳变，确保与当前有效时序事实一致",
+                repairScope: "single_scene",
+              }));
+            run.auditReport = {
+              verdict: "MINOR_REVISION",
+              summary: "确定性状态校验器 (Verifier) 拦截到硬事实/尺度冲突",
+              violations: verifierViolations,
+            };
+            run.memoryProposal = undefined;
+            recordChapterCandidate(run);
+
             if (run.revisionCount < this.config.budgets.maxRevisionsPerChapter) {
               run.revisionCount += 1;
               run.extractRepairCount = 0;
-              const verifierViolations: AuditViolation[] =
-                verification.issues.map((iss) => ({
-                  category:
-                    iss.code.startsWith("FACET_")
-                      ? "scale_inflation"
-                      : "continuity",
-                  severity: "blocker",
-                  locationHint: iss.subjectId ?? "全章状态变更",
-                  description: `[硬校验拦截 ${iss.code}] ${iss.message}`,
-                  fixInstruction:
-                    "修正正文中的设定冲突、已死角色行为或超限数值跳变，确保与当前有效时序事实一致",
-                }));
-              const syntheticAudit: AuditReport = {
-                verdict: "MINOR_REVISION",
-                summary: "确定性状态校验器 (Verifier) 拦截到硬事实/尺度冲突",
-                violations: verifierViolations,
-              };
-              run.auditReport = syntheticAudit;
-              run.memoryProposal = undefined;
               this.transitionStage(run, "REVISING");
               break;
             }
 
             if (run.replanCount < this.config.budgets.maxReplansPerChapter) {
-              run.replanCount += 1;
-              run.revisionCount = 0;
-              rejectionFeedbackForDirector = `确定性硬校验拦截，请调整本章分镜或 plannedDeltas 幅度：${verification.issues
-                .map((i) => `[${i.code}] ${i.message}`)
-                .join("；")}`;
-              run.brief = undefined;
-              run.compiledContext = undefined;
-              run.draft = undefined;
-              run.auditReport = undefined;
-              run.memoryProposal = undefined;
-              this.transitionStage(run, "PLANNING_BEAT");
+              this.transitionToReplan(
+                run,
+                `确定性硬校验拦截，请调整本章分镜或 plannedDeltas 幅度：${verification.issues
+                  .map((i) => `[${i.code}] ${i.message}`)
+                  .join("；")}`,
+              );
               break;
             }
 
             this.enterNeedsHumanGate(
               run,
-              `确定性硬校验未通过且达到最大自动修订次数：${verification.issues
+              `确定性硬校验未通过且达到累计自动修订次数：${verification.issues
                 .map((i) => i.message)
                 .join("；")}`,
             );
@@ -915,8 +1294,10 @@ export class ChapterStateMachine {
                     locationHint: hit.text.slice(0, 40),
                     description: hit.diagnostic,
                     fixInstruction: `彻底删除正文中的非小说元话术“${hit.text}”`,
+                    repairScope: "objective_patch",
                   })),
                 };
+                recordChapterCandidate(run);
                 this.transitionStage(run, "REVISING");
                 break;
               }
@@ -956,6 +1337,30 @@ export class ChapterStateMachine {
                   this.config.embedding.enableTierBProseChunks,
               },
             );
+
+            const outlineObligationIds =
+              this.store.getOutlineChapterCard(run.chapterNumber)?.obligationIds ?? [];
+            const addressedIds = Array.from(
+              new Set([
+                ...(run.brief?.addressedObligationIds ?? []),
+                ...outlineObligationIds,
+              ]),
+            );
+            if (addressedIds.length > 0) {
+              const updates = this.store
+                .getNarrativeObligations()
+                .filter((o) => addressedIds.includes(o.obligationId))
+                .map((o) => ({
+                  ...o,
+                  status: "addressed" as const,
+                  scheduledChapter: o.scheduledChapter ?? run.chapterNumber,
+                  addressedChapter: run.chapterNumber,
+                  updatedAt: Date.now(),
+                }));
+              if (updates.length > 0) {
+                this.store.upsertNarrativeObligations(updates, run.chapterNumber);
+              }
+            }
 
             // v6.5: Prune newly deceased/eliminated characters from future pre-planned outline cards
             this.helpers.pruneDeceasedFromFutureOutlineCards(
@@ -1026,7 +1431,16 @@ export class ChapterStateMachine {
   }
 
   private enterNeedsHumanGate(run: ChapterRunRecord, summary: string): void {
-    run.lastError = summary;
+    const isBriefGate = run.stage === "VALIDATING_BRIEF" || run.stage === "SELECTING_BRIEF";
+    const restored = isBriefGate
+      ? restoreBestBriefCandidate(run)
+      : restoreBestChapterCandidate(run);
+    const best = !isBriefGate && restored ? getBestChapterCandidate(run) : undefined;
+    run.lastError = isBriefGate && restored
+      ? `${summary}\n已恢复迄今问题最少的分镜候选；禁止进入 Writer 或重置计数继续自动重排。`
+      : best
+        ? `${summary}\n已恢复迄今问题最少的候选稿（${best.draft.wordCount}字，${best.auditReport.violations.length}项记录）；禁止通过重置计数继续自动重排。`
+        : summary;
     this.transitionStage(run, "NEEDS_HUMAN");
     this.eventBus.emit({
       type: "gate.human_required",
@@ -1051,12 +1465,17 @@ export class ChapterStateMachine {
     }
 
     if (decision.action === "retry_replan") {
-      run.replanCount = 0;
-      run.revisionCount = 0;
-      run.brief = undefined;
-      run.compiledContext = undefined;
-      run.draft = undefined;
-      this.transitionStage(run, "PLANNING_BEAT");
+      if (run.replanCount >= this.config.budgets.maxReplansPerChapter) {
+        throw new Error(
+          `第 ${run.chapterNumber} 章累计重规划预算已耗尽 (${run.replanCount}/${this.config.budgets.maxReplansPerChapter})，已保留最佳候选；请应用人工稿或升级蓝图重审，禁止清零计数重试。`,
+        );
+      }
+      this.transitionToReplan(
+        run,
+        decision.note?.trim() ||
+          run.lastError ||
+          "请在保留最佳候选的前提下，仅重排未通过的结构场景。",
+      );
       return await this.driveRunLoop(run, signal);
     }
 
@@ -1079,7 +1498,6 @@ export class ChapterStateMachine {
       content: decision.content.trim(),
       wordCount: decision.content.trim().length,
     };
-    run.revisionCount = 0;
     this.transitionStage(run, "EXTRACTING_DELTA");
     return await this.driveRunLoop(run, signal);
   }
@@ -1229,6 +1647,16 @@ export class ChapterStateMachine {
           unintroducedCharacterIds.length > 0
             ? unintroducedCharacterIds
             : undefined,
+        steeringPatch: this.store.getNextArcSteeringPatch(),
+        narrativeObligations: this.store
+          .getNarrativeObligations()
+          .filter(
+            (o) =>
+              (o.status === "open" ||
+                o.status === "scheduled" ||
+                o.status === "addressed") &&
+              o.dueByChapter >= targetArc.chapterRange[0] - 2,
+          ),
         signal,
         onStream: runId ? (delta) => this.emitStreamDelta(runId, delta) : undefined,
       });
@@ -1245,6 +1673,25 @@ export class ChapterStateMachine {
             : undefined,
       });
       this.store.upsertOutlineChapterCards(cards, chapterNumber - 1);
+      const scheduled = this.store.getNarrativeObligations();
+      const scheduleUpdates = cards.flatMap((card) =>
+        (card.obligationIds ?? []).flatMap((id) => {
+          const existing = scheduled.find((o) => o.obligationId === id);
+          if (!existing || existing.status === "resolved" || existing.status === "intentionally_abandoned") {
+            return [];
+          }
+          return [{
+            ...existing,
+            status: "scheduled" as const,
+            scheduledChapter: card.chapterNumber,
+            resolutionNote: card.obligationResolutionNotes?.join("；") || existing.resolutionNote,
+            updatedAt: Date.now(),
+          }];
+        }),
+      );
+      if (scheduleUpdates.length > 0) {
+        this.store.upsertNarrativeObligations(scheduleUpdates, chapterNumber - 1);
+      }
       if (report.passed || attempt === 2) {
         return;
       }

@@ -1,9 +1,15 @@
 import type {
+  CanonicalDetailLock,
+  CanonicalDetailLockCategory,
   EvaluationEvidenceDimension,
   EvaluationJudgeConfig,
   EvaluationJudgeFocus,
   JudgeChunkAuditResult,
   JudgeEvidenceItem,
+  JudgeSteeringRecommendations,
+  NarrativeObligationUpdate,
+  RepairCandidateItem,
+  TropeFingerprint,
 } from "../../domain/index.js";
 import type {
   AgentRuntimeInvoker,
@@ -27,6 +33,57 @@ export interface JudgeReduceSynthesisOutput {
   topDefects: string[];
   topMerits: string[];
   evidenceItems: JudgeEvidenceItem[];
+  steeringRecommendations: JudgeSteeringRecommendations;
+  extractedDetailLocks: Array<
+    Omit<CanonicalDetailLock, "lockId" | "updatedAt">
+  >;
+  repairCandidates: RepairCandidateItem[];
+}
+
+const VALID_LOCK_CATEGORIES = new Set<CanonicalDetailLockCategory>([
+  "body_side",
+  "location_floor",
+  "numeric_rule",
+  "physiological",
+  "prop_state",
+]);
+
+function normalizeLockCategory(raw: unknown): CanonicalDetailLockCategory {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (VALID_LOCK_CATEGORIES.has(s as CanonicalDetailLockCategory)) {
+    return s as CanonicalDetailLockCategory;
+  }
+  if (s.includes("side") || s.includes("arm") || s.includes("limb") || s.includes("injury") || s.includes("左") || s.includes("右")) {
+    return "body_side";
+  }
+  if (s.includes("floor") || s.includes("loc") || s.includes("层") || s.includes("楼")) {
+    return "location_floor";
+  }
+  if (s.includes("num") || s.includes("time") || s.includes("hour") || s.includes("rule") || s.includes("时") || s.includes("数")) {
+    return "numeric_rule";
+  }
+  if (s.includes("phys") || s.includes("mute") || s.includes("speech") || s.includes("哑") || s.includes("生理")) {
+    return "physiological";
+  }
+  return "prop_state";
+}
+
+function quoteExistsInText(quote: string, content: string): boolean {
+  if (!quote || !content) return false;
+  if (content.includes(quote)) return true;
+  const compactQuote = quote.replace(/[\s“”"‘’'「」《》…—\-·,.，。！？；：]/g, "");
+  const compactContent = content.replace(/[\s“”"‘’'「」《》…—\-·,.，。！？；：]/g, "");
+  if (compactQuote.length >= 4 && compactContent.includes(compactQuote)) {
+    return true;
+  }
+  if (compactQuote.length >= 8) {
+    const probeA = compactQuote.slice(0, 6);
+    const probeB = compactQuote.slice(-6);
+    if (compactContent.includes(probeA) || compactContent.includes(probeB)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const VALID_DIMENSIONS = new Set<EvaluationEvidenceDimension>([
@@ -108,7 +165,8 @@ function getFocusSystemPersona(focus: EvaluationJudgeFocus): string[] {
         "4. **装逼单句独段大片腔与三词并列**：如连续单句成段配“纯黑、粘稠、冷寂。”、“全场死寂。”、“死一般的安静。”（-0.4）。",
         "5. **角色感官标签跨章机械打卡**：如某角色每次出场都机械复读发条咔哒、散热贴片、肉质鼻囊、硫化白雾、磨牙等（跨 >= 4 章机械打卡判 major -0.6，泛滥成灾判 blocker -1.0）。",
         "6. **用力过猛的多重定语堆砌 / 角色替作者讲道理辩论赛**：（-0.4 ~ -0.5）。",
-        "7. **正向克制**：只有极少数真正写得克制白描、有生活烟火气、完全不像 AI 写的神来之笔才给 +0.2（严禁泛滥给加分）。",
+        "7. **换皮与叙事饱和（Major，-0.4 ~ -0.8）**：不要把“指节泛白→喉结滚动”“死死盯着→死死咬住”当成已修复；只要仍用通用生理反应替代人物独特反应、或同一情绪被动作+身体+心理重复兑现，就按换皮扣分。连续高密度描述、对白后再解释、无新信息的环境/材质堆叠也必须扣。",
+        "8. **正向克制**：只有极少数真正写得克制白描、有生活烟火气、完全不像 AI 写的神来之笔才给 +0.2（严禁泛滥给加分）；敢于省略读者可推断的过程/情绪、只留一个有效焦点的段落，同样可判 Merit，不能只奖励细节数量。",
       ];
     case "logic_continuity":
       return [
@@ -131,7 +189,8 @@ function getFocusSystemPersona(focus: EvaluationJudgeFocus): string[] {
         "1. **追读欲与节奏疲劳（-0.4 ~ -0.8）**：是否连续多章陷入同构套路（如反复开会互怼/反复公审/缺乏停顿、幽默、缓冲余波）、是否让人想快进跳过？",
         "2. **人物活人感与情感代价（-0.4 ~ -0.8）**：角色有没有私人欲望、犹豫、犯错与真实代价？还是全员工具人只在推动主线任务？群像戏中是否只写了极少数人而让庞大世界沦为背景板？",
         "3. **情绪波动与文学余韵（-0.4 ~ +0.2）**：是否有真正戳人的制度反讽、人物高光抉择、克制留白、冷幽默或令人拍案叫绝的脑洞落地？",
-        "4. **严格校准基准**：7.0 代表“稳定可读、有亮点但仍有明显瑕疵的及格线上佳作”；6.0~6.7 代表“能读下去、有局部神采但 AI 味或结构硬伤明显”；8.0+ 仅保留给接近一线真人出版级佳作，严禁因题材讨喜就给同情高分！",
+        "4. **详略与留白的文学判断（-0.3 ~ +0.2）**：不是细节越多越好，也不是越短越好。决定性特写若提供新信息可表扬；普通转场/重复道具/对白已演清的情绪若仍堆材质、环境和生理反应要扣分。敢于省略可推断过程、保留未说情绪的段落可给 Merit；终章用一句二手转述蒸发核心情感欠账必须 Major。",
+        "5. **严格校准基准**：7.0 代表“稳定可读、有亮点但仍有明显瑕疵的及格线上佳作”；6.0~6.7 代表“能读下去、有局部神采但 AI 味或结构硬伤明显”；8.0+ 仅保留给接近一线真人出版级佳作，严禁因题材讨喜就给同情高分！",
       ];
   }
 }
@@ -159,28 +218,10 @@ function sanitizeAndVerifyEvidence(
 
     // Anti-hallucination verification: ensure quote (or a core 4+ char substring after stripping punctuation/spaces)
     // actually exists in the claimed chapter text (or within ±1 adjacent chapter for cross-chapter refs).
-    const compactQuote = quote.replace(/[\s“”"‘’'「」《》…—\-·,.，。！？；：]/g, "");
-    const checkInText = (content: string): boolean => {
-      if (content.includes(quote)) return true;
-      const compactContent = content.replace(/[\s“”"‘’'「」《》…—\-·,.，。！？；：]/g, "");
-      if (compactQuote.length >= 4 && compactContent.includes(compactQuote)) {
-        return true;
-      }
-      // Sliding 5-char anchor verification for quotes with ellipsis or minor truncation
-      if (compactQuote.length >= 8) {
-        const probeA = compactQuote.slice(0, 6);
-        const probeB = compactQuote.slice(-6);
-        if (compactContent.includes(probeA) || compactContent.includes(probeB)) {
-          return true;
-        }
-      }
-      return false;
-    };
-
     const verified =
-      checkInText(ch.content) ||
-      (chaptersByNum.get(chNum - 1) ? checkInText(chaptersByNum.get(chNum - 1)!.content) : false) ||
-      (chaptersByNum.get(chNum + 1) ? checkInText(chaptersByNum.get(chNum + 1)!.content) : false);
+      quoteExistsInText(quote, ch.content) ||
+      (chaptersByNum.get(chNum - 1) ? quoteExistsInText(quote, chaptersByNum.get(chNum - 1)!.content) : false) ||
+      (chaptersByNum.get(chNum + 1) ? quoteExistsInText(quote, chaptersByNum.get(chNum + 1)!.content) : false);
     if (!verified) {
       continue;
     }
@@ -272,6 +313,8 @@ export class EvaluationRoles {
     totalChunks: number;
     chapters: BlindEvaluationChapterPayload[];
     priorRunningNotes?: string;
+    tropeLedgerSummary?: string;
+    existingDetailLocksSummary?: string;
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
   }): Promise<JudgeMapChunkOutput> {
@@ -333,6 +376,23 @@ export class EvaluationRoles {
         `书名：《${input.bookTitle}》`,
         `题材标签：${input.genreHint || "长篇小说"}`,
         `当前审读批次：第 ${input.chunkIndex + 1}/${input.totalChunks} 批（第 ${firstCh} ~ ${lastCh} 章，共 ${input.chapters.length} 章）`,
+        ...(input.existingDetailLocksSummary?.trim() &&
+        input.judge.focus === "logic_continuity"
+          ? [
+              "",
+              "【前序已钉死的书级物理细节锁（请重点核对本批有无左右臂/伤位写反、楼层冲突、硬数字互斥或已毁道具复活！）】",
+              input.existingDetailLocksSummary.trim(),
+            ]
+          : []),
+        ...(input.tropeLedgerSummary?.trim() &&
+        (input.judge.focus === "ai_forensic" ||
+          input.judge.focus === "veteran_reader")
+          ? [
+              "",
+              "【前序累计《套路与原创口癖指纹账本》（若本批仍在机械复读下列高发词/套路，请直接判定跨幕审疲/复读硬伤！）】",
+              input.tropeLedgerSummary.trim(),
+            ]
+          : []),
         ...(input.priorRunningNotes?.trim()
           ? [
               "",
@@ -370,46 +430,121 @@ export class EvaluationRoles {
     genreHint: string;
     judge: EvaluationJudgeConfig;
     totalChapters: number;
+    chapterRange: [number, number];
     layer1SummaryPrompt: string;
     chunkResults: JudgeChunkAuditResult[];
     allChaptersByNum: Map<number, BlindEvaluationChapterPayload>;
+    tropeLedgerSummary?: string;
+    existingDetailLocksSummary?: string;
+    existingObligationsSummary?: string;
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
   }): Promise<JudgeReduceSynthesisOutput> {
     const rawPool = input.chunkResults.flatMap((c) => c.evidenceItems);
     const focusPersona = getFocusSystemPersona(input.judge.focus);
 
+    const feedbackGuidance =
+      input.judge.focus === "ai_forensic"
+        ? [
+            "  4. **反哺提取（法医专责）**：",
+            "     - `steeringRecommendations.extraCooledPhrases`：提炼 0~6 个本区间实锤高频泛滥的【本书原创口癖/感官打卡短词根】（严格 2~8 字短词，如「一度电四毛二」「头也不抬」「嚼胃药」「五星好评」「薄荷烟味」，**绝对禁止填写人物姓名、阵营名或地名**！）；",
+            "     - `steeringRecommendations.tropeFingerprints`：提炼 0~5 条高频文风/口癖指纹（如「机械小指抽动」「救护车明喻」）；",
+            "     - `steeringRecommendations.structuredFingerprints`：将其中最重要的 0~4 条结构化为 `{kind:'morphological_family'|'semantic_function', pattern, narrativeFunction, requiredNewEffect}`，重点记录“用生理反应代替独特人物反应”等功能，而非只封某个词；",
+            "     - `repairCandidates`：对叙事饱和、换皮生理套话或逐字复读，标 `class_a_local` + `repairLevel:'L2_SCENE_REWRITE'` 并提供精确逐字 `quote` 与场景级改写方向（最多 3 条），**这类问题绝不要求局部换几个近义词**。",
+          ]
+        : input.judge.focus === "logic_continuity"
+          ? [
+              "  4. **反哺提取（考据官专责）**：",
+              "     - `extractedDetailLocks`：提炼 0~8 条本区间确立的**细粒度客观物理事实**（如机械臂左右、伤位、楼层、硬时限、生理限制、道具已毁状态；每条含 `subjectName`、`category`=`body_side|location_floor|numeric_rule|physiological|prop_state`、`detailFact`、`sourceChapter`、**`evidenceQuote`=建立该事实的正文逐字短句**）。**严禁把“连续复读/台词扁平/明喻泛滥/应修改/待明确”等评价或编辑指令写进 `detailFact`；没有原文证据就留空！**",
+              "     - `repairCandidates`：列出最确定的 0~6 条硬矛盾修复候选，严格区分两类：",
+              "       * `class_a_local` + `repairLevel:'L1_OBJECTIVE_SPAN'`（**只修不改变剧情因果的局部字面/物理错误**，如左右写反、楼层/小时数字写错）：必须附带出错章节号、正文逐字 `quote` 与唯一标准事实 `canonicalFactOrFix`，不得要求顺带润色；",
+              "       * `class_b_structural` + `repairLevel:'L3_STRUCTURAL_REPLAN'`（**涉及时间线断裂、跨章吞悬念、重复破门等结构性因果硬伤**）：附带精确章号、原文 `quote`、问题摘要与后续圆谎/整改建议，绝不能用局部改词糊弄。",
+            ]
+          : [
+              "  4. **反哺提取（老书虫总编专责）**：",
+              "     - `steeringRecommendations.bannedFormulaLoops`：提炼 0~4 条本区间实锤重复、令人生厌的【同构剧情/劝降/对峙公式】（如「门外劝降-门内算账同构连演」），强制下一幕换招或升级策略；",
+              "     - `steeringRecommendations.staleThreadReminders`：提炼 0~3 条沉睡过久或悬而未决的人物/情感支线唤醒提醒；",
+              "     - `steeringRecommendations.tropeFingerprints`：提炼 0~4 条本区间高频剧情桥段指纹；",
+              "     - `steeringRecommendations.structuredFingerprints`：提炼 0~3 条 `{kind:'scene_structure', pattern, narrativeFunction, requiredNewEffect}`，要求下一次出现必须改变结果/代价/关系或提供新信息，而非简单禁止人物和道具；",
+              "     - 若提供了既有叙事欠账清单，必须在 `steeringRecommendations.obligationUpdates` 中给出 `{obligationId,status:'resolved'|'intentionally_abandoned'|'still_open',chapterNumber,evidenceQuote,note}`；只有正文证据明确兑现/放弃时才能结项，否则仍标 `still_open`。",
+            ];
+
     const parsed = await this.invoker.runIsolatedStructuredJson<{
       verdictSummary?: string;
       topDefects?: string[];
       topMerits?: string[];
       evidenceItems?: unknown[];
+      steeringRecommendations?: {
+        extraCooledPhrases?: unknown[];
+        bannedFormulaLoops?: unknown[];
+        staleThreadReminders?: unknown[];
+        tropeFingerprints?: unknown[];
+        structuredFingerprints?: unknown[];
+        obligationUpdates?: unknown[];
+      };
+      extractedDetailLocks?: unknown[];
+      repairCandidates?: unknown[];
     }>({
       role: "auditor",
       executionOverrides: buildJudgeExecutionOverrides(input.judge),
       baseSystemPrompt: [
         ...focusPersona,
         "",
-        "【全书终裁聚合（Reduce 阶段）指令】",
-        "- 你已经完整通读了全书 100% 章节。下方提供了你自己在各批次逐章摘录的原始取证池与 Layer 1 客观底座摘要。",
-        "- 请完成三件事：",
-        "  1. 合并去重重复证据，剔除牵强凑数的条目，保留最具说服力的全书证据清单（建议 6 ~ 22 条，每条必须保留精确 `chapterNumber` 与**原封不动的原文 `quote`**，严禁改写引文导致验真失败！）；",
-        "  2. 重点提炼 3~5 条全书最致命的 `topDefects` 与 1~3 条真正站得住脚的 `topMerits`（若无亮点可空）；",
-        "  3. 给出冷静克制、去光环滤镜的全书总评 `verdictSummary`（200~350 字）。",
+        "【终裁聚合与反哺提炼（Reduce 阶段）指令】",
+        `- 你已经完整通读了第 ${input.chapterRange[0]} ~ ${input.chapterRange[1]} 章（共 ${input.totalChapters} 章）。下方提供了你自己在各批次逐章摘录的原始取证池与 Layer 1 客观底座摘要。`,
+        "- 请完成以下四件事：",
+        "  1. 合并去重重复证据，剔除牵强凑数的条目，保留最具说服力的证据清单（建议 6 ~ 22 条，每条必须保留精确 `chapterNumber` 与**原封不动的原文 `quote`**，严禁改写引文导致验真失败！）；",
+        "  2. 重点提炼 3~5 条最致命的 `topDefects` 与 1~3 条真正站得住脚的 `topMerits`（若无亮点可空）；",
+        "  3. 给出冷静克制、去光环滤镜的总评 `verdictSummary`（200~350 字）；",
+        ...feedbackGuidance,
         "- 注意：你的最终 Rubric 分数将由宿主程序根据 `evidenceItems` 严格按基准 7.0 证据扣分制公式计算，严禁手软放水或乱塞无效好评！",
         "请只输出紧凑合法 JSON：",
         JSON.stringify({
-          verdictSummary: "全书客观总评",
+          verdictSummary: "客观总评",
           topDefects: ["[Ch.X] 核心硬伤1", "[Ch.Y] 核心硬伤2"],
           topMerits: ["[Ch.Z] 真正亮点1"],
           evidenceItems: [
             {
               dimension: defaultDimensionForFocus(input.judge.focus),
-              chapterNumber: 1,
+              chapterNumber: input.chapterRange[0],
               quote: "必须与原始证据一致的正文逐字引用",
               delta: -1.0,
               severity: "blocker",
               reason: "清晰精准的定性说明",
+            },
+          ],
+          steeringRecommendations: {
+            extraCooledPhrases: [],
+            bannedFormulaLoops: [],
+            staleThreadReminders: [],
+            tropeFingerprints: [],
+            structuredFingerprints: [
+              {
+                kind: "semantic_function",
+                pattern: "用生理反应代替独特人物反应",
+                narrativeFunction: "重复以通用冷汗/指节发白表达恐惧",
+                requiredNewEffect: "改用该人物独有的选择或口误，并带来新信息",
+              },
+            ],
+            obligationUpdates: [],
+          },
+          extractedDetailLocks: [
+            {
+              subjectName: "实体或地点名",
+              category: "body_side",
+              detailFact: "客观物理事实（不得写评价或修复建议）",
+              evidenceQuote: "建立该事实的正文逐字短句",
+              sourceChapter: input.chapterRange[0],
+            },
+          ],
+          repairCandidates: [
+            {
+              repairClass: "class_a_local",
+              repairLevel: "L1_OBJECTIVE_SPAN",
+              chapterNumber: input.chapterRange[0],
+              quote: "出错处的原文逐字片段（8~45字）",
+              issueSummary: "具体穿帮说明",
+              canonicalFactOrFix: "应修改成的唯一标准事实或过渡建议",
             },
           ],
         }),
@@ -417,8 +552,18 @@ export class EvaluationRoles {
       userPrompt: JSON.stringify({
         bookTitle: input.bookTitle,
         genreHint: input.genreHint,
+        chapterRange: input.chapterRange,
         totalChapters: input.totalChapters,
         layer1Summary: input.layer1SummaryPrompt,
+        ...(input.existingDetailLocksSummary
+          ? { existingDetailLocks: input.existingDetailLocksSummary }
+          : {}),
+        ...(input.tropeLedgerSummary
+          ? { priorTropeLedger: input.tropeLedgerSummary }
+          : {}),
+        ...(input.existingObligationsSummary
+          ? { existingNarrativeObligations: input.existingObligationsSummary }
+          : {}),
         chunkSummaries: input.chunkResults.map((c) => ({
           chapterRange: c.chapterRange,
           summary: c.summary,
@@ -439,6 +584,163 @@ export class EvaluationRoles {
       finalItems = rawPool.slice(0, 22);
     }
 
+    const cleanStrings = (arr: unknown, maxLen: number, cap: number): string[] =>
+      Array.isArray(arr)
+        ? Array.from(
+            new Set(
+              arr
+                .map((x) => String(x ?? "").trim())
+                .filter((s) => s.length >= 2 && s.length <= maxLen),
+            ),
+          ).slice(0, cap)
+        : [];
+
+    const steeringRecommendations: JudgeSteeringRecommendations = {
+      extraCooledPhrases: cleanStrings(
+        parsed.steeringRecommendations?.extraCooledPhrases,
+        12,
+        8,
+      ),
+      bannedFormulaLoops: cleanStrings(
+        parsed.steeringRecommendations?.bannedFormulaLoops,
+        80,
+        5,
+      ),
+      staleThreadReminders: cleanStrings(
+        parsed.steeringRecommendations?.staleThreadReminders,
+        100,
+        4,
+      ),
+      tropeFingerprints: cleanStrings(
+        parsed.steeringRecommendations?.tropeFingerprints,
+        40,
+        6,
+      ),
+      structuredFingerprints: (() => {
+        const validKinds = new Set([
+          "morphological_family",
+          "semantic_function",
+          "scene_structure",
+        ]);
+        const out: TropeFingerprint[] = [];
+        for (const raw of parsed.steeringRecommendations?.structuredFingerprints ?? []) {
+          if (!raw || typeof raw !== "object") continue;
+          const obj = raw as Record<string, unknown>;
+          const kind = String(obj.kind ?? "") as TropeFingerprint["kind"];
+          const pattern = String(obj.pattern ?? "").trim();
+          const narrativeFunction = String(obj.narrativeFunction ?? "").trim();
+          if (!validKinds.has(kind) || pattern.length < 2 || narrativeFunction.length < 4) continue;
+          out.push({
+            kind,
+            pattern: pattern.slice(0, 80),
+            narrativeFunction: narrativeFunction.slice(0, 120),
+            requiredNewEffect: String(obj.requiredNewEffect ?? "").trim().slice(0, 120) || undefined,
+            evidenceChapterRange: input.chapterRange,
+            cooldownUntilChapter: input.chapterRange[1] + 8,
+          });
+        }
+        return out.slice(0, 8);
+      })(),
+      obligationUpdates: (() => {
+        const out: NarrativeObligationUpdate[] = [];
+        for (const raw of parsed.steeringRecommendations?.obligationUpdates ?? []) {
+          if (!raw || typeof raw !== "object") continue;
+          const obj = raw as Record<string, unknown>;
+          const obligationId = String(obj.obligationId ?? "").trim();
+          const status = String(obj.status ?? "") as NarrativeObligationUpdate["status"];
+          const chapterNumber = Math.round(Number(obj.chapterNumber));
+          const evidenceQuote = String(obj.evidenceQuote ?? "").trim();
+          if (
+            !obligationId ||
+            !["resolved", "intentionally_abandoned", "still_open"].includes(status) ||
+            !input.allChaptersByNum.has(chapterNumber) ||
+            evidenceQuote.length < 4
+          ) continue;
+          out.push({
+            obligationId,
+            status,
+            chapterNumber,
+            evidenceQuote: evidenceQuote.slice(0, 120),
+            note: String(obj.note ?? "").trim().slice(0, 180),
+          });
+        }
+        return out.slice(0, 8);
+      })(),
+    };
+
+    const extractedDetailLocks: Array<
+      Omit<CanonicalDetailLock, "lockId" | "updatedAt">
+    > = [];
+    if (Array.isArray(parsed.extractedDetailLocks)) {
+      for (const item of parsed.extractedDetailLocks) {
+        if (!item || typeof item !== "object") continue;
+        const obj = item as Record<string, unknown>;
+        const subjectName = String(obj.subjectName ?? "").trim();
+        const detailFact = String(obj.detailFact ?? "").trim();
+        const evidenceQuote = String(obj.evidenceQuote ?? "").trim();
+        const sourceChapter = Math.round(Number(obj.sourceChapter));
+        const source = input.allChaptersByNum.get(sourceChapter);
+        if (
+          subjectName.length < 2 ||
+          detailFact.length < 4 ||
+          evidenceQuote.length < 4 ||
+          !Number.isFinite(sourceChapter) ||
+          sourceChapter < 1 ||
+          !source ||
+          !quoteExistsInText(evidenceQuote, source.content)
+        ) {
+          continue;
+        }
+        if (subjectName === "实体或地点名") continue;
+        extractedDetailLocks.push({
+          subjectName: subjectName.slice(0, 32),
+          category: normalizeLockCategory(obj.category),
+          detailFact: detailFact.slice(0, 120),
+          evidenceQuote: evidenceQuote.slice(0, 120),
+          sourceChapter,
+          validFromChapter: sourceChapter,
+        });
+      }
+    }
+
+    const repairCandidates: RepairCandidateItem[] = [];
+    if (Array.isArray(parsed.repairCandidates)) {
+      for (const item of parsed.repairCandidates) {
+        if (!item || typeof item !== "object") continue;
+        const obj = item as Record<string, unknown>;
+        const chNum = Math.round(Number(obj.chapterNumber));
+        const ch = input.allChaptersByNum.get(chNum);
+        const quote = String(obj.quote ?? "").trim();
+        const issueSummary = String(obj.issueSummary ?? "").trim();
+        const canonicalFactOrFix = String(obj.canonicalFactOrFix ?? "").trim();
+        if (!ch || quote.length < 4 || !issueSummary || !canonicalFactOrFix) {
+          continue;
+        }
+        // Strict anti-hallucination verification on repair candidate quotes
+        if (!quoteExistsInText(quote, ch.content)) {
+          continue;
+        }
+        const rawClass = String(obj.repairClass ?? "").trim().toLowerCase();
+        const repairClass: RepairCandidateItem["repairClass"] =
+          rawClass === "class_a_local" ? "class_a_local" : "class_b_structural";
+        const rawLevel = String(obj.repairLevel ?? "").trim();
+        const repairLevel = ["L1_OBJECTIVE_SPAN", "L2_SCENE_REWRITE", "L3_STRUCTURAL_REPLAN"].includes(rawLevel)
+          ? (rawLevel as RepairCandidateItem["repairLevel"])
+          : undefined;
+        const sceneIndex = Math.round(Number(obj.sceneIndex));
+        repairCandidates.push({
+          repairClass,
+          ...(repairLevel ? { repairLevel } : {}),
+          chapterNumber: chNum,
+          ...(Number.isFinite(sceneIndex) && sceneIndex > 0 ? { sceneIndex } : {}),
+          quote: quote.slice(0, 120),
+          issueSummary: issueSummary.slice(0, 180),
+          canonicalFactOrFix: canonicalFactOrFix.slice(0, 180),
+          sourceJudgeId: input.judge.id,
+        });
+      }
+    }
+
     return {
       verdictSummary:
         String(parsed.verdictSummary ?? "").trim() ||
@@ -450,6 +752,9 @@ export class EvaluationRoles {
         ? parsed.topMerits.map((s) => String(s).trim()).filter(Boolean).slice(0, 5)
         : [],
       evidenceItems: finalItems,
+      steeringRecommendations,
+      extractedDetailLocks: extractedDetailLocks.slice(0, 10),
+      repairCandidates: repairCandidates.slice(0, 8),
     };
   }
 }

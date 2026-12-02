@@ -119,18 +119,56 @@
 ## 五、基于 v6.5 三路盲审补充的工程加固（状态：已实施）
 
 1. **`Dreamer` 不可逆死亡单调锁 + 分镜级生死硬断言**：`commitDreamingRun` 严禁将已 `deceased` 实体降级改回 `dormant/active`，且强制 `exists_status` 5 值枚举；`PLANNING_BEAT` 确定性剥离被误排进 `participantIds/focusCastIds/povEntityId` 的 `deceased` 角色；顺带修复 `volume_summaries` 插入语句参数列数 Bug。
-2. **人物招牌道具/动作口癖自动冷却（`src/context/repetition-guard.ts`）**：自动扫描最近 6 章，将跨 `>= 4` 章高频打卡的非人名 3~4 字招牌短语（如“黄铜怀表”“怀表咔哒”）自动写入禁用清单并注入 `authorSceneMemo`，消除 30 章内十余次机械打卡感。
+2. **人物招牌道具/动作口癖自动冷却（`src/context/repetition-guard.ts`）**：自动扫描最近 6 章，将跨 `>= 4` 章高频打卡的非人名 3~4 字招牌短语（如“黄铜怀表”“怀表咔哒”）形成候选；后续由三层叙事指纹区分有效回扣与无新增效果的机械复读。Writer 只接收结构避重，具体词根扫描保留在后置审校，避免禁词表诱导换皮。
 3. **高同构角色名防串名 + 阵营归属置顶**：立项与扩员强约束禁止高度同构句式/前缀命名（防同类 ID 串名）；`ContextCompiler` 从 `belongs_to` 读取所属阵营与门派一并置顶标明，并向 `Director` 申明独立阵营密谋场景禁止错派敌对角色。
 4. **宿主机确定性古时辰与 `HH:MM` 换算（`formatElapsedMinutesToChineseShichen`）**：小时级副本在 `authorSceneMemo` 中直接给出宿主机精确计算的 `HH:MM`、剩余分钟数及严格对应的传统时辰刻度（如 `09:45 -> 巳初三刻`，`10:00 -> 巳正整`），彻底消除模型心算错位。
 
 ---
 
-## 六、百章 / 千章级测评扩展规划：金字塔分层增量测评与跨幕自纠偏（状态：规划中 · 未实施）
+## 六、百章 / 千章级测评扩展：金字塔分层增量测评与跨幕自纠偏（Phase 1 已实施 · Phase 2 规划中）
 
 > 详细架构与数据契约见 `docs/09-objective-evaluation-system.md` 第 7 节。
 
-针对 100 章 ~ 1000 章长篇无法每次从头全书通读与人工逐章验收的问题，规划下一阶段在现有 `EvaluationStateMachine` 基础上补齐四项能力：
-1. **增量幕评（Arc Eval）+ 卷级合议（Volume Eval）**：与 `Dreaming` 同频（每 10~12 章），三席位异构外脑仅通读本幕新章（成本恒定 $O(1)$），沉淀全书《质量心电图》并在单幕崩盘时提前报警止损。
-2. **横向局部 × 纵向实体/伏笔生命线切片审计（`Lifeline Audit`）+ 跨幕套路指纹账本**：用纯代码全库扫描 + 抽检核心实体/道具/超期伏笔的全书关键出场切片（~2000 字/对象）替代百万字重读，兼顾跨 400 章防穿帮与跨百章防套路疲劳。
-3. **10 分钟人类主编巡检包（`EditorInspectionPack`）**：自动汇总质量心电图、2 处红灯切片 + 2 处高光切片 + 2 章随机首尾盲抽以及弧光/伏笔/红线里程碑对账单，供真人 10 分钟掌控百章成色。
-4. **跨幕动态纠偏令（`NextArcSteeringPatch`）**：将增量幕评实锤的打卡词、同构剧情公式与沉睡伏笔蒸馏为下一幕的 `Director` 避重与 `StyleScanner` 冷却补丁（不污染 `Constitution`），实现每 10 章由异构外脑自动拉回航向的长程防腐烂闭环。
+针对 100 章 ~ 1000 章长篇无法每次从头全书通读与人工逐章验收的问题，在现有 `EvaluationStateMachine` 基础上补齐四项能力：
+1. **增量幕评（Arc Eval，已实施 ✅）+ 卷级合议（Volume Eval，Phase 2 ⏳）**：与 `Dreaming` 同频（每幕 8~12 章），三席位异构外脑仅通读本幕新章（成本恒定 $O(1)$），沉淀全书《质量心电图（Quality ECG）》并在幕末自动反哺下一幕。
+2. **跨幕套路指纹账本（已实施 ✅）× 纵向实体/伏笔生命线切片审计（`Lifeline Audit`，Phase 2 ⏳）**：跨幕累加《套路指纹账本》自动传入后续增量盲审识别长程审疲；Phase 2 将进一步补齐 FTS5 单实体/单伏笔跨百章生命线切片抽检。
+3. **10 分钟人类主编巡检包（`EditorInspectionPack`，Phase 2 ⏳）**：自动汇总质量心电图、2 处红灯切片 + 2 处高光切片 + 2 章随机首尾盲抽以及弧光/伏笔/红线里程碑对账单，供真人 10 分钟掌控百章成色。
+4. **盲审反哺写作双闭环（Phase 1 已实施 ✅）**：
+   - **向前纠偏（`NextArcSteeringPatch` + `CanonicalDetailLocks`）**：每幕增量盲审自动蒸馏高频原创口癖冷却词（受实体名免疫保护）、同构套路禁令、沉睡支线唤醒提醒，以及书级细粒度物理钉子 `CanonicalDetailLocks`（肢体左右、楼层、硬数字、伤位、失语/道具态），置顶注入后续所有章节的 `OutlineDryRunner / Director / Writer / StyleScanner / Auditor`；
+   - **向后分级外科修复（`ArcSurgicalRepair`）**：A 级局部字面/物理硬伤（左右臂写反、楼层数字错、逐字复读）经隔离 `StyleEditor` + `applySafeStyleReplacements` 在单点 ACID 事务（`applySurgicalChapterPatchInTx` + `export_outbox`）内自动局部擦净（单幕上限 `<= 8` 处）；B 级结构性因果硬伤（吞悬念、时间线断裂）幕末自动写入 `pendingDiegeticBridges`，中段打包为 `StructuralRepairTicket` 整改工单，严禁硬字面糊弄或推翻整章重写。
+
+---
+
+## 七、口癖换皮、补丁味与叙事饱和整改（代码已实施 · Ch.28 已恢复提交，完整六章验收仍未通过）
+
+T-04 v2 实测确认：字面冷却会被换皮绕过，局部自由润色会制造“林小满把林小满”式补丁事故，且 Dreaming 回看窗口曾被误用为增量幕评区间。现完成以下通用底座修正：
+
+1. **三层叙事指纹**：形态族只产候选，System One 判断语义功能与场景结构是否重复且无新增效果；Writer 仅接收结构避重，不再背全书禁词表。
+2. **`SceneDescriptionPlan`**：每镜明确 `close_up / selective / skeletal / ellipsis`、唯一焦点、读者可推断项、必须留白项与 `stopWhen`，从上游控制叙事饱和度，不再靠加强定语正则。
+3. **分级修复**：L1 客观局部补丁、L2 单场景文学修复、L3 结构重规划；`MINOR_REVISION` 不再默认整章重写。
+4. **事实锁验真与分层**：评论只能进套路账本，客观锁必须有原文证据；同主体冲突事实用时间窗口 supersede。
+5. **幕评按新章续接**：彻底解耦 Dreaming 回看窗口，禁止重叠重读污染心电图与套路账本。
+6. **欠账生命周期**：`NarrativeObligation = open → scheduled → addressed → resolved / intentionally_abandoned`，排片、提交与幕评各负其责。
+7. **修复与 Canon 同步**：任何补丁/场景修复必须重新通过风格/语义检查、`Extractor + Verifier` 后复用单事务章节提交，严禁只改正文与 hash。
+8. **返工预算与候选恢复（Ch.28 故障补丁）**：修订/重排计数全章累计，人工闸门不得清零；`candidateHistory` 保留各轮正文与审校证据，闸门恢复最佳候选；结构问题直接重排，minor-only 禁止自动整章重生。测试脚本不得通过硬编码 `retry_replan` 无限重开预算。
+9. **DirectorBriefGate（代码已实施，多模型复测与首轮校准已完成）**：新增 `VALIDATING_BRIEF`、核心 `SceneAction`、Delta/欠账场景映射、物品位置与身体部位检查、伏笔窗口与禁入实体检查。`briefRepairCount <= 2`，失败恢复最佳 brief 且不得进入 Writer；现有 12 份故障 brief 已回测，动作夹具与状态机测试通过。
+
+首轮 OpenCode Go 六章 A/B 已因 Ch.28 返工失控主动停止，不能计为验收。故障复现测试已通过；真实 Ch.28 独立副本随后以 3 次规划、2 次结构重排、0 次局部修订在约 22 分钟后安全停在 `NEEDS_HUMAN`，恢复 2077 字较优候选且未提交新 Canon，证明有界停止生效但不代表文学质量通过。后续双 Director 六章实验已执行，Ch.28 已恢复提交，但 Ch.14 仍未通过，完整六章验收未达标，不启动第三轮 30 章全量压测。
+
+---
+
+## 八、DirectorBriefGate 首轮实测校准与选型（已实施 · 保留 GLM）
+
+- 三模型两章真实状态机测试已完成，均在 Writer 前停止且未写 Canon；测试脚本的预期停止信号已正确回收，原 `execution_error` 不是模型失败。
+- 首轮暴露并修复了人名误禁、延期字段漂移、伤位主体误查和物品移交绕过位置检查。同一原始响应在修正规则下回放通过，未重复调用 Director。
+- System One 已保存 `semanticReviewStatus / semanticSignals`，但实测对公寓地点错标的置信度不足，不得将无告警视为无矛盾。
+- GLM/Grok/Kimi 没有候选在两章都稳定胜出；Ch.28 一席评审流中断，且评审指控必须与最终 JSON/数据库交叉核对。因此 **Director 继续保留 GLM 5.3，Writer 继续保留 DeepSeek V4.1 Flash**，不凭单章均分换型。
+- 舞台/权限可行性、多人余波核心响应人、未来身体事实锁仍未补齐；双 Director 六章实验已完成但未获推广证据，完整六章正文验收仍未通过。完整证据和后续边界见 `docs/13-director-brief-gate-validation.md`。
+
+---
+
+## 九、高风险双 Director 实验（已实施 · 六章实测不支持默认启用）
+
+新增默认关闭的“主 Director + 挑战者”机制：高风险章双候选并行、独立门禁、字段验真复核与 `SELECTING_BRIEF` 整份择优。双方可用默认保留 GLM，双方不可用禁止进入 Writer；候选有独立预算和 checkpoint，恢复只重试失败候选。普通章节继续单 GLM，不追求挑战者采用率。实验复用同一 GLM 主候选和 DeepSeek Writer，最终 brief 与预算相同则复用正文并标记，避免随机波动和重复成本。规范见 `docs/14-director-challenge.md`。
+
+六章实测中挑战者采用数为 0，五章复用正文，第 14 章两组均未提交，完成版可比正文对为 0。双候选规划约 85.5 分钟、107.2 万 token，单 GLM 约 13.0 分钟、29.9 万 token，未证明收益足以覆盖成本。因此默认继续关闭，不进入规模生产；第一章恢复漏验与失败草稿展示问题均已修正并重验。

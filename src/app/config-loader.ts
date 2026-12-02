@@ -161,6 +161,9 @@ export const DEFAULT_NOVE_CONFIG: NoveConfig = {
   evaluation: {
     enabled: true,
     autoRunAfterBatch: false,
+    autoRunAfterArc: true,
+    enableSurgicalRepair: true,
+    maxSurgicalRepairsPerArc: 8,
     chunkSizeChapters: 10,
     maxConcurrentJudges: 3,
     judges: [
@@ -207,6 +210,9 @@ export const DEFAULT_NOVE_CONFIG: NoveConfig = {
     maxReplansPerChapter: 2,
     dreamingIntervalChapters: 20,
     dormantForeshadowingGapChapters: 80,
+  },
+  directorChallenge: {
+    enabled: false,
   },
   genesis: {
     defaultInteractionMode: "proposal_first",
@@ -295,6 +301,10 @@ export function loadOrInitNoveConfig(options?: {
     budgets: {
       ...DEFAULT_NOVE_CONFIG.budgets,
       ...raw.budgets,
+    },
+    directorChallenge: {
+      ...DEFAULT_NOVE_CONFIG.directorChallenge!,
+      ...raw.directorChallenge,
     },
     genesis: {
       ...DEFAULT_NOVE_CONFIG.genesis!,
