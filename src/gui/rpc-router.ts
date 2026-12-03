@@ -792,6 +792,40 @@ export class GuiRpcRouter {
         };
       }
 
+      case "blueprint.planNextArcInVolume": {
+        const host = this.workspaceManager.getHost();
+        if (!host) throw new Error("当前没有打开的书籍项目。");
+        const run = await host.blueprint.planNextArcInVolume({
+          volumeNumber:
+            typeof params.volumeNumber === "number"
+              ? params.volumeNumber
+              : undefined,
+          authorHint:
+            typeof params.authorHint === "string" ? params.authorHint : undefined,
+        });
+        return {
+          run,
+          snapshot: this.buildActiveBookSnapshot(),
+        };
+      }
+
+      case "blueprint.startNextVolumeGenesis": {
+        const host = this.workspaceManager.getHost();
+        if (!host) throw new Error("当前没有打开的书籍项目。");
+        const completedVolumeNumber = Number(params.completedVolumeNumber ?? 1);
+        const res = await host.blueprint.startNextVolumeGenesis({
+          completedVolumeNumber,
+          authorNextVolumeDirection:
+            typeof params.authorNextVolumeDirection === "string"
+              ? params.authorNextVolumeDirection
+              : undefined,
+        });
+        return {
+          ...res,
+          snapshot: this.buildActiveBookSnapshot(),
+        };
+      }
+
       // ======================================================================
       // Codex & Time-Machine (Temporal Snapshot at Chapter K)
       // ======================================================================

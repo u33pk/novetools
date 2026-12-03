@@ -37,6 +37,10 @@ import {
   EngineEventBus,
   EvaluationStateMachine,
 } from "../pipeline/index.js";
+import {
+  createGenreSkillRegistry,
+  type GenreSkillRegistry,
+} from "../skills/index.js";
 import { NovelSqliteStore, OutboxProjector } from "../storage/index.js";
 import { loadOrInitNoveConfig } from "./config-loader.js";
 
@@ -46,6 +50,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
   readonly outboxProjector: OutboxProjector;
   readonly embeddingIndexer: DerivedEmbeddingIndexer;
   readonly decisionProvider: TypedDecisionProvider;
+  readonly skillRegistry: GenreSkillRegistry;
   readonly memoryService: MemoryService;
   readonly contextCompiler: ContextCompiler;
   readonly modelRuntime: NovelModelRuntime;
@@ -90,6 +95,10 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
       this.config.embedding,
     );
     this.decisionProvider = createDecisionProvider(this.config.decision);
+    this.skillRegistry = createGenreSkillRegistry({
+      projectRootDir: options?.projectRootDir ?? process.cwd(),
+      customSkillsDir: this.config.workspace.skillsDir,
+    });
     this.memoryService = new MemoryService(
       this.store,
       this.embeddingIndexer,
@@ -98,6 +107,7 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
     this.contextCompiler = new ContextCompiler(
       this.memoryService,
       this.config.budgets,
+      this.skillRegistry,
     );
     this.modelRuntime = new NovelModelRuntime(this.config);
     this.roleRunner = new IsolatedRoleAgentRunner(this.modelRuntime);
@@ -373,6 +383,10 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
         this.emitStatusChanged();
         return res;
       },
+      resumeFromDryRun: async (runId) =>
+        await this.runWithManagedAbort((signal) =>
+          this.blueprintMachine.resumeFromDryRun(runId, signal),
+        ),
       abortRun: async (runId) => {
         if (this.activeAbortController) {
           this.activeAbortController.abort();
@@ -380,6 +394,23 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
         const res = this.blueprintMachine.abortRun(runId);
         this.emitStatusChanged();
         return res;
+      },
+      planNextArcInVolume: async (options) =>
+        await this.runWithManagedAbort((signal) =>
+          this.blueprintMachine.planNextArcInVolume(options, signal),
+        ),
+      startNextVolumeGenesis: async (options) => {
+        if (this.activeAbortController) {
+          this.activeAbortController.abort();
+          try {
+            await this.activeTaskPromise;
+          } catch {
+            // Active task paused cleanly
+          }
+        }
+        return await this.runWithManagedAbort((signal) =>
+          this.blueprintMachine.startNextVolumeGenesis(options, signal),
+        );
       },
       getRun: (runId) => this.store.getBlueprintRun(runId),
       getActiveRun: () => this.store.getActiveBlueprintRun(),

@@ -56,9 +56,11 @@ export function initializeSqliteSchema(db: DatabaseSync): void {
       type TEXT NOT NULL,
       canonical_name TEXT NOT NULL,
       aliases_json TEXT NOT NULL,
+      gender TEXT,
       tier TEXT NOT NULL,
       lifecycle TEXT NOT NULL,
       home_region_id TEXT,
+      scope_volume INTEGER,
       first_seen_chapter INTEGER NOT NULL,
       last_seen_chapter INTEGER NOT NULL,
       brief_card TEXT NOT NULL
@@ -257,4 +259,17 @@ export function initializeSqliteSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_embedding_vectors_status
       ON embedding_vectors(tier, embedding_status, model_signature);
   `);
+
+  // Backward-compatible column migrations for existing databases
+  const entityCols = new Set(
+    (
+      db.prepare("PRAGMA table_info(entities)").all() as Array<{ name: string }>
+    ).map((c) => c.name),
+  );
+  if (!entityCols.has("gender")) {
+    db.exec("ALTER TABLE entities ADD COLUMN gender TEXT;");
+  }
+  if (!entityCols.has("scope_volume")) {
+    db.exec("ALTER TABLE entities ADD COLUMN scope_volume INTEGER;");
+  }
 }

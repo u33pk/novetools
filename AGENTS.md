@@ -53,6 +53,7 @@
 1. **题材无关内核**：
    - 核心 Schema 只能包含通用叙事原语（实体、时序谓词、信息差、伏笔、因果事件）。
    - **严禁把特定题材字段（如修仙境界、灵石、枪械、官职等）写死在底层数据库 Schema 或校验代码里**；题材专属属性必须通过每本书的 `FacetRegistry` 动态声明。
+   - **题材工艺按需 Skill 外置（Genre Craft Skills）**：无法沉淀为通用引擎原语的特定题材结构与反套路知识（如多世界快穿搜打撤、可持续规则怪谈、硬核赛博、多方公平悬疑），严禁写死在核心 TS 代码中，必须沉淀为 `skills/genres/<skill-id>/SKILL.md`（支持项目 `.nove/skills/genres/` 覆盖），经由 `src/skills/` `GenreSkillRegistry` 按 `genesis / planning / writing / audit` 四阶段切片按需加载，严禁整包倾倒导致 Context Rot；书级最多组合 1 个 `structure` + 2 个 `flavor` Skill（`AuthorProfile.activeSkillIds`），并支持卷级临时挂载（`VolumePlan.volumeSkillIds`），冲突优先级严格遵循 `author_given 硬约束 > Constitution > 书级主 Skill > 卷级/辅 Skill`。
    - **防数值/战力膨胀必须题材无关落地**：通过 `constitution.scale_anchors`、`FacetRegistry.scaleGovernance`（全书天花板、单幕跨度与卷级锁）、`Verifier` 突变拦截与跨卷 `Dreaming` 尺度通胀巡检实现，严禁硬编码特定题材数值规则。
 2. **时序有效期、溯源与“事实 vs 误导”隔离**：
    - 所有可变事实（位置、生死、关系、持有物、信息知晓、题材自定义状态）必须记录 `[validFromChapter, validToChapter]` 及 `provenance`（`sourceChapter` + `evidenceQuote`）。

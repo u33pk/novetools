@@ -55,13 +55,25 @@ export class ActiveIndexBuilder {
     const volumePlans = this.store.getVolumePlans();
     const arcPlans = this.store.getArcPlans();
     const targetCh = latestCh + 1;
+    const authorProfileEarly = this.store.getAuthorProfile();
+    const bookRoadmapEarly = this.store.getBookRoadmap();
+    const targetTotalChapters = authorProfileEarly?.targetTotalChapters ?? 1000;
+
+    const exactVolumePlan = volumePlans.find(
+      (v) => targetCh >= v.chapterRange[0] && targetCh <= v.chapterRange[1],
+    );
+    const highestPlannedVolEnd = volumePlans.reduce(
+      (max, v) => Math.max(max, v.chapterRange[1]),
+      0,
+    );
+    const needsNextVolumeGenesis =
+      !exactVolumePlan &&
+      volumePlans.length > 0 &&
+      targetCh > highestPlannedVolEnd &&
+      targetCh <= targetTotalChapters;
 
     const matchedVolumePlan =
-      volumePlans.find(
-        (v) =>
-          targetCh >= v.chapterRange[0] &&
-          targetCh <= v.chapterRange[1],
-      ) ??
+      exactVolumePlan ??
       volumePlans.find((v) => v.volumeNumber === lastChapterRecord?.volumeNumber) ??
       volumePlans[volumePlans.length - 1];
 
@@ -70,13 +82,31 @@ export class ActiveIndexBuilder {
       lastChapterRecord?.volumeNumber ??
       1;
 
-    // Resolve currentArc by targetCh range FIRST so crossing an arc boundary (e.g. Ch.20 -> Ch.21) never locks into lastChapterRecord.arcId
+    // Resolve currentArc strictly by targetCh range FIRST.
+    // v8 fix: Do NOT silently fall back to the last finished arc pretending 0 chapters remain;
+    // emit explicit `needsArcPlanning` signal so the pipeline launches ArcPlanner.
+    const exactArc = arcPlans.find(
+      (a) => targetCh >= a.chapterRange[0] && targetCh <= a.chapterRange[1],
+    );
+    const volumeArcs = arcPlans.filter((a) => a.volumeNumber === currentVolume);
+    const highestVolumeArcEnd = volumeArcs.reduce(
+      (max, a) => Math.max(max, a.chapterRange[1]),
+      0,
+    );
+    // v8 fix: Trigger rolling ArcPlanner both when targetCh has no ArcPlan yet AND when Genesis
+    // pre-sketched a future ArcPlan (e.g. Arc 3..5) that has not yet been canon-refreshed & dry-run.
+    const targetOutlineCardExists = Boolean(
+      this.store.getOutlineChapterCard(targetCh),
+    );
+    const needsArcPlanning =
+      !needsNextVolumeGenesis &&
+      matchedVolumePlan !== undefined &&
+      targetCh <= matchedVolumePlan.chapterRange[1] &&
+      ((!exactArc && targetCh > highestVolumeArcEnd) ||
+        (exactArc !== undefined && !targetOutlineCardExists));
+
     let currentArc =
-      arcPlans.find(
-        (a) =>
-          targetCh >= a.chapterRange[0] &&
-          targetCh <= a.chapterRange[1],
-      ) ??
+      exactArc ??
       arcPlans.find(
         (a) =>
           a.arcId === lastChapterRecord?.arcId &&
@@ -85,7 +115,8 @@ export class ActiveIndexBuilder {
       arcPlans.find((a) => a.chapterRange[0] >= targetCh) ??
       arcPlans[arcPlans.length - 1];
 
-    // Check which requiredDeltas in currentArc have already been completed
+    // Check which requiredDeltas in currentArc have ACTUALLY been observed & verified in Canon.
+    // v8 fix: NEVER count unverified `brief.plannedDeltas` as completed!
     const completedDeltaIds = new Set<string>();
     if (currentArc) {
       const arcStart = currentArc.chapterRange[0];
@@ -98,16 +129,13 @@ export class ActiveIndexBuilder {
             completedDeltaIds.add(obs.plannedDeltaId);
           }
         }
-        for (const pd of chRun?.brief?.plannedDeltas ?? []) {
-          if (pd.id) {
-            completedDeltaIds.add(pd.id);
-          }
-        }
       }
 
-      // If all requiredDeltas of currentArc are already completed and there is a next arc, advance early
+      // If all requiredDeltas of currentArc are genuinely observed and there is a next arc, advance early
       const reqDeltas = currentArc.requiredDeltas ?? [];
       if (
+        !needsArcPlanning &&
+        !needsNextVolumeGenesis &&
         reqDeltas.length > 0 &&
         reqDeltas.every((d) => completedDeltaIds.has(d.id))
       ) {
@@ -120,6 +148,22 @@ export class ActiveIndexBuilder {
         }
       }
     }
+
+    // Collect unfulfilled carryoverDeltas from the most recent reconciled arc (if any)
+    const reconciliations = this.store.getArcReconciliations();
+    const latestReconciliation = reconciliations[reconciliations.length - 1];
+    const carryoverDeltas = (latestReconciliation?.carryoverDeltas ?? []).filter(
+      (d) => !completedDeltaIds.has(d.id),
+    );
+
+    const activePhase = (bookRoadmapEarly?.phases ?? []).find(
+      (p) =>
+        targetCh >= p.estimatedChapterSpan[0] &&
+        targetCh <= p.estimatedChapterSpan[1],
+    );
+    const activePhaseSummary = activePhase
+      ? `阶段${activePhase.phaseIndex}《${activePhase.title}》[${activePhase.estimatedChapterSpan[0]}..${activePhase.estimatedChapterSpan[1]}章]：${activePhase.thematicGoal}（尺度约束：${activePhase.scaleLimitNote}）`
+      : undefined;
 
     const currentArcId = currentArc?.arcId ?? "arc_1";
     const currentArcGoal =
@@ -684,6 +728,10 @@ export class ActiveIndexBuilder {
       ...(longArcVaultItems.length > 0
         ? { longArcVaultCount: longArcVaultItems.length }
         : {}),
+      ...(needsArcPlanning ? { needsArcPlanning: true } : {}),
+      ...(needsNextVolumeGenesis ? { needsNextVolumeGenesis: true } : {}),
+      ...(carryoverDeltas.length > 0 ? { carryoverDeltas } : {}),
+      ...(activePhaseSummary ? { activePhaseSummary } : {}),
       scaleAlerts,
       tokenEstimate: 0,
     };

@@ -2,13 +2,25 @@ import type {
   ChapterBrief,
   CharacterChoiceSimResult,
   CompiledContextBundle,
+  CompiledSkillGuidance,
   ContextAndPipelineBudgets,
   EntityTemporalView,
+  GenreSkillPhase,
+  PlanningCanonSnapshot,
   ProtectedSurvivalAnchor,
   RepetitionGuardReport,
 } from "../domain/index.js";
 import type { MemoryService } from "../memory/index.js";
-import { computeRuntimeOutlineGuards } from "../outline/index.js";
+import {
+  computeRuntimeOutlineGuards,
+  createInitialOutlineRegistry,
+  getGenreBeatTemplate,
+  sanitizeDeltaAgainstFacets,
+} from "../outline/index.js";
+import {
+  createGenreSkillRegistry,
+  type GenreSkillRegistry,
+} from "../skills/index.js";
 import {
   estimateTokens,
   inferCanonicalEntityType,
@@ -23,11 +35,46 @@ export { compactWikiForWriterContext };
 
 export class ContextCompiler {
   readonly repetitionAnalyzer = new RepetitionGuardAnalyzer();
+  readonly skillRegistry: GenreSkillRegistry;
 
   constructor(
     private readonly memory: MemoryService,
     private readonly budgets: ContextAndPipelineBudgets,
-  ) {}
+    skillRegistry?: GenreSkillRegistry,
+  ) {
+    this.skillRegistry = skillRegistry ?? createGenreSkillRegistry();
+  }
+
+  /**
+   * Compiles the active Genre Craft Skill slice for a specific pipeline phase,
+   * combining book-level `authorProfile.activeSkillIds` and optional volume-level `volumeSkillIds`.
+   */
+  compileGenreSkillSlice(
+    phase: GenreSkillPhase,
+    options?: {
+      volumeNumber?: number;
+      bookSkillIds?: string[];
+      volumeSkillIds?: string[];
+      maxTotalTokens?: number;
+    },
+  ): CompiledSkillGuidance {
+    const profile = this.memory.getAuthorProfile();
+    const bookSkillIds = options?.bookSkillIds ?? profile?.activeSkillIds ?? [];
+    const volPlan =
+      options?.volumeNumber !== undefined
+        ? this.memory
+            .getVolumePlans()
+            .find((v) => v.volumeNumber === options.volumeNumber)
+        : undefined;
+    const volumeSkillIds =
+      options?.volumeSkillIds ?? volPlan?.volumeSkillIds ?? [];
+    return this.skillRegistry.compilePhaseGuidance({
+      phase,
+      bookSkillIds,
+      volumeSkillIds,
+      maxTotalTokens: options?.maxTotalTokens,
+    });
+  }
 
   /**
    * Builds pinned Layer 1 invariants text (never compressed, pinned at top of SystemMessage.sections).
@@ -949,10 +996,18 @@ export class ContextCompiler {
       nextArcSteeringPatch: this.memory.store.getNextArcSteeringPatch(),
     });
 
+    const writingSkillSlice = this.compileGenreSkillSlice("writing", {
+      volumeNumber: brief.chapterTarget.volumeNumber,
+      maxTotalTokens: 550,
+    });
+    const combinedStageRules = writingSkillSlice.text
+      ? `${stageRules}\n\n${writingSkillSlice.text}`
+      : stageRules;
+
     const estimatedTokens =
       estimateTokens(invariants) +
       estimateTokens(activeIndexText) +
-      estimateTokens(stageRules) +
+      estimateTokens(combinedStageRules) +
       estimateTokens(userPromptPayload);
 
     return {
@@ -960,11 +1015,346 @@ export class ContextCompiler {
       systemSections: {
         invariants,
         active_index: activeIndexText,
-        stage_rules: stageRules,
+        stage_rules: combinedStageRules,
       },
       userPromptPayload,
       activeIndex,
       estimatedTokens,
     };
+  }
+
+  /**
+   * v8 (Plan A): Compiles a constant-budget (<= 4500 tokens) live Canon snapshot
+   * specifically for ArcPlanner, OutlineDryRunner, and inter_volume_genesis.
+   * Guarantees planning at Ch.300/Ch.500 uses real Canon state, live lifecycles,
+   * all-path foreshadowing + LongArcVault hooks, and host-controlled OutlineRegistry.
+   */
+  compilePlanningCanonSnapshot(
+    asOfChapter: number,
+    targetVolumeNumber: number,
+    options?: {
+      targetChapterRange?: [number, number];
+      maxTokens?: number;
+    },
+  ): PlanningCanonSnapshot {
+    const store = this.memory.store;
+    const authorProfile = this.memory.getAuthorProfile();
+    const bookRoadmap = this.memory.getBookRoadmap();
+    const template = getGenreBeatTemplate(
+      authorProfile?.templateId ?? bookRoadmap?.templateId,
+    );
+    const activeIndex = this.memory.getActiveIndex(asOfChapter);
+    const lastChapter =
+      asOfChapter > 0 ? this.memory.getChapter(asOfChapter) : undefined;
+    const targetStartCh = options?.targetChapterRange?.[0] ?? asOfChapter + 1;
+
+    const volumePlans = this.memory.getVolumePlans();
+    const currentVolumePlan =
+      volumePlans.find((v) => v.volumeNumber === targetVolumeNumber) ??
+      volumePlans[volumePlans.length - 1];
+
+    const activePhase = (bookRoadmap?.phases ?? []).find(
+      (p) =>
+        (currentVolumePlan?.phaseIndex !== undefined &&
+          p.phaseIndex === currentVolumePlan.phaseIndex) ||
+        (targetStartCh >= p.estimatedChapterSpan[0] &&
+          targetStartCh <= p.estimatedChapterSpan[1]),
+    );
+
+    // Collect genuinely verified observed delta IDs across committed chapters in this volume
+    const volStart = currentVolumePlan?.chapterRange[0] ?? 1;
+    const completedDeltaIds = new Set<string>();
+    for (let ch = volStart; ch <= asOfChapter; ch++) {
+      const committedRun = store
+        .listChapterRuns(ch)
+        .find((r) => r.stage === "COMMITTED");
+      for (const obs of committedRun?.memoryProposal?.observedDeltas ?? []) {
+        if (obs.plannedDeltaId) {
+          completedDeltaIds.add(obs.plannedDeltaId);
+        }
+      }
+    }
+
+    const registeredFacetKeys = new Set(
+      this.memory.getFacetRegistry().map((f) => f.facetKey),
+    );
+    const remainingVolumeMilestones = (
+      currentVolumePlan?.milestoneDeltas ?? []
+    )
+      .filter((m) => !completedDeltaIds.has(m.id))
+      .map((m) => sanitizeDeltaAgainstFacets(m, registeredFacetKeys));
+
+    const reconciliations = store.getArcReconciliations();
+    const lastArcReconciliationRaw = reconciliations[reconciliations.length - 1];
+    const carryoverDeltas = (lastArcReconciliationRaw?.carryoverDeltas ?? [])
+      .filter((d) => !completedDeltaIds.has(d.id))
+      .map((d) => sanitizeDeltaAgainstFacets(d, registeredFacetKeys))
+      .slice(0, 3);
+    // Avoid duplicating carryoverDeltas inside lastArcReconciliation (keeps snapshot O(1) constant!)
+    const lastArcReconciliation = lastArcReconciliationRaw
+      ? {
+          ...lastArcReconciliationRaw,
+          carryoverDeltas: [],
+        }
+      : undefined;
+
+    const recentArcSummaries = this.memory.listArcSummaries().slice(-2);
+    const recentDigests =
+      asOfChapter > 0
+        ? this.memory
+            .listChapterDigests([Math.max(1, asOfChapter - 4), asOfChapter])
+            .slice(-5)
+        : [];
+
+    const allEntities = store.listEntities();
+    const wikiByEntity = new Map(
+      store.listWikiPages().map((w) => [w.entityId, w]),
+    );
+    const deceasedEntityIds = allEntities
+      .filter((e) => e.lifecycle === "deceased")
+      .map((e) => e.id);
+
+    const scopedActiveEntities = allEntities
+      .filter(
+        (e) =>
+          e.lifecycle === "active" &&
+          (e.tier === "protagonist" ||
+            e.tier === "major" ||
+            e.scopeVolume === undefined ||
+            e.scopeVolume === targetVolumeNumber),
+      )
+      .sort((a, b) => {
+        const tierRank = { protagonist: 0, major: 1, supporting: 2, minor: 3 };
+        const diff = tierRank[a.tier] - tierRank[b.tier];
+        if (diff !== 0) return diff;
+        return (b.lastSeenChapter ?? 0) - (a.lastSeenChapter ?? 0);
+      })
+      .slice(0, 28)
+      .map((e) => {
+        const wiki = wikiByEntity.get(e.id);
+        const lastPhase =
+          wiki?.personalityPhases?.[wiki.personalityPhases.length - 1];
+        const isUnderutilizedChar =
+          e.type === "character" &&
+          asOfChapter >= 12 &&
+          (e.lastSeenChapter ?? 0) < asOfChapter - 8 &&
+          (e.tier === "major" || e.tier === "supporting");
+        const genderPrefix =
+          e.type === "character" && e.gender && e.gender !== "unspecified"
+            ? `[${e.gender === "male" ? "男" : e.gender === "female" ? "女" : e.gender}]`
+            : "";
+        const rawBrief = e.briefCard.trim();
+        const briefWithHints = `${genderPrefix && !rawBrief.startsWith(genderPrefix) ? genderPrefix : ""}${rawBrief}${isUnderutilizedChar ? "（近1幕未出场，优先调度勿掉线）" : ""}`;
+        return {
+          id: e.id,
+          canonicalName: e.canonicalName,
+          type: e.type,
+          tier: e.tier,
+          lifecycle: e.lifecycle,
+          ...(e.scopeVolume !== undefined ? { scopeVolume: e.scopeVolume } : {}),
+          briefCard: briefWithHints,
+          ...(lastPhase
+            ? {
+                latestArcNote: `Ch.${lastPhase.fromChapter} ${lastPhase.traitSummary}`,
+              }
+            : {}),
+        };
+      });
+
+    const activeEntityIdSet = new Set(scopedActiveEntities.map((e) => e.id));
+    const deceasedSet = new Set(deceasedEntityIds);
+    const activeCharacterCards = (authorProfile?.characterCards ?? [])
+      .filter((c) => !deceasedSet.has(c.entityId))
+      .map((c) => {
+        const wiki = wikiByEntity.get(c.entityId);
+        const lastPhase =
+          wiki?.personalityPhases?.[wiki.personalityPhases.length - 1];
+        return lastPhase
+          ? {
+              ...c,
+              evolvingMisbelief: `${c.evolvingMisbelief ?? c.misbelief}（最新演进@Ch.${lastPhase.fromChapter}：${lastPhase.traitSummary.slice(0, 60)}）`,
+            }
+          : c;
+      })
+      .slice(0, 12);
+
+    const activeStages = (authorProfile?.stageCatalog ?? []).filter((s) => {
+      const ent = store.getEntityById(s.entityId);
+      if (!ent) return true;
+      return (
+        ent.lifecycle === "active" &&
+        (ent.scopeVolume === undefined || ent.scopeVolume === targetVolumeNumber)
+      );
+    });
+
+    // All-path foreshadowing (NEVER gated on truthBible!)
+    const allOpenFs = store
+      .listForeshadowing()
+      .filter((f) => f.status === "open" || f.status === "hinted");
+    const activeForeshadowing = allOpenFs.slice(0, 14).map((f) => ({
+      id: f.id,
+      title: f.title,
+      priority: f.priority,
+      status: f.status,
+      revealStage: f.revealStage,
+      plantedChapter: f.plantedChapter,
+      plantedSummary: f.plantedSummary,
+      ...(f.expectedPayoffMinChapter !== undefined
+        ? { expectedPayoffMinChapter: f.expectedPayoffMinChapter }
+        : {}),
+      ...(f.expectedPayoffMaxChapter !== undefined
+        ? { expectedPayoffMaxChapter: f.expectedPayoffMaxChapter }
+        : {}),
+      ...(f.isMisdirection ? { isMisdirection: true } : {}),
+    }));
+
+    const awakenedVaultHooks = this.memory
+      .getLongArcVaultCandidates(asOfChapter, 25)
+      .slice(0, 4)
+      .map((f) => ({
+        id: f.id,
+        title: f.title,
+        plantedChapter: f.plantedChapter,
+        plantedSummary: f.plantedSummary,
+        ...(f.expectedPayoffMinChapter !== undefined
+          ? { expectedPayoffMinChapter: f.expectedPayoffMinChapter }
+          : {}),
+        ...(f.expectedPayoffMaxChapter !== undefined
+          ? { expectedPayoffMaxChapter: f.expectedPayoffMaxChapter }
+          : {}),
+      }));
+
+    const currentFactSnapshots = store
+      .listTemporalFacts({ atChapter: asOfChapter })
+      .filter(
+        (f) =>
+          activeEntityIdSet.has(f.subjectId) &&
+          f.predicate !== "custom_facet:character_loadout",
+      )
+      .slice(0, 32)
+      .map((f) => ({
+        subjectId: f.subjectId,
+        predicate: f.predicate,
+        ...(f.objectEntityId ? { objectEntityId: f.objectEntityId } : {}),
+        value: f.value,
+      }));
+
+    const outlineRegistry =
+      store.getOutlineRegistry() ??
+      createInitialOutlineRegistry(template, asOfChapter);
+
+    const recentVolumeArchetypeBlacklist = this.memory
+      .listVolumeSummaries()
+      .slice(-3)
+      .filter((vs) => Boolean(vs.archetypeSignature))
+      .map((vs) => ({
+        volumeNumber: vs.volumeNumber,
+        structureArchetype: vs.archetypeSignature!.structureArchetype,
+        conflictEngine: vs.archetypeSignature!.conflictEngine,
+        antagonistTactic: vs.archetypeSignature!.antagonistTactic,
+        payoffStyle: vs.archetypeSignature!.payoffStyle,
+      }));
+
+    const confirmedRevealKeys = outlineRegistry.revealTopics
+      .filter((t) => t.status === "confirmed" || t.status === "metabolized")
+      .map((t) => t.topicKey);
+
+    const planningSkillSlice = this.compileGenreSkillSlice("planning", {
+      volumeNumber: targetVolumeNumber,
+      maxTotalTokens: 580,
+    });
+
+    const snapshot: PlanningCanonSnapshot = {
+      asOfChapter,
+      targetVolumeNumber,
+      ...(options?.targetChapterRange
+        ? { targetChapterRange: options.targetChapterRange }
+        : {}),
+      timeHorizon: authorProfile?.timeHorizon ?? bookRoadmap?.timeHorizon,
+      currentStoryTime: lastChapter?.storyTime ?? activeIndex.storyTime,
+      ...(activePhase ? { activePhase } : {}),
+      endgameVision: bookRoadmap?.endgameVision,
+      coreTheme: bookRoadmap?.coreTheme,
+      ...(currentVolumePlan ? { currentVolumePlan } : {}),
+      remainingVolumeMilestones,
+      completedDeltaIds: Array.from(completedDeltaIds),
+      carryoverDeltas,
+      recentArcSummaries,
+      recentDigests,
+      ...(lastArcReconciliation ? { lastArcReconciliation } : {}),
+      activeEntities: scopedActiveEntities,
+      deceasedEntityIds,
+      activeCharacterCards,
+      activeStages,
+      activeForeshadowing,
+      awakenedVaultHooks,
+      currentFactSnapshots,
+      outlineRegistry,
+      recentVolumeArchetypeBlacklist,
+      pendingAftershockDebts: activeIndex.pendingAftershockDebts ?? [],
+      confirmedRevealKeys,
+      ...(planningSkillSlice.appliedSkillIds.length > 0
+        ? {
+            activeSkillIds: planningSkillSlice.appliedSkillIds,
+            planningSkillGuidance: planningSkillSlice.text,
+          }
+        : {}),
+      tokenEstimate: 0,
+    };
+
+    // Enforce hard O(1) constant budget (default <= 4500 tokens even at Ch.500+)
+    const maxTokens = options?.maxTokens ?? 4500;
+    let steps = 0;
+    while (estimateTokens(JSON.stringify(snapshot)) > maxTokens && steps < 45) {
+      steps += 1;
+      if (snapshot.currentFactSnapshots.length > 10) {
+        snapshot.currentFactSnapshots.pop();
+      } else if (snapshot.recentDigests.length > 2) {
+        snapshot.recentDigests.shift();
+      } else if (snapshot.activeEntities.length > 12) {
+        snapshot.activeEntities.pop();
+      } else if (snapshot.activeForeshadowing.length > 8) {
+        snapshot.activeForeshadowing.pop();
+      } else if (snapshot.recentArcSummaries.length > 1) {
+        snapshot.recentArcSummaries.shift();
+      } else if (snapshot.activeCharacterCards.length > 5) {
+        snapshot.activeCharacterCards.pop();
+      } else if (snapshot.activeStages.length > 8) {
+        snapshot.activeStages.pop();
+      } else if (snapshot.outlineRegistry.revealTopics.length > 12) {
+        snapshot.outlineRegistry.revealTopics =
+          snapshot.outlineRegistry.revealTopics.slice(-12);
+      } else if (snapshot.outlineRegistry.setpieces.length > 12) {
+        snapshot.outlineRegistry.setpieces =
+          snapshot.outlineRegistry.setpieces.slice(-12);
+      } else if (snapshot.activeCharacterCards.some((c) => (c.voiceSample?.length ?? 0) > 24)) {
+        for (const c of snapshot.activeCharacterCards) {
+          c.voiceSample = (c.voiceSample ?? "").slice(0, 20);
+          c.quirkOrSubtext = (c.quirkOrSubtext ?? "").slice(0, 24);
+          c.want = (c.want ?? "").slice(0, 36);
+          c.fear = (c.fear ?? "").slice(0, 36);
+          c.misbelief = (c.misbelief ?? "").slice(0, 36);
+        }
+      } else if (snapshot.activeEntities.some((e) => e.briefCard.length > 44)) {
+        for (const e of snapshot.activeEntities) {
+          if (e.briefCard.length > 44) {
+            e.briefCard = `${e.briefCard.slice(0, 41)}…`;
+          }
+        }
+      } else if (snapshot.activeStages.some((s) => s.sensoryDetails.length > 1)) {
+        for (const s of snapshot.activeStages) {
+          s.sensoryDetails = s.sensoryDetails.slice(0, 1);
+          s.dramaticAffordance = s.dramaticAffordance.slice(0, 32);
+        }
+      } else if (snapshot.activeCharacterCards.length > 3) {
+        snapshot.activeCharacterCards.pop();
+      } else if (snapshot.activeForeshadowing.length > 5) {
+        snapshot.activeForeshadowing.pop();
+      } else {
+        break;
+      }
+    }
+    snapshot.tokenEstimate = estimateTokens(JSON.stringify(snapshot));
+    return snapshot;
   }
 }

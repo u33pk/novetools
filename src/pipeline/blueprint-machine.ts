@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IsolatedRoleAgentRunner } from "../agents/index.js";
 import type { ContextCompiler } from "../context/index.js";
 import type {
+  ArcPlan,
   BlueprintDepthMode,
   BlueprintRunMode,
   BlueprintRunRecord,
@@ -17,31 +18,41 @@ import type {
   GenesisPitchOption,
   GenreBeatTemplate,
   NoveConfig,
+  OutlineRegistry,
+  PlanningCanonSnapshot,
   TruthBibleRecord,
   VolumeBalanceSheet,
+  VolumePlan,
   WritersRoomCritiqueReport,
 } from "../domain/index.js";
 import type { TypedDecisionProvider } from "../decision/index.js";
 import type { DerivedEmbeddingIndexer } from "../embedding/index.js";
 import type { MemoryService } from "../memory/index.js";
 import {
+  bindCardsToOutlineRegistry,
   checkOutlineDryRun,
+  createInitialOutlineRegistry,
   evaluateBlueprintComplexity,
   evaluateGenesisSlotGate,
   extractRequestedMinCast,
   getGenreBeatTemplate,
   inferTemplateIdFromSeed,
+  normalizeDraftWithOutlineRegistry,
   sizeAndSplitArcs,
+  stampArcWithRegistry,
 } from "../outline/index.js";
 import { ProseStyleScanner } from "../quality/index.js";
-import type {
-  NovelSqliteStore,
-  OutboxProjector,
+import {
+  estimateTokens,
+  type NovelSqliteStore,
+  type OutboxProjector,
 } from "../storage/index.js";
 import type { EngineEventBus } from "./event-bus.js";
 
 export class BlueprintStateMachine {
   private readonly styleScanner = new ProseStyleScanner();
+  /** Staged OutlineRegistry per active blueprint runId until ACID commit */
+  private readonly stagedRegistries = new Map<string, OutlineRegistry>();
 
   constructor(
     private readonly store: NovelSqliteStore,
@@ -98,6 +109,7 @@ export class BlueprintStateMachine {
       blueprintDepth?: BlueprintDepthMode;
       creativeLiberty?: CreativeLibertyLevel;
       templateId?: string;
+      skillIds?: string[];
     },
     signal?: AbortSignal,
   ): Promise<BlueprintRunRecord> {
@@ -152,6 +164,8 @@ export class BlueprintStateMachine {
             : "general_ensemble_v1";
     }
 
+    const normalizedExplicitSkills =
+      this.contextCompiler.skillRegistry.normalizeSkillIds(options.skillIds);
     const now = Date.now();
     const run: BlueprintRunRecord = {
       runId: `bp_${now}_${randomUUID().slice(0, 8)}`,
@@ -160,6 +174,9 @@ export class BlueprintStateMachine {
       blueprintDepth: options.blueprintDepth ?? "auto",
       creativeLiberty,
       templateId,
+      ...(normalizedExplicitSkills.length > 0
+        ? { activeSkillIds: normalizedExplicitSkills }
+        : {}),
       baseChapter,
       triggerSource: options.triggerSource ?? "author",
       stage: "INIT",
@@ -187,10 +204,13 @@ export class BlueprintStateMachine {
 
       try {
         const template = getGenreBeatTemplate(templateId);
+        const skillCatalog =
+          this.contextCompiler.skillRegistry.renderCatalogForSelection();
         const generated = await this.roleRunner.runGenesisPitchGenerator({
           seedInput,
           template,
           creativeLiberty,
+          skillCatalog: skillCatalog || undefined,
           signal,
           onStream: this.emitStream(run.runId),
         });
@@ -366,10 +386,9 @@ export class BlueprintStateMachine {
         templateId: template.templateId,
       });
       const resolvedDepth: "light" | "writers_room" =
-        depthOverride ??
-        (run.blueprintDepth === "light" || run.blueprintDepth === "writers_room"
+        run.blueprintDepth === "light" || run.blueprintDepth === "writers_room"
           ? run.blueprintDepth
-          : triage.recommendedDepth);
+          : (depthOverride ?? triage.recommendedDepth);
       run.complexityTriage = triage;
       run.resolvedDepth = resolvedDepth;
       this.store.saveBlueprintRun(run);
@@ -390,6 +409,283 @@ export class BlueprintStateMachine {
       // 1. EXPANDING_LAYERS + SLOT_GATING (with up to 2 deterministic repair retries)
       let draft: CrystallizedBlueprintDraft | undefined;
       let repairFeedback: string[] | undefined;
+      let stagedRegistry: OutlineRegistry | undefined;
+
+      if (run.mode === "inter_volume_genesis") {
+        const existingProfile = this.store.getAuthorProfile();
+        const existingConstitution = this.store.getConstitution();
+        const existingRoadmap = this.store.getBookRoadmap();
+        const existingVols = this.store.getVolumePlans();
+        const existingArcs = this.store.getArcPlans();
+        if (!existingProfile || !existingConstitution || !existingRoadmap) {
+          throw new Error("跨卷立项缺少已提交的开书基线。");
+        }
+        const completedVolNum =
+          existingVols[existingVols.length - 1]?.volumeNumber ?? 1;
+        const targetVolNum = run.targetVolumeNumber ?? completedVolNum + 1;
+        run.targetVolumeNumber = targetVolNum;
+        const latestCh = Math.max(
+          this.store.getLatestCommittedChapterNumber(),
+          existingVols[existingVols.length - 1]?.chapterRange[1] ?? 0,
+        );
+        const volStart = latestCh + 1;
+        const totalTarget = existingProfile.targetTotalChapters || 300;
+        const remainingChapters = Math.max(16, totalTarget - latestCh);
+        const avgVolSpan =
+          existingVols.length > 0
+            ? Math.round(
+                existingVols.reduce(
+                  (s, v) => s + (v.chapterRange[1] - v.chapterRange[0] + 1),
+                  0,
+                ) / existingVols.length,
+              )
+            : 60;
+        const clampedVolSpan =
+          remainingChapters <= Math.max(60, Math.round(avgVolSpan * 1.35))
+            ? remainingChapters
+            : Math.min(Math.max(40, avgVolSpan), remainingChapters);
+        const volEnd = Math.min(totalTarget, volStart + clampedVolSpan - 1);
+        const balanceSheet = this.buildVolumeBalanceSheet(completedVolNum);
+        const planningSnapshot = this.contextCompiler.compilePlanningCanonSnapshot(
+          this.store.getLatestCommittedChapterNumber(),
+          targetVolNum,
+          { targetChapterRange: [volStart, volEnd] },
+        );
+        const volumeSkillIds = this.contextCompiler.skillRegistry.normalizeSkillIds(
+          run.activeSkillIds,
+        );
+        const interVolSkillGuidance =
+          this.contextCompiler.skillRegistry.compilePhaseGuidance({
+            phase: "planning",
+            bookSkillIds: existingProfile.activeSkillIds ?? [],
+            volumeSkillIds,
+            maxTotalTokens: 600,
+          }).text;
+        const deceasedSet = new Set(balanceSheet.deceasedEntityIds);
+
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          this.transitionStage(run, "EXPANDING_LAYERS");
+          const expanded = await this.roleRunner.runNextVolumeLayerExpander({
+            balanceSheet,
+            planningSnapshot,
+            selectedPitch: chosen,
+            template,
+            facetRegistry: this.store.getFacetRegistry(),
+            targetVolumeNumber: targetVolNum,
+            targetChapterRange: [volStart, volEnd],
+            authorDirection: feedback,
+            truthBible,
+            skillGuidance: interVolSkillGuidance || undefined,
+            repairFeedback,
+            signal,
+            onStream: this.emitStream(run.runId),
+          });
+          if (volumeSkillIds.length > 0) {
+            expanded.volumePlan.volumeSkillIds = volumeSkillIds;
+          }
+
+          const sizedArcs = sizeAndSplitArcs(expanded.arcPlans, {
+            maxChaptersPerArc,
+            minEditableChapter: volStart,
+            startChapterCursor: volStart,
+            startArcOrder: (existingArcs[existingArcs.length - 1]?.arcOrder ?? existingArcs.length) + 1,
+          }).map((a) => ({
+            ...a,
+            volumeNumber: targetVolNum,
+            effectiveFromChapter: volStart,
+          }));
+
+          // Keep current phase's chapter/day estimate aligned with the live expanded volumePlan
+          // so BookRoadmap never holds stale Ch.0 day estimates conflicting with actual Vol 1..V-1 canon.
+          const syncedPhases = (existingRoadmap.phases ?? []).map((ph) => {
+            if (ph.phaseIndex === targetVolNum) {
+              const volDays = expanded.volumePlan.timeSpanBudget
+                ? Math.max(
+                    1,
+                    expanded.volumePlan.timeSpanBudget.expectedEndDay -
+                      expanded.volumePlan.timeSpanBudget.expectedStartDay +
+                      1,
+                  )
+                : ph.estimatedTimeSpanDays;
+              return {
+                ...ph,
+                estimatedChapterSpan: [volStart, volEnd] as [number, number],
+                ...(volDays !== undefined ? { estimatedTimeSpanDays: volDays } : {}),
+              };
+            }
+            return ph;
+          });
+
+          draft = {
+            effectiveFromChapter: volStart,
+            authorProfile: {
+              ...existingProfile,
+              updatedAtChapter: volStart,
+              characterCards: [
+                ...(existingProfile.characterCards ?? []),
+                ...expanded.newCharacterCards,
+              ],
+              stageCatalog: [
+                ...(existingProfile.stageCatalog ?? []),
+                ...expanded.newStageCatalog,
+              ],
+            },
+            constitution: existingConstitution,
+            facetRegistry: this.store.getFacetRegistry(),
+            bookRoadmap: {
+              ...existingRoadmap,
+              phases: syncedPhases,
+              updatedAtChapter: volStart,
+              ...(truthBible ? { truthBible } : {}),
+            },
+            volumePlans: [expanded.volumePlan],
+            arcPlans: sizedArcs,
+            seedEntities: expanded.newEntities,
+            seedFacts: [],
+            seedForeshadowing: expanded.newForeshadowing,
+            seedWikiPages: [],
+            ...(truthBible ? { truthBible } : {}),
+          };
+
+          const normRes = normalizeDraftWithOutlineRegistry(
+            draft,
+            this.store.getOutlineRegistry(),
+            template,
+            existingArcs,
+          );
+          stagedRegistry = normRes.registry;
+          this.stagedRegistries.set(run.runId, stagedRegistry);
+          if (expanded.constitutionPatch) {
+            run.constitutionPatch = expanded.constitutionPatch;
+          }
+
+          // Incremental inter-volume SlotGate checks
+          this.transitionStage(run, "SLOT_GATING");
+          const arcRangeIssues: string[] = [];
+          if (draft.arcPlans.length < 2) {
+            arcRangeIssues.push(`仅规划了 ${draft.arcPlans.length} 幕（至少 2 幕）`);
+          }
+          if (draft.arcPlans[0]?.chapterRange[0] !== volStart) {
+            arcRangeIssues.push(
+              `首幕起始章=${draft.arcPlans[0]?.chapterRange[0] ?? "?"}，必须等于 ${volStart}`,
+            );
+          }
+          for (const a of draft.arcPlans) {
+            const sp = a.chapterRange[1] - a.chapterRange[0] + 1;
+            const dCnt = a.requiredDeltas?.length ?? 0;
+            if (sp > maxChaptersPerArc) {
+              arcRangeIssues.push(`${a.arcId} 章数=${sp} 超过上限 ${maxChaptersPerArc}`);
+            }
+            if (a.chapterRange[1] > volEnd) {
+              arcRangeIssues.push(`${a.arcId} 终点 ${a.chapterRange[1]} 超出卷末 ${volEnd}`);
+            }
+            if (dCnt < Math.max(3, sp)) {
+              arcRangeIssues.push(
+                `${a.arcId} [${a.chapterRange[0]}..${a.chapterRange[1]}]（${sp}章）仅 ${dCnt} 条 requiredDeltas，必须 >= ${Math.max(3, sp)} 条！`,
+              );
+            }
+          }
+          const checks = [
+            {
+              slotId: "vol_range",
+              label: `第 ${targetVolNum} 卷章号与前两幕范围`,
+              passed: arcRangeIssues.length === 0,
+              detail:
+                arcRangeIssues.length === 0
+                  ? `新卷 [${volStart}..${volEnd}]，规划了 ${draft.arcPlans.length} 幕`
+                  : `新卷 [${volStart}..${volEnd}] 存在以下问题：${arcRangeIssues.join("；")}`,
+            },
+            {
+              slotId: "no_deceased_reuse",
+              label: "亡者黑名单隔离",
+              passed:
+                !draft.seedEntities.some((e) => deceasedSet.has(e.id)) &&
+                !draft.arcPlans.some((a) =>
+                  (a.requiredDeltas ?? []).some((d) => deceasedSet.has(d.subjectId)),
+                ),
+              detail: "不得在新卷实体或 Delta 中复活已死亡角色",
+            },
+            {
+              slotId: "new_stages_and_cast",
+              label: "新卷独立舞台与配角",
+              passed:
+                expanded.newStageCatalog.length >= 2 &&
+                expanded.newEntities.length >= 2,
+              detail: `新舞台 ${expanded.newStageCatalog.length} 个、新实体 ${expanded.newEntities.length} 个`,
+            },
+            {
+              slotId: "vault_awakening",
+              label: "跨卷长线伏笔唤醒",
+              passed:
+                balanceSheet.longArcVaultToAwaken.length === 0 ||
+                expanded.awakenedVaultIds.length >= 1 ||
+                draft.arcPlans.some(
+                  (a) => (a.expectedPayoffForeshadowingIds?.length ?? 0) > 0,
+                ),
+              detail:
+                balanceSheet.longArcVaultToAwaken.length === 0
+                  ? "无待唤醒跨卷伏笔"
+                  : `已唤醒 ${expanded.awakenedVaultIds.length} 条 LongArcVault 伏笔`,
+            },
+          ];
+          const missingSlotIds = checks.filter((c) => !c.passed).map((c) => c.slotId);
+          run.crystallizedDraft = draft;
+          run.slotGateReport = {
+            passed: missingSlotIds.length === 0,
+            checks,
+            missingSlotIds,
+          };
+          this.store.saveBlueprintRun(run);
+          if (missingSlotIds.length === 0) {
+            break;
+          }
+          repairFeedback = checks
+            .filter((c) => !c.passed)
+            .map((c) => `${c.label}: ${c.detail}`);
+          if (attempt === 3) {
+            throw new Error(
+              `跨卷立项门禁连续 3 轮未通过：${repairFeedback.join("；")}`,
+            );
+          }
+        }
+
+        if (!draft) {
+          throw new Error("跨卷蓝图展开结果为空");
+        }
+
+        // Dry-run new volume's first 2 arcs with full live Canon context
+        await this.runDryOutlineGate(
+          run,
+          draft,
+          template.templateId,
+          maxConsecutiveSameStage,
+          signal,
+          {
+            targetArcs: draft.arcPlans.slice(0, 2),
+            planningSnapshot,
+            outlineRegistry: stagedRegistry,
+            volumePlan: draft.volumePlans[0],
+          },
+        );
+
+        return await this.finalizeCrystallizedDraft(run, draft, signal);
+      }
+
+      const resolvedBookSkillIds =
+        this.contextCompiler.skillRegistry.normalizeSkillIds([
+          ...(run.activeSkillIds ?? []),
+          ...(chosen.recommendedSkillIds ?? []),
+        ]);
+      if (resolvedBookSkillIds.length > 0) {
+        run.activeSkillIds = resolvedBookSkillIds;
+        this.store.saveBlueprintRun(run);
+      }
+      const genesisSkillGuidance =
+        this.contextCompiler.skillRegistry.compilePhaseGuidance({
+          phase: "genesis",
+          bookSkillIds: resolvedBookSkillIds,
+          maxTotalTokens: 600,
+        }).text;
 
       for (let attempt = 1; attempt <= 3; attempt++) {
         this.transitionStage(run, "EXPANDING_LAYERS");
@@ -413,15 +709,26 @@ export class BlueprintStateMachine {
           existingConstitution: this.store.getConstitution(),
           existingFacets: this.store.getFacetRegistry(),
           truthBible,
+          skillGuidance: genesisSkillGuidance || undefined,
           slotRepairFeedback: repairFeedback,
           signal,
           onStream: this.emitStream(run.runId),
         });
+        if (resolvedBookSkillIds.length > 0) {
+          draft.authorProfile.activeSkillIds = resolvedBookSkillIds;
+        }
 
         // Apply ArcSizer immediately to enforce <= maxChaptersPerArc
         draft.arcPlans = sizeAndSplitArcs(draft.arcPlans, {
           maxChaptersPerArc,
         });
+        const normRes = normalizeDraftWithOutlineRegistry(
+          draft,
+          this.store.getOutlineRegistry(),
+          template,
+        );
+        stagedRegistry = normRes.registry;
+        this.stagedRegistries.set(run.runId, stagedRegistry);
 
         // Schema-Driven multi-entity & structured dossier expansion:
         // 1) Expand nested factions/polities (e.g. 28 star systems with `part_of` hierarchy) when requested or when faction json_object facet exists
@@ -598,10 +905,92 @@ export class BlueprintStateMachine {
         template.templateId,
         maxConsecutiveSameStage,
         signal,
+        {
+          targetArcs: draft.arcPlans.slice(0, 2),
+          outlineRegistry: stagedRegistry,
+          volumePlan: draft.volumePlans[0],
+        },
       );
 
       // 4. CRYSTALLIZING -> REAUDITING_CANON -> PREFLIGHT_REVIEW
       return await this.finalizeCrystallizedDraft(run, draft, signal);
+    } catch (err) {
+      if (signal?.aborted) {
+        this.transitionStage(run, "PAUSED");
+        return run;
+      }
+      run.lastError = err instanceof Error ? err.message : String(err);
+      this.store.saveBlueprintRun(run);
+      throw err;
+    }
+  }
+
+  /**
+   * Resumes a blueprint run that already passed EXPANDING_LAYERS + SLOT_GATING
+   * (and SAMPLING_PROSE if genesis) directly from DRY_RUNNING_OUTLINE -> finalize -> commit (in autopilot_test).
+   */
+  async resumeFromDryRun(
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<BlueprintRunRecord> {
+    const run = this.requireRun(runId);
+    if (!run.crystallizedDraft) {
+      throw new Error(`蓝图流程 ${runId} 缺少 crystallizedDraft，无法从 DRY_RUNNING_OUTLINE 续跑。`);
+    }
+    const draft = run.crystallizedDraft;
+    const template = getGenreBeatTemplate(
+      draft.authorProfile.templateId ?? run.templateId,
+    );
+    const maxConsecutiveSameStage =
+      this.config.genesis?.maxConsecutiveSameStage ?? 2;
+
+    // Clean any legacy dirty requiredDeltas & ensure OutlineRegistry is staged
+    const normRes = normalizeDraftWithOutlineRegistry(
+      draft,
+      this.store.getOutlineRegistry(),
+      template,
+      this.store.getArcPlans(),
+    );
+    this.stagedRegistries.set(run.runId, normRes.registry);
+    run.crystallizedDraft = draft;
+    run.lastError = undefined;
+    this.store.saveBlueprintRun(run);
+
+    try {
+      if (!(run.dryRunReport?.passed && (run.dryRunCards?.length ?? 0) > 0)) {
+        const planningSnapshot =
+          run.mode === "genesis"
+            ? undefined
+            : this.contextCompiler.compilePlanningCanonSnapshot(
+                this.store.getLatestCommittedChapterNumber(),
+                run.targetVolumeNumber ?? draft.volumePlans[0]?.volumeNumber ?? 1,
+              );
+        await this.runDryOutlineGate(
+          run,
+          draft,
+          template.templateId,
+          maxConsecutiveSameStage,
+          signal,
+          {
+            targetArcs: draft.arcPlans.slice(0, 2),
+            planningSnapshot,
+            outlineRegistry: normRes.registry,
+            volumePlan: draft.volumePlans[0],
+          },
+        );
+      }
+      if (run.mode === "arc_planning") {
+        this.transitionStage(run, "PREFLIGHT_REVIEW");
+        return await this.approveAndCommit(run.runId);
+      }
+      const finalized = await this.finalizeCrystallizedDraft(run, draft, signal);
+      if (
+        run.interactionMode === "autopilot_test" &&
+        finalized.stage === "PREFLIGHT_REVIEW"
+      ) {
+        return await this.approveAndCommit(finalized.runId);
+      }
+      return finalized;
     } catch (err) {
       if (signal?.aborted) {
         this.transitionStage(run, "PAUSED");
@@ -810,7 +1199,8 @@ export class BlueprintStateMachine {
       if (converged) {
         break;
       }
-      // If round 2 still didn't converge, do one final Showrunner synthesis incorporating Round 2 feedback without adding a 3rd critique loop
+      // If round 2 still didn't converge, do one final Showrunner synthesis incorporating Round 2 feedback
+      // and re-verify with BlindDetective if fairPlayPassed was still false.
       if (round === 2) {
         truthBible = await this.roleRunner.runShowrunnerTruthBible({
           seedInput,
@@ -825,6 +1215,28 @@ export class BlueprintStateMachine {
           onStream: this.emitStream(run.runId),
         });
         run.truthBible = truthBible;
+        if (!blindDetective.fairPlayPassed) {
+          const recheckDetective = await this.roleRunner.runBlindDetectiveAudit({
+            seedInput,
+            truthBible,
+            round: 3,
+            signal,
+            onStream: this.emitStream(run.runId),
+          });
+          lastCritique = {
+            round: 3,
+            sideCritiques: [],
+            blindDetective: recheckDetective,
+            converged: recheckDetective.fairPlayPassed,
+          };
+          reports.push(lastCritique);
+          run.writersRoomReports = reports;
+          run.dialogueHistory.push({
+            role: "agent",
+            content: `[编剧室终稿盲测复验] 误导生效=${recheckDetective.misdirectionWorked}, 公平反推=${Math.round(recheckDetective.deductionCoverageRatio * 100)}%, 通过=${recheckDetective.fairPlayPassed} (${recheckDetective.summary})`,
+            timestamp: Date.now(),
+          });
+        }
         this.store.saveBlueprintRun(run);
       }
     }
@@ -878,32 +1290,157 @@ export class BlueprintStateMachine {
     templateId: string,
     maxConsecutiveSameStage: number,
     signal?: AbortSignal,
+    options?: {
+      targetArcs?: ArcPlan[];
+      planningSnapshot?: PlanningCanonSnapshot;
+      outlineRegistry?: OutlineRegistry;
+      volumePlan?: VolumePlan;
+      enforceArcDeltaAllocation?: boolean;
+    },
   ): Promise<void> {
     const template = getGenreBeatTemplate(templateId);
+    const targetArcs =
+      options?.targetArcs && options.targetArcs.length > 0
+        ? options.targetArcs
+        : draft.arcPlans.slice(0, 2);
     const leadIds = (draft.authorProfile.characterCards ?? [])
       .filter((c) => c.roleType === "protagonist" || c.roleType === "love_interest")
       .map((c) => c.entityId);
+
+    const existingEntities = this.store.listEntities();
+    const knownEntityIds = new Set<string>([
+      ...existingEntities.map((e) => e.id),
+      ...draft.seedEntities.map((e) => e.id),
+      ...(draft.authorProfile.characterCards ?? []).map((c) => c.entityId),
+    ]);
+    const retiredStageIds = new Set<string>(
+      existingEntities
+        .filter((e) => e.type === "location" && e.lifecycle !== "active")
+        .map((e) => e.id),
+    );
+    const knownStageIds = new Set<string>(
+      [
+        ...existingEntities
+          .filter((e) => e.type === "location" && e.lifecycle === "active")
+          .map((e) => e.id),
+        ...draft.seedEntities
+          .filter((e) => e.type === "location" && e.lifecycle !== "dormant")
+          .map((e) => e.id),
+        ...(draft.authorProfile.stageCatalog ?? []).map((s) => s.entityId),
+        ...(options?.planningSnapshot?.activeStages ?? []).map((s) => s.entityId),
+      ].filter((id) => !retiredStageIds.has(id)),
+    );
+    const deceasedEntityIds = new Set<string>([
+      ...existingEntities
+        .filter((e) => e.lifecycle === "deceased")
+        .map((e) => e.id),
+      ...(options?.planningSnapshot?.deceasedEntityIds ?? []),
+    ]);
+
+    const baseRegistry =
+      options?.outlineRegistry ??
+      this.stagedRegistries.get(run.runId) ??
+      this.store.getOutlineRegistry() ??
+      createInitialOutlineRegistry(template, draft.effectiveFromChapter);
+
+    const effectiveVolumePlan =
+      options?.volumePlan ??
+      draft.volumePlans.find(
+        (v) => v.volumeNumber === targetArcs[0]?.volumeNumber,
+      ) ??
+      this.store
+        .getVolumePlans()
+        .find((v) => v.volumeNumber === targetArcs[0]?.volumeNumber);
+
+    const dryRunSkillGuidance =
+      options?.planningSnapshot?.planningSkillGuidance ??
+      this.contextCompiler.skillRegistry.compilePhaseGuidance({
+        phase: "planning",
+        bookSkillIds:
+          draft.authorProfile.activeSkillIds ?? run.activeSkillIds ?? [],
+        volumeSkillIds: effectiveVolumePlan?.volumeSkillIds ?? [],
+        maxTotalTokens: 600,
+      }).text;
 
     let repairViolations: DryRunViolation[] | undefined;
     let previousCardsSummary: string | undefined;
 
     for (let attempt = 1; attempt <= 3; attempt++) {
       this.transitionStage(run, "DRY_RUNNING_OUTLINE");
-      const cards = await this.roleRunner.runOutlineDryRunner({
+      const workingRegistry = structuredClone(baseRegistry);
+      const rawCards = await this.roleRunner.runOutlineDryRunner({
         draft,
         template,
+        targetArcs,
+        startStoryTime: options?.planningSnapshot?.currentStoryTime,
         repairViolations,
         previousCardsSummary,
+        planningSnapshot: options?.planningSnapshot,
+        outlineRegistry: workingRegistry,
+        retiredStageIds,
+        skillGuidance: dryRunSkillGuidance || undefined,
         signal,
         onStream: this.emitStream(run.runId),
       });
 
-      const report = checkOutlineDryRun(cards, draft.arcPlans.slice(0, 2), template, {
+      const cards = bindCardsToOutlineRegistry(
+        rawCards,
+        targetArcs,
+        workingRegistry,
+      );
+
+      const minTargetCh = targetArcs[0]?.chapterRange[0] ?? 1;
+      const existingWorkingTitles = new Set<string>([
+        ...this.store
+          .listChapters()
+          .filter((c) => c.chapterNumber < minTargetCh)
+          .map((c) => c.title),
+        ...this.store
+          .getOutlineChapterCards()
+          .filter((c) => c.chapterNumber < minTargetCh)
+          .map((c) => c.workingTitle),
+      ]);
+      const stageZoneMap = new Map<string, string>();
+      for (const st of [
+        ...(draft.authorProfile.stageCatalog ?? []),
+        ...(options?.planningSnapshot?.activeStages ?? []),
+      ]) {
+        if (st.entityId && st.zoneGroup?.trim()) {
+          stageZoneMap.set(st.entityId, st.zoneGroup.trim().toLowerCase());
+        }
+      }
+      const protagonistEntityId =
+        (draft.authorProfile.characterCards ?? []).find(
+          (c) => c.roleType === "protagonist",
+        )?.entityId ??
+        existingEntities.find((e) => e.tier === "protagonist")?.id ??
+        draft.seedEntities.find((e) => e.tier === "protagonist")?.id;
+      const prevCommittedCard =
+        minTargetCh > 1
+          ? this.store.getOutlineChapterCard(minTargetCh - 1)
+          : undefined;
+      const initialProtagonistZone = prevCommittedCard?.stageId
+        ? stageZoneMap.get(prevCommittedCard.stageId)
+        : undefined;
+
+      const report = checkOutlineDryRun(cards, targetArcs, template, {
         maxConsecutiveSameStage,
         stagePolicy:
           draft.authorProfile.stagePolicy ?? template.structuralRules.stagePolicy,
         motifBudget: draft.authorProfile.motifBudget,
         leadEntityIds: leadIds,
+        knownEntityIds,
+        knownStageIds,
+        deceasedEntityIds,
+        facetRegistry: draft.facetRegistry,
+        outlineRegistry: baseRegistry,
+        carryoverDeltas: options?.planningSnapshot?.carryoverDeltas,
+        volumePlan: effectiveVolumePlan,
+        enforceArcDeltaAllocation: options?.enforceArcDeltaAllocation ?? true,
+        existingWorkingTitles,
+        ...(stageZoneMap.size > 0 ? { stageZoneMap } : {}),
+        ...(protagonistEntityId ? { protagonistEntityId } : {}),
+        ...(initialProtagonistZone ? { initialProtagonistZone } : {}),
       });
       report.attempts = attempt;
 
@@ -912,6 +1449,7 @@ export class BlueprintStateMachine {
       this.store.saveBlueprintRun(run);
 
       if (report.passed) {
+        this.stagedRegistries.set(run.runId, workingRegistry);
         return;
       }
 
@@ -922,7 +1460,7 @@ export class BlueprintStateMachine {
       previousCardsSummary = cards
         .map(
           (c) =>
-            `Ch.${c.chapterNumber}: int=${c.emotionTarget?.intensity ?? "?"}, role=${c.pacingRole ?? "?"}, stage=${c.stageId}, day=${c.targetStoryTime?.day ?? "?"}, open=${c.openingMode ?? "?"}, end=${c.endingMode ?? "?"}`,
+            `Ch.${c.chapterNumber}《${c.workingTitle}》: int=${c.emotionTarget?.intensity ?? "?"}, role=${c.pacingRole ?? "?"}, stage=${c.stageId}, day=${c.targetStoryTime?.day ?? "?"}, cast=${(c.participantIds ?? []).length}, open=${c.openingMode ?? "?"}, end=${c.endingMode ?? "?"}, actions=[${(c.signatureActionTags ?? []).join(",")}]`,
         )
         .join(" | ");
       if (attempt === 3) {
@@ -944,7 +1482,7 @@ export class BlueprintStateMachine {
           );
           const recheck = checkOutlineDryRun(
             healedCards,
-            draft.arcPlans.slice(0, 2),
+            targetArcs,
             template,
             {
               maxConsecutiveSameStage,
@@ -953,12 +1491,21 @@ export class BlueprintStateMachine {
                 template.structuralRules.stagePolicy,
               motifBudget: draft.authorProfile.motifBudget,
               leadEntityIds: leadIds,
+              knownEntityIds,
+              knownStageIds,
+              deceasedEntityIds,
+              facetRegistry: draft.facetRegistry,
+              outlineRegistry: baseRegistry,
+              carryoverDeltas: options?.planningSnapshot?.carryoverDeltas,
+              volumePlan: effectiveVolumePlan,
+              enforceArcDeltaAllocation: options?.enforceArcDeltaAllocation ?? true,
             },
           );
           recheck.attempts = attempt;
           if (recheck.passed) {
             run.dryRunCards = healedCards;
             run.dryRunReport = recheck;
+            this.stagedRegistries.set(run.runId, workingRegistry);
             this.store.saveBlueprintRun(run);
             return;
           }
@@ -1103,10 +1650,46 @@ export class BlueprintStateMachine {
       }
       draft.arcPlans = sizeAndSplitArcs(draft.arcPlans, {
         maxChaptersPerArc,
+        minEditableChapter: Math.max(1, draft.effectiveFromChapter),
       });
+
+      const template = getGenreBeatTemplate(
+        draft.authorProfile.templateId ?? run.templateId,
+      );
+      const normRes = normalizeDraftWithOutlineRegistry(
+        draft,
+        this.store.getOutlineRegistry(),
+        template,
+        this.store.getArcPlans(),
+      );
+      this.stagedRegistries.set(run.runId, normRes.registry);
 
       run.crystallizedDraft = draft;
       this.store.saveBlueprintRun(run);
+
+      // v8 fix: amendment MUST also dry-run upcoming affected future arcs so stale cards are replaced
+      const futureArcs = draft.arcPlans.filter(
+        (a) => a.chapterRange[1] >= Math.max(1, draft.effectiveFromChapter),
+      );
+      if (futureArcs.length > 0) {
+        const planningSnapshot = this.contextCompiler.compilePlanningCanonSnapshot(
+          run.baseChapter,
+          futureArcs[0]!.volumeNumber,
+        );
+        await this.runDryOutlineGate(
+          run,
+          draft,
+          template.templateId,
+          this.config.genesis?.maxConsecutiveSameStage ?? 2,
+          signal,
+          {
+            targetArcs: futureArcs.slice(0, 2),
+            planningSnapshot,
+            outlineRegistry: normRes.registry,
+            enforceArcDeltaAllocation: false,
+          },
+        );
+      }
 
       return await this.finalizeCrystallizedDraft(run, draft, signal);
     } catch (err) {
@@ -1120,12 +1703,116 @@ export class BlueprintStateMachine {
     }
   }
 
+  private compactConstitutionToBudget(
+    constitution: CrystallizedBlueprintDraft["constitution"],
+    maxTokens: number,
+  ): CrystallizedBlueprintDraft["constitution"] {
+    const safeTarget = Math.max(400, Math.floor(maxTokens * 0.92));
+    const currentTokens = estimateTokens(JSON.stringify(constitution));
+    if (currentTokens <= maxTokens) {
+      return constitution;
+    }
+
+    const dedupe = (items: string[]): string[] =>
+      Array.from(new Set(items.map((s) => s.trim()).filter(Boolean)));
+    const resolveDurationMinutes = (tr: Record<string, unknown>): number => {
+      if (typeof tr.durationMinutes === "number" && tr.durationMinutes > 0) {
+        return tr.durationMinutes;
+      }
+      if (typeof tr.durationHours === "number" && tr.durationHours > 0) {
+        return Math.round(tr.durationHours * 60);
+      }
+      if (typeof tr.durationDays === "number" && tr.durationDays > 0) {
+        return Math.round(tr.durationDays * 1440);
+      }
+      if (typeof tr.maxDays === "number" && tr.maxDays > 0) {
+        return Math.round(tr.maxDays * 1440);
+      }
+      if (typeof tr.durationSeconds === "number" && tr.durationSeconds > 0) {
+        return Math.max(1, Math.round(tr.durationSeconds / 60));
+      }
+      return 60;
+    };
+    const normalizedTimedRules = (constitution.timedRules ?? [])
+      .filter((tr) => Boolean(tr?.ruleName))
+      .map((tr, idx) => {
+        const raw = tr as unknown as Record<string, unknown>;
+        return {
+          id: tr.id || `tr_${idx + 1}`,
+          ruleName: String(tr.ruleName).slice(0, 48),
+          triggerPredicate: tr.triggerPredicate ?? ("exists_status" as const),
+          ...(tr.triggerValues?.length ? { triggerValues: tr.triggerValues } : {}),
+          durationMinutes: resolveDurationMinutes(raw),
+          expiryConsequenceNote: String(
+            tr.expiryConsequenceNote ||
+              (typeof raw.trigger === "string" ? raw.trigger : "") ||
+              tr.ruleName,
+          ).slice(0, 64),
+        };
+      });
+
+    const compact: CrystallizedBlueprintDraft["constitution"] = {
+      worldLaws: dedupe(constitution.worldLaws),
+      scaleAnchors: dedupe(constitution.scaleAnchors),
+      protagonistCore: dedupe(constitution.protagonistCore),
+      styleGuide: dedupe(constitution.styleGuide),
+      taboos: dedupe(constitution.taboos),
+      ...(normalizedTimedRules.length > 0
+        ? { timedRules: normalizedTimedRules }
+        : {}),
+      updatedAtChapter: constitution.updatedAtChapter,
+    };
+
+    // If stripping verbose truthBible-only timedRules fields already brings constitution within budget,
+    // return immediately WITHOUT truncating any worldLaw / scaleAnchor / protagonistCore text!
+    if (estimateTokens(JSON.stringify(compact)) <= maxTokens) {
+      return compact;
+    }
+
+    const trimLine = (line: string | undefined, maxChars: number): string => {
+      const safe = typeof line === "string" ? line : "";
+      if (!safe) return "";
+      const noParen = safe.replace(/[（(][^）)]{14,}[）)]/g, "").trim();
+      const base = noParen.length >= 12 ? noParen : safe;
+      if (base.length <= maxChars) return base;
+      const firstClause = base.split(/[；;。]/)[0]?.trim() ?? base;
+      if (firstClause.length >= 12 && firstClause.length <= maxChars) {
+        return firstClause;
+      }
+      return `${base.slice(0, Math.max(12, maxChars - 1)).trim()}…`;
+    };
+
+    const charCaps = [85, 65, 50, 38, 28];
+    for (const cap of charCaps) {
+      if (estimateTokens(JSON.stringify(compact)) <= safeTarget) break;
+      compact.styleGuide = compact.styleGuide.slice(0, 5).map((s) => trimLine(s, cap));
+      compact.taboos = compact.taboos.slice(0, 6).map((s) => trimLine(s, cap));
+      compact.scaleAnchors = compact.scaleAnchors.slice(0, 6).map((s) => trimLine(s, cap));
+      compact.protagonistCore = compact.protagonistCore.slice(0, 6).map((s) => trimLine(s, cap));
+      compact.worldLaws = compact.worldLaws.slice(0, 8).map((s) => trimLine(s, cap));
+      if (compact.timedRules?.length) {
+        compact.timedRules = compact.timedRules.map((tr) => ({
+          ...tr,
+          expiryConsequenceNote: trimLine(tr.expiryConsequenceNote, Math.max(36, cap)),
+        }));
+      }
+    }
+    return compact;
+  }
+
   private async finalizeCrystallizedDraft(
     run: BlueprintRunRecord,
     draft: CrystallizedBlueprintDraft,
     signal?: AbortSignal,
+    conflictRetryDepth = 0,
   ): Promise<BlueprintRunRecord> {
     this.transitionStage(run, "CRYSTALLIZING");
+    if (run.mode === "genesis") {
+      draft.constitution = this.compactConstitutionToBudget(
+        draft.constitution,
+        this.config.budgets.constitutionMaxTokens,
+      );
+    }
     run.crystallizedDraft = draft;
     this.store.saveBlueprintRun(run);
 
@@ -1212,6 +1899,51 @@ export class BlueprintStateMachine {
         );
         if (resolved.stage === "PREFLIGHT_REVIEW") {
           return await this.approveAndCommit(run.runId);
+        }
+        const prevReviseCount = (resolved.simulatedAuthorNotes ?? []).filter((n) =>
+          n.startsWith("冲突裁决(revise_proposal)"),
+        ).length;
+        if (resolved.stage === "IDEATING" && conflictRetryDepth < 1 && prevReviseCount <= 1) {
+          if (
+            resolved.mode === "inter_volume_genesis" &&
+            resolved.selectedPitchId &&
+            simDecision.choice.strategy === "revise_proposal"
+          ) {
+            return await this.selectPitch(
+              resolved.runId,
+              resolved.selectedPitchId,
+              `[前文冲突修订要求] ${simDecision.choice.authorFeedback}`,
+              resolved.resolvedDepth,
+              signal,
+            );
+          }
+          draft.constitution = this.compactConstitutionToBudget(
+            draft.constitution,
+            this.config.budgets.constitutionMaxTokens,
+          );
+          return await this.finalizeCrystallizedDraft(
+            resolved,
+            draft,
+            signal,
+            conflictRetryDepth + 1,
+          );
+        }
+        // Final safety net in unattended autopilot_test: if a second revise_proposal still stayed in IDEATING,
+        // apply a diegetic bridge directive rather than deadlocking the automated run.
+        if (resolved.stage === "IDEATING") {
+          this.transitionStage(resolved, "RESOLVING_CONFLICT");
+          const bridged = await this.resolveConflict(
+            resolved.runId,
+            {
+              strategy: "diegetic_bridge",
+              bridgeDirective: `在后续章节开头自然交代并统一时间与设定口径：${simDecision.rationale}`,
+            },
+            signal,
+          );
+          if (bridged.stage === "PREFLIGHT_REVIEW") {
+            return await this.approveAndCommit(bridged.runId);
+          }
+          return bridged;
         }
         return resolved;
       }
@@ -1329,14 +2061,18 @@ export class BlueprintStateMachine {
           }
         : {};
 
+    const stagedRegistry = this.stagedRegistries.get(runId);
     const committed = this.store.commitBlueprintRun(
       runId,
       run.crystallizedDraft,
       {
         ...rewindOpt,
         pendingDiegeticBridge: run.pendingDiegeticBridge,
+        constitutionPatch: run.constitutionPatch,
+        outlineRegistry: stagedRegistry,
       },
     );
+    this.stagedRegistries.delete(runId);
 
     const outboxSyncedCount = this.config.workspace.autoMaterializeOutbox
       ? this.outboxProjector.flushOutbox()
@@ -1421,6 +2157,28 @@ export class BlueprintStateMachine {
         const currentConstitution = this.store.getConstitution();
         const currentRoadmap = this.store.getBookRoadmap();
         if (currentProfile && currentConstitution && currentRoadmap) {
+          // v8 fix: shift future unplanned arcs' timeSpanBudget to match actual day after diegetic bridge
+          const latestChRec = this.store.getChapter(options.chapterNumber);
+          const actualDay = latestChRec?.storyTime?.day ?? 1;
+          const allArcs = this.store.getArcPlans();
+          const adjustedArcs = allArcs.map((arc) => {
+            if (arc.chapterRange[1] <= options.chapterNumber || !arc.timeSpanBudget) {
+              return arc;
+            }
+            const origSpan = Math.max(
+              1,
+              arc.timeSpanBudget.expectedEndDay - arc.timeSpanBudget.expectedStartDay,
+            );
+            const nextStart = Math.max(actualDay, arc.timeSpanBudget.expectedStartDay);
+            return {
+              ...arc,
+              timeSpanBudget: {
+                ...arc.timeSpanBudget,
+                expectedStartDay: nextStart,
+                expectedEndDay: Math.max(nextStart + origSpan, arc.timeSpanBudget.expectedEndDay),
+              },
+            };
+          });
           run.crystallizedDraft = {
             effectiveFromChapter: options.chapterNumber + 1,
             authorProfile: currentProfile,
@@ -1428,7 +2186,7 @@ export class BlueprintStateMachine {
             facetRegistry: this.store.getFacetRegistry(),
             bookRoadmap: currentRoadmap,
             volumePlans: this.store.getVolumePlans(),
-            arcPlans: this.store.getArcPlans(),
+            arcPlans: adjustedArcs,
             seedEntities: [],
             seedFacts: [],
             seedForeshadowing: [],
@@ -1556,7 +2314,419 @@ export class BlueprintStateMachine {
   }
 
   /**
-   * v7.5 (3.1): Starts an Inter-Volume Fractal Genesis run to plan Volume V+1
+   * v8 (Plan A): Intra-volume rolling ArcPlanner state machine (`mode = "arc_planning"`).
+   * Generates the next ArcPlan + validated ChapterOutlineCards inside the active volume
+   * using a constant-budget live PlanningCanonSnapshot and host-controlled OutlineRegistry.
+   */
+  async planNextArcInVolume(
+    options?: {
+      volumeNumber?: number;
+      authorHint?: string;
+      triggerSource?: BlueprintTriggerSource;
+    },
+    signal?: AbortSignal,
+  ): Promise<BlueprintRunRecord> {
+    const existingActive = this.store.getActiveBlueprintRun();
+    if (existingActive && existingActive.stage !== "PAUSED") {
+      throw new Error(
+        `已存在活跃蓝图流程 (${existingActive.runId}, stage=${existingActive.stage})，无法同时执行卷内滚幕。`,
+      );
+    }
+
+    const authorProfile = this.store.getAuthorProfile();
+    const constitution = this.store.getConstitution();
+    const bookRoadmap = this.store.getBookRoadmap();
+    if (!authorProfile || !constitution || !bookRoadmap) {
+      throw new Error("尚未完成开书立项，无法执行卷内滚幕规划。");
+    }
+
+    const volumePlans = this.store.getVolumePlans();
+    const latestCommitted = this.store.getLatestCommittedChapterNumber();
+    const targetVolume =
+      (options?.volumeNumber !== undefined
+        ? volumePlans.find((v) => v.volumeNumber === options.volumeNumber)
+        : volumePlans.find(
+            (v) =>
+              latestCommitted + 1 >= v.chapterRange[0] &&
+              latestCommitted + 1 <= v.chapterRange[1],
+          )) ?? volumePlans[volumePlans.length - 1];
+
+    if (!targetVolume) {
+      throw new Error("未找到可用的目标卷计划 (VolumePlan)。");
+    }
+
+    const existingArcsInVol = this.store.getArcPlans(targetVolume.volumeNumber);
+    const volEnd = targetVolume.chapterRange[1];
+    const nextCursorCh = Math.max(targetVolume.chapterRange[0], latestCommitted + 1);
+    const preSketchedArc = existingArcsInVol.find(
+      (a) =>
+        nextCursorCh >= a.chapterRange[0] &&
+        nextCursorCh <= a.chapterRange[1] &&
+        !this.store.getOutlineChapterCard(nextCursorCh),
+    );
+
+    const maxChaptersPerArc = this.config.genesis?.maxChaptersPerArc ?? 12;
+    let startCh: number;
+    let endCh: number;
+    let nextArcOrderInVolume: number;
+
+    if (preSketchedArc) {
+      startCh = preSketchedArc.chapterRange[0];
+      endCh = Math.min(volEnd, preSketchedArc.chapterRange[1]);
+      const idxInVol = existingArcsInVol.findIndex(
+        (a) => a.arcId === preSketchedArc.arcId,
+      );
+      nextArcOrderInVolume =
+        preSketchedArc.arcOrder ?? (idxInVol >= 0 ? idxInVol + 1 : 1);
+    } else {
+      const highestArcEnd = existingArcsInVol.reduce(
+        (max, a) => Math.max(max, a.chapterRange[1]),
+        targetVolume.chapterRange[0] - 1,
+      );
+      startCh = Math.max(targetVolume.chapterRange[0], highestArcEnd + 1);
+      if (startCh > volEnd) {
+        throw new Error(
+          `第 ${targetVolume.volumeNumber} 卷 [${targetVolume.chapterRange[0]}..${volEnd}] 所有章节均已排满，请执行卷末 Dreaming 并启动跨卷立项 (startNextVolumeGenesis)。`,
+        );
+      }
+
+      const remainingInVol = volEnd - startCh + 1;
+      let arcSpan: number;
+      if (remainingInVol <= maxChaptersPerArc) {
+        arcSpan = remainingInVol;
+      } else if (remainingInVol <= maxChaptersPerArc + 4) {
+        // Avoid leaving a tiny 1..4 chapter stub arc at the end of the volume
+        arcSpan = Math.ceil(remainingInVol / 2);
+      } else {
+        arcSpan = Math.min(10, maxChaptersPerArc);
+      }
+      endCh = Math.min(volEnd, startCh + arcSpan - 1);
+      nextArcOrderInVolume = existingArcsInVol.length + 1;
+    }
+
+    const precedingArcsInVol = existingArcsInVol.filter(
+      (a) => a.chapterRange[1] < startCh,
+    );
+    const effectiveAuthorHint = [
+      options?.authorHint?.trim(),
+      preSketchedArc
+        ? `【原卷级草图参考（须基于最新 Canon 快照与 carryoverDeltas 刷新细化）】原定幕名：《${preSketchedArc.title}》｜原定核心问题：${preSketchedArc.coreProblem}｜原定出幕目标：${preSketchedArc.exitGoal}`
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const template = getGenreBeatTemplate(
+      authorProfile.templateId ?? bookRoadmap.templateId,
+    );
+
+    const now = Date.now();
+    const run: BlueprintRunRecord = {
+      runId: `bp_arc_v${targetVolume.volumeNumber}_${nextArcOrderInVolume}_${now}_${randomUUID().slice(0, 6)}`,
+      mode: "arc_planning",
+      interactionMode: "autopilot_test",
+      templateId: template.templateId,
+      baseChapter: latestCommitted,
+      targetVolumeNumber: targetVolume.volumeNumber,
+      triggerSource: options?.triggerSource ?? "arc_boundary",
+      stage: "INIT",
+      dialogueHistory: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.store.saveBlueprintRun(run);
+
+    try {
+      const planningSnapshot = this.contextCompiler.compilePlanningCanonSnapshot(
+        latestCommitted,
+        targetVolume.volumeNumber,
+        { targetChapterRange: [startCh, endCh] },
+      );
+      const deceasedSet = new Set(planningSnapshot.deceasedEntityIds);
+      const facetRegistry = this.store.getFacetRegistry();
+      const baseRegistry =
+        this.store.getOutlineRegistry() ??
+        createInitialOutlineRegistry(template, latestCommitted);
+
+      let stampedArc: ArcPlan | undefined;
+      let nextRegistry: OutlineRegistry | undefined;
+      let newEntities: CrystallizedBlueprintDraft["seedEntities"] = [];
+      let newStages: NonNullable<CrystallizedBlueprintDraft["authorProfile"]["stageCatalog"]> = [];
+      let newForeshadowing: CrystallizedBlueprintDraft["seedForeshadowing"] = [];
+      let repairFeedback: string[] | undefined;
+
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        this.transitionStage(run, "PLANNING_ARC");
+        const generated = await this.roleRunner.runArcPlanner({
+          planningSnapshot,
+          template,
+          facetRegistry,
+          targetVolume,
+          targetChapterRange: [startCh, endCh],
+          nextArcOrderInVolume,
+          existingArcsInVolume: precedingArcsInVol,
+          authorHint: effectiveAuthorHint || undefined,
+          repairFeedback,
+          signal,
+          onStream: this.emitStream(run.runId),
+        });
+
+        const workingRegistry = structuredClone(baseRegistry);
+        const preserveIds = new Set(
+          planningSnapshot.carryoverDeltas.map((d) => d.id),
+        );
+        const registeredFacetKeys = new Set(
+          facetRegistry.map((f) => f.facetKey),
+        );
+        const stamped = stampArcWithRegistry(
+          workingRegistry,
+          generated.arcPlan,
+          nextArcOrderInVolume,
+          { preserveDeltaIds: preserveIds, registeredFacetKeys },
+        );
+        stampedArc = stamped.arc;
+        nextRegistry = workingRegistry;
+        // Deduplicate newly spawned entities colliding on canonicalName with existing active entities
+        const activeNameToId = new Map<string, string>();
+        for (const existingEnt of this.store.listEntities({ lifecycle: "active" })) {
+          if (existingEnt.canonicalName.trim()) {
+            activeNameToId.set(
+              `${existingEnt.type}::${existingEnt.canonicalName.trim()}`,
+              existingEnt.id,
+            );
+          }
+        }
+        const dupIdRemap = new Map<string, string>();
+        newEntities = [];
+        for (const ent of generated.newEntities) {
+          const dupKey = `${ent.type}::${ent.canonicalName.trim()}`;
+          const existingId = activeNameToId.get(dupKey);
+          if (existingId && existingId !== ent.id) {
+            dupIdRemap.set(ent.id, existingId);
+            continue;
+          }
+          newEntities.push(ent);
+          if (ent.canonicalName.trim()) {
+            activeNameToId.set(dupKey, ent.id);
+          }
+        }
+        if (dupIdRemap.size > 0 && stampedArc.requiredDeltas) {
+          for (const d of stampedArc.requiredDeltas) {
+            if (dupIdRemap.has(d.subjectId)) {
+              d.subjectId = dupIdRemap.get(d.subjectId)!;
+            }
+            if (d.objectId && dupIdRemap.has(d.objectId)) {
+              d.objectId = dupIdRemap.get(d.objectId)!;
+            }
+          }
+        }
+        newStages = generated.newStages;
+        newForeshadowing = generated.newForeshadowing;
+
+        // Incremental SlotGate for rolling arc
+        this.transitionStage(run, "SLOT_GATING");
+        const span = stampedArc.chapterRange[1] - stampedArc.chapterRange[0] + 1;
+        const hardDeltas = (stampedArc.requiredDeltas ?? []).filter(
+          (d) => d.irreversibility !== "elastic",
+        );
+        const minExpectedDay = Math.max(
+          planningSnapshot.currentStoryTime?.day ?? 1,
+          precedingArcsInVol[precedingArcsInVol.length - 1]?.timeSpanBudget
+            ?.expectedEndDay ?? 1,
+        );
+        const checks = [
+          {
+            slotId: "arc_span_and_deltas",
+            label: `幕长与变化量 (${startCh}..${endCh})`,
+            passed:
+              span >= 3 &&
+              span <= maxChaptersPerArc &&
+              (stampedArc.requiredDeltas?.length ?? 0) >= span &&
+              hardDeltas.length >= Math.ceil(span * 0.6),
+            detail: `章数=${span}，requiredDeltas=${stampedArc.requiredDeltas?.length ?? 0}（不可逆/信息差=${hardDeltas.length}）`,
+          },
+          {
+            slotId: "arc_time_continuity",
+            label: "幕时间预算连续性",
+            passed:
+              Boolean(stampedArc.timeSpanBudget) &&
+              stampedArc.timeSpanBudget!.expectedStartDay >= minExpectedDay &&
+              stampedArc.timeSpanBudget!.expectedEndDay >=
+                stampedArc.timeSpanBudget!.expectedStartDay,
+            detail: `预算 Day ${stampedArc.timeSpanBudget?.expectedStartDay ?? "?"}..${stampedArc.timeSpanBudget?.expectedEndDay ?? "?"}（下限 Day ${minExpectedDay}）`,
+          },
+          {
+            slotId: "arc_no_deceased",
+            label: "亡者禁入校验",
+            passed:
+              !newEntities.some((e) => deceasedSet.has(e.id)) &&
+              !(stampedArc.requiredDeltas ?? []).some((d) =>
+                deceasedSet.has(d.subjectId),
+              ),
+            detail: "不得在幕规划中复活已死亡实体",
+          },
+          {
+            slotId: "arc_carryover",
+            label: "上幕未完成变化结转",
+            passed:
+              planningSnapshot.carryoverDeltas.length === 0 ||
+              planningSnapshot.carryoverDeltas.every((cd) =>
+                (stampedArc!.requiredDeltas ?? []).some(
+                  (d) =>
+                    d.id === cd.id ||
+                    (d.subjectId === cd.subjectId &&
+                      d.dimension === cd.dimension),
+                ),
+              ),
+            detail: `待结转 ${planningSnapshot.carryoverDeltas.length} 条`,
+          },
+        ];
+        const missingSlotIds = checks
+          .filter((c) => !c.passed)
+          .map((c) => c.slotId);
+        run.slotGateReport = {
+          passed: missingSlotIds.length === 0,
+          checks,
+          missingSlotIds,
+        };
+        this.store.saveBlueprintRun(run);
+        if (missingSlotIds.length === 0) {
+          break;
+        }
+        repairFeedback = checks
+          .filter((c) => !c.passed)
+          .map((c) => `${c.label}: ${c.detail}`);
+        if (attempt === 3) {
+          throw new Error(
+            `卷内滚幕门禁连续 3 轮未通过：${repairFeedback.join("；")}`,
+          );
+        }
+      }
+
+      if (!stampedArc || !nextRegistry) {
+        throw new Error("卷内滚幕未产出有效 ArcPlan");
+      }
+
+      const stageEntitiesFromNewStages = newStages.map((s) => ({
+        id: s.entityId,
+        type: "location" as const,
+        canonicalName: s.name,
+        aliases: [],
+        tier: "supporting" as const,
+        lifecycle: "active" as const,
+        scopeVolume: targetVolume.volumeNumber,
+        firstSeenChapter: startCh,
+        lastSeenChapter: startCh,
+        briefCard: `${s.name}（${s.category}）：${s.sensoryDetails.join("、")}`,
+      }));
+
+      const draft: CrystallizedBlueprintDraft = {
+        effectiveFromChapter: startCh,
+        authorProfile: {
+          ...authorProfile,
+          stageCatalog: [...(authorProfile.stageCatalog ?? []), ...newStages],
+        },
+        constitution,
+        facetRegistry,
+        bookRoadmap,
+        volumePlans: [],
+        arcPlans: [stampedArc],
+        seedEntities: [...newEntities, ...stageEntitiesFromNewStages],
+        seedFacts: [],
+        seedForeshadowing: newForeshadowing,
+        seedWikiPages: [],
+      };
+
+      // Enrich planning snapshot with newly added arc entities/stages so DryRunChecker v2 recognizes them
+      const enrichedSnapshot: PlanningCanonSnapshot = {
+        ...planningSnapshot,
+        activeEntities: [
+          ...planningSnapshot.activeEntities,
+          ...newEntities.map((e) => ({
+            id: e.id,
+            canonicalName: e.canonicalName,
+            type: e.type,
+            tier: e.tier,
+            lifecycle: e.lifecycle,
+            scopeVolume: e.scopeVolume,
+            briefCard: e.briefCard,
+          })),
+        ],
+        activeStages: [...planningSnapshot.activeStages, ...newStages],
+      };
+
+      this.stagedRegistries.set(run.runId, nextRegistry);
+      await this.runDryOutlineGate(
+        run,
+        draft,
+        template.templateId,
+        this.config.genesis?.maxConsecutiveSameStage ?? 2,
+        signal,
+        {
+          targetArcs: [stampedArc],
+          planningSnapshot: enrichedSnapshot,
+          outlineRegistry: nextRegistry,
+          volumePlan: targetVolume,
+          enforceArcDeltaAllocation: true,
+        },
+      );
+
+      run.crystallizedDraft = draft;
+      this.transitionStage(run, "COMMITTING_BLUEPRINT");
+      const finalRegistry = this.stagedRegistries.get(run.runId) ?? nextRegistry;
+      const committed = this.store.commitBlueprintRun(run.runId, draft, {
+        outlineRegistry: finalRegistry,
+      });
+      this.stagedRegistries.delete(run.runId);
+
+      // Persist newly added stages into author_profile.stageCatalog without touching other profile fields
+      if (newStages.length > 0) {
+        const freshProfile = this.store.getAuthorProfile();
+        if (freshProfile) {
+          const existingStageIds = new Set(
+            (freshProfile.stageCatalog ?? []).map((s) => s.entityId),
+          );
+          const additions = newStages.filter(
+            (s) => !existingStageIds.has(s.entityId),
+          );
+          if (additions.length > 0) {
+            this.store.setSingleton(
+              "author_profile",
+              {
+                ...freshProfile,
+                stageCatalog: [...(freshProfile.stageCatalog ?? []), ...additions],
+              },
+              startCh,
+            );
+          }
+        }
+      }
+
+      const outboxSyncedCount = this.config.workspace.autoMaterializeOutbox
+        ? this.outboxProjector.flushOutbox()
+        : 0;
+      this.eventBus.emit({
+        type: "canon.committed",
+        commitKind: "blueprint",
+        runId: committed.runId,
+        asOfChapter: this.store.getLatestCommittedChapterNumber(),
+        outboxSyncedCount,
+        timestamp: Date.now(),
+      });
+      return committed;
+    } catch (err) {
+      this.stagedRegistries.delete(run.runId);
+      if (signal?.aborted) {
+        this.transitionStage(run, "PAUSED");
+        return run;
+      }
+      run.lastError = err instanceof Error ? err.message : String(err);
+      this.transitionStage(run, "ABORTED");
+      throw err;
+    }
+  }
+
+  /**
+   * v7.5 (3.1) + v8 (Plan A): Starts an Inter-Volume Fractal Genesis run to plan Volume V+1
    * based on Volume V's Balance Sheet, awakened LongArcVault hooks, and anti-repetition archetype blacklist.
    */
   async startNextVolumeGenesis(
@@ -1566,6 +2736,7 @@ export class BlueprintStateMachine {
       interactionMode?: GenesisInteractionMode;
       blueprintDepth?: BlueprintDepthMode;
       creativeLiberty?: CreativeLibertyLevel;
+      volumeSkillIds?: string[];
     },
     signal?: AbortSignal,
   ): Promise<{
@@ -1575,8 +2746,40 @@ export class BlueprintStateMachine {
     const balanceSheet = this.buildVolumeBalanceSheet(
       options.completedVolumeNumber,
     );
+    const roadmap = this.store.getBookRoadmap();
+    const nextVolStart = balanceSheet.completedChapterRange[1] + 1;
+    const targetPhase =
+      roadmap?.phases.find(
+        (p) =>
+          p.phaseIndex === balanceSheet.nextVolumeNumber ||
+          (nextVolStart >= p.estimatedChapterSpan[0] &&
+            nextVolStart <= p.estimatedChapterSpan[1]),
+      ) ?? roadmap?.phases[balanceSheet.nextVolumeNumber - 1];
+    const futureReservedPhases = (roadmap?.phases ?? []).filter(
+      (p) => targetPhase && p.phaseIndex > targetPhase.phaseIndex,
+    );
+
     const seedLines = [
       `【分形跨卷立项 · 规划第 ${balanceSheet.nextVolumeNumber} 卷（承接第 ${balanceSheet.completedVolumeNumber} 卷 Ch.${balanceSheet.completedChapterRange[0]}..${balanceSheet.completedChapterRange[1]}）】`,
+      ...(roadmap
+        ? [
+            `全书宏观母题与终局灯塔：母题「${roadmap.coreTheme}」｜终局愿景「${roadmap.endgameVision}」`,
+          ]
+        : []),
+      ...(targetPhase
+        ? [
+            `【全书宏观灯塔硬锚点 (BookRoadmap Phase ${targetPhase.phaseIndex}，author_given 不可偏离!)】：本卷所有提案与世界观必须严格紧扣《${targetPhase.title}》（预估 Ch.${targetPhase.estimatedChapterSpan[0]}..${targetPhase.estimatedChapterSpan[1]}，约 ${targetPhase.estimatedTimeSpanDays ?? "按卷预算"} 天）｜核心阶段目标：${targetPhase.thematicGoal}｜尺度上限：${targetPhase.scaleLimitNote}${
+              targetPhase.milestoneDeltas?.length
+                ? `｜阶段关键里程碑：${targetPhase.milestoneDeltas.map((d) => `${d.subjectId}:${d.fromState}->${d.toState}`).join("；")}`
+                : ""
+            }`,
+          ]
+        : []),
+      ...(futureReservedPhases.length > 0
+        ? [
+            `【后续远期卷预留题材与舞台（本卷严禁提前透支或撞车！）】：${futureReservedPhases.map((p) => `Phase ${p.phaseIndex}《${p.title}》`).join("；")}`,
+          ]
+        : []),
       ...(options.authorNextVolumeDirection?.trim()
         ? [`作者对新一卷的方向指示：${options.authorNextVolumeDirection.trim()}`]
         : []),
@@ -1607,12 +2810,13 @@ export class BlueprintStateMachine {
     const run = await this.startRun(
       {
         mode: "inter_volume_genesis",
-        triggerSource: "author",
+        triggerSource: "volume_boundary",
         initialInput: seedLines.join("\n"),
         interactionMode: options.interactionMode ?? "proposal_first",
         blueprintDepth: options.blueprintDepth ?? "auto",
         creativeLiberty: options.creativeLiberty ?? "expansive",
         templateId: this.store.getAuthorProfile()?.templateId,
+        skillIds: options.volumeSkillIds,
       },
       signal,
     );

@@ -3,9 +3,13 @@ import type {
   ChapterOutlineCard,
   DryRunOutlineReport,
   DryRunViolation,
+  FacetDefinition,
   GenreBeatTemplate,
   MotifBudgetItem,
+  OutlineRegistry,
   StageRotationPolicy,
+  StateDeltaSpec,
+  VolumePlan,
 } from "../domain/index.js";
 
 function parseCalendarMonth(label?: string): number | undefined {
@@ -63,6 +67,23 @@ export function checkOutlineDryRun(
     motifBudget?: MotifBudgetItem[];
     leadEntityIds?: string[];
     unintroducedCharacterIds?: string[];
+    /** v8 structural checks (DryRunChecker v2) */
+    knownEntityIds?: Set<string>;
+    knownStageIds?: Set<string>;
+    deceasedEntityIds?: Set<string>;
+    facetRegistry?: FacetDefinition[];
+    outlineRegistry?: OutlineRegistry;
+    carryoverDeltas?: StateDeltaSpec[];
+    volumePlan?: VolumePlan;
+    enforceArcDeltaAllocation?: boolean;
+    /** Optional committed/earlier chapter titles to prevent cross-arc duplicate working titles */
+    existingWorkingTitles?: Set<string>;
+    /** Optional genre-agnostic stageId -> zoneGroup map; activates spatial reachability checks only when >= 2 zones exist */
+    stageZoneMap?: Map<string, string>;
+    /** Optional protagonist entityId for parallel_cutaway exclusion & isolated zone travel checks */
+    protagonistEntityId?: string;
+    /** Optional starting zoneGroup of protagonist before sortedCards[0] */
+    initialProtagonistZone?: string;
   },
 ): DryRunOutlineReport {
   const violations: DryRunViolation[] = [];
@@ -672,6 +693,370 @@ export function checkOutlineDryRun(
         severity: "blocker",
         message: `全卷收官排片仍有 ${stillMissing.length} 名建档活跃角色全程未安排出场（${stillMissing.slice(0, 8).join(", ")}），请将其自然编排进本幕章卡中实现全员 100% 轮换覆盖！`,
       });
+    }
+  }
+
+  // =========================================================================
+  // v8 Structural Consistency Checks (DryRunChecker v2)
+  // =========================================================================
+
+  // v8-1. Exact chapter coverage across targetArcs (no missing / duplicate / out-of-range chapters)
+  if (arcs.length > 0) {
+    const expectedChapters = new Set<number>();
+    for (const arc of arcs) {
+      for (let ch = arc.chapterRange[0]; ch <= arc.chapterRange[1]; ch++) {
+        expectedChapters.add(ch);
+      }
+    }
+    const seenChapters = new Map<number, number>();
+    for (const card of sortedCards) {
+      seenChapters.set(
+        card.chapterNumber,
+        (seenChapters.get(card.chapterNumber) ?? 0) + 1,
+      );
+    }
+    const missingChapters = Array.from(expectedChapters)
+      .filter((ch) => !seenChapters.has(ch))
+      .sort((a, b) => a - b);
+    const duplicateChapters = Array.from(seenChapters.entries())
+      .filter(([, count]) => count > 1)
+      .map(([ch]) => ch)
+      .sort((a, b) => a - b);
+    const outOfRangeChapters = Array.from(seenChapters.keys())
+      .filter((ch) => !expectedChapters.has(ch))
+      .sort((a, b) => a - b);
+
+    if (
+      missingChapters.length > 0 ||
+      duplicateChapters.length > 0 ||
+      outOfRangeChapters.length > 0
+    ) {
+      const parts: string[] = [];
+      if (missingChapters.length > 0) {
+        parts.push(`缺失章号 [${missingChapters.join(", ")}]`);
+      }
+      if (duplicateChapters.length > 0) {
+        parts.push(`重复章号 [${duplicateChapters.join(", ")}]`);
+      }
+      if (outOfRangeChapters.length > 0) {
+        parts.push(`越界章号 [${outOfRangeChapters.join(", ")}]`);
+      }
+      violations.push({
+        ruleId: "CARD_CHAPTER_COVERAGE",
+        severity: "blocker",
+        message: `大纲章卡章节覆盖不完整：${parts.join("；")}，必须严格覆盖 targetArcs 全部章号`,
+      });
+    }
+  }
+
+  // v8-2. Foreign-key & deceased-character guard
+  const knownEntityIds = options?.knownEntityIds;
+  const knownStageIds = options?.knownStageIds;
+  const deceasedIds = options?.deceasedEntityIds;
+  if (knownEntityIds || knownStageIds || deceasedIds) {
+    for (const card of sortedCards) {
+      if (knownStageIds && knownStageIds.size > 0 && !knownStageIds.has(card.stageId)) {
+        violations.push({
+          ruleId: "ENTITY_AND_STAGE_FOREIGN_KEY",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章引用了未注册的舞台 ID "${card.stageId}"`,
+        });
+      }
+      const castRefs = Array.from(
+        new Set([
+          ...(card.participantIds ?? []),
+          ...(card.focusCastIds ?? []),
+          ...(card.povConfig?.povEntityId ? [card.povConfig.povEntityId] : []),
+        ]),
+      );
+      for (const cid of castRefs) {
+        if (deceasedIds?.has(cid)) {
+          violations.push({
+            ruleId: "ENTITY_AND_STAGE_FOREIGN_KEY",
+            chapterNumber: card.chapterNumber,
+            arcId: card.arcId,
+            severity: "blocker",
+            message: `第 ${card.chapterNumber} 章将已死亡/已淘汰角色 "${cid}" 排入出场阵容，严禁亡者复活`,
+          });
+        } else if (knownEntityIds && knownEntityIds.size > 0 && !knownEntityIds.has(cid)) {
+          violations.push({
+            ruleId: "ENTITY_AND_STAGE_FOREIGN_KEY",
+            chapterNumber: card.chapterNumber,
+            arcId: card.arcId,
+            severity: "blocker",
+            message: `第 ${card.chapterNumber} 章引用了未建档角色 ID "${cid}"，必须仅使用已知实体 ID`,
+          });
+        }
+      }
+      for (const delta of card.plannedDeltas ?? []) {
+        if (deceasedIds?.has(delta.subjectId)) {
+          violations.push({
+            ruleId: "ENTITY_AND_STAGE_FOREIGN_KEY",
+            chapterNumber: card.chapterNumber,
+            arcId: card.arcId,
+            severity: "blocker",
+            message: `第 ${card.chapterNumber} 章 Delta "${delta.id}" 以已死亡实体 "${delta.subjectId}" 为主体`,
+          });
+        }
+      }
+    }
+  }
+
+  // v8-3. Facet enum legality & ordered state continuity
+  if (options?.facetRegistry && options.facetRegistry.length > 0) {
+    const facetsByKey = new Map(
+      options.facetRegistry.map((f) => [f.facetKey, f]),
+    );
+    const lastFacetStateByKey = new Map<string, { state: string; chapter: number }>();
+
+    for (const card of sortedCards) {
+      for (const delta of card.plannedDeltas ?? []) {
+        if (delta.dimension !== "facet" || !delta.facetKey) continue;
+        const facet = facetsByKey.get(delta.facetKey);
+        if (!facet) {
+          violations.push({
+            ruleId: "DELTA_STATE_CHAIN_AND_FACET_ENUM",
+            chapterNumber: card.chapterNumber,
+            arcId: card.arcId,
+            severity: "blocker",
+            message: `第 ${card.chapterNumber} 章 Delta "${delta.id}" 引用了未在 FacetRegistry 注册的 facetKey "${delta.facetKey}"`,
+          });
+          continue;
+        }
+        if (
+          facet.valueType === "ordered_enum" &&
+          Array.isArray(facet.orderedValues) &&
+          facet.orderedValues.length > 0
+        ) {
+          const validSet = new Set(facet.orderedValues);
+          if (!validSet.has(delta.fromState) || !validSet.has(delta.toState)) {
+            violations.push({
+              ruleId: "DELTA_STATE_CHAIN_AND_FACET_ENUM",
+              chapterNumber: card.chapterNumber,
+              arcId: card.arcId,
+              severity: "blocker",
+              message: `第 ${card.chapterNumber} 章 Facet "${delta.facetKey}" 状态 "${delta.fromState} -> ${delta.toState}" 越界，合法有序档位仅限：[${facet.orderedValues.join(", ")}]`,
+            });
+          } else {
+            const chainKey = `${delta.subjectId}::${delta.objectId ?? ""}::${delta.facetKey}`;
+            const prev = lastFacetStateByKey.get(chainKey);
+            if (prev && prev.state !== delta.fromState) {
+              violations.push({
+                ruleId: "DELTA_STATE_CHAIN_AND_FACET_ENUM",
+                chapterNumber: card.chapterNumber,
+                arcId: card.arcId,
+                severity: "warning",
+                message: `第 ${card.chapterNumber} 章 Facet "${delta.facetKey}" (${delta.subjectId}) fromState="${delta.fromState}" 与第 ${prev.chapter} 章终点 "${prev.state}" 不衔接`,
+              });
+            }
+            lastFacetStateByKey.set(chainKey, {
+              state: delta.toState,
+              chapter: card.chapterNumber,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // v8-4. Arc requiredDeltas + carryoverDeltas allocation check
+  if (options?.enforceArcDeltaAllocation) {
+    const allCardDeltaIds = new Set<string>(
+      sortedCards.flatMap((c) => (c.plannedDeltas ?? []).map((d) => d.id)),
+    );
+    const allCardDeltaSignatures = new Set<string>(
+      sortedCards.flatMap((c) =>
+        (c.plannedDeltas ?? []).map(
+          (d) => `${d.subjectId}::${d.dimension}::${d.facetKey ?? ""}`,
+        ),
+      ),
+    );
+    for (const arc of arcs) {
+      const hardReqs = (arc.requiredDeltas ?? []).filter(
+        (d) => d.irreversibility !== "elastic",
+      );
+      const unallocated = hardReqs.filter(
+        (d) =>
+          !allCardDeltaIds.has(d.id) &&
+          !allCardDeltaSignatures.has(
+            `${d.subjectId}::${d.dimension}::${d.facetKey ?? ""}`,
+          ),
+      );
+      if (hardReqs.length > 0 && unallocated.length > Math.floor(hardReqs.length * 0.35)) {
+        violations.push({
+          ruleId: "ARC_REQUIRED_DELTA_ALLOCATION",
+          arcId: arc.arcId,
+          severity: "blocker",
+          message: `幕 "${arc.title}" 有 ${unallocated.length}/${hardReqs.length} 条硬性 requiredDeltas 未分配进任何章卡（示例：${unallocated.slice(0, 4).map((d) => d.id).join(", ")}）`,
+        });
+      }
+    }
+    for (const carry of options.carryoverDeltas ?? []) {
+      const covered =
+        allCardDeltaIds.has(carry.id) ||
+        allCardDeltaSignatures.has(
+          `${carry.subjectId}::${carry.dimension}::${carry.facetKey ?? ""}`,
+        );
+      if (!covered) {
+        violations.push({
+          ruleId: "ARC_REQUIRED_DELTA_ALLOCATION",
+          severity: "blocker",
+          message: `上幕未完成的结转变化 carryoverDelta "${carry.id}" (${carry.subjectId}: ${carry.fromState} -> ${carry.toState}) 未被分配进本幕章卡`,
+        });
+      }
+    }
+  }
+
+  // v8-5. Cross-arc controlled revealTopicKey & setpieceKey dedup against OutlineRegistry
+  if (options?.outlineRegistry) {
+    const confirmedReveals = new Set(
+      options.outlineRegistry.revealTopics
+        .filter((t) => t.status === "confirmed" || t.status === "metabolized")
+        .map((t) => t.topicKey),
+    );
+    const currentVolNum = options.volumePlan?.volumeNumber ?? arcs[0]?.volumeNumber;
+    const usedVolSetpieces = new Set(
+      options.outlineRegistry.setpieces
+        .filter(
+          (s) =>
+            currentVolNum !== undefined &&
+            s.volumeNumber === currentVolNum &&
+            s.chapterNumber !== undefined &&
+            s.chapterNumber < (sortedCards[0]?.chapterNumber ?? 1),
+        )
+        .map((s) => s.setpieceKey),
+    );
+
+    for (const card of sortedCards) {
+      if (card.revealTopicKey && confirmedReveals.has(card.revealTopicKey)) {
+        violations.push({
+          ruleId: "CONTROLLED_KEY_CROSS_ARC_DEDUP",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章重复排演已在前文确认的揭示议题 "${card.revealTopicKey}"`,
+        });
+      }
+      if (card.setpieceKey && usedVolSetpieces.has(card.setpieceKey)) {
+        violations.push({
+          ruleId: "CONTROLLED_KEY_CROSS_ARC_DEDUP",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章重复使用本卷已演过的大型场面 "${card.setpieceKey}"`,
+        });
+      }
+    }
+  }
+
+  // v8-6. Volume time horizon upper-bound guard
+  if (options?.volumePlan?.timeSpanBudget) {
+    const volEndDay = options.volumePlan.timeSpanBudget.expectedEndDay;
+    const maxAllowedDay = Math.ceil(volEndDay * 1.35) + 14;
+    for (const card of sortedCards) {
+      const d = card.targetStoryTime?.day;
+      if (typeof d === "number" && d > maxAllowedDay) {
+        violations.push({
+          ruleId: "VOLUME_HORIZON_AND_MILESTONE_BOUND",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章时间坐标 Day ${d} 严重超出第 ${options.volumePlan.volumeNumber} 卷预算终点 Day ${volEndDay}（允许上限 Day ${maxAllowedDay}）`,
+        });
+        break;
+      }
+    }
+  }
+
+  // v8-7. Cross-chapter duplicate workingTitle guard
+  const seenTitles = new Set<string>(
+    Array.from(options?.existingWorkingTitles ?? []).map((t) => t.trim()),
+  );
+  for (const card of sortedCards) {
+    const normTitle = (card.workingTitle ?? "").trim();
+    if (!normTitle) continue;
+    if (seenTitles.has(normTitle)) {
+      violations.push({
+        ruleId: "DUPLICATE_WORKING_TITLE",
+        chapterNumber: card.chapterNumber,
+        arcId: card.arcId,
+        severity: "blocker",
+        message: `第 ${card.chapterNumber} 章暂定章名《${normTitle}》与前文已有章名完全重名，必须更换更具辨识度的新章名`,
+      });
+    } else {
+      seenTitles.add(normTitle);
+    }
+  }
+
+  // v8-8. Parallel cutaway protagonist leak & optional genre-agnostic isolated zoneGroup reachability
+  const protagonistId = options?.protagonistEntityId;
+  const stageZoneMap = options?.stageZoneMap;
+  const distinctZones = stageZoneMap
+    ? new Set(Array.from(stageZoneMap.values()).filter(Boolean))
+    : new Set<string>();
+  const enforceZoneIsolation = Boolean(protagonistId && distinctZones.size >= 2);
+  let lastProtagonistZone = options?.initialProtagonistZone;
+  let prevProtagonistHadLocationDelta = false;
+
+  for (const card of sortedCards) {
+    const isParallel = card.povConfig?.povMode === "parallel_cutaway";
+    const participants = new Set<string>([
+      ...(card.participantIds ?? []),
+      ...(card.focusCastIds ?? []),
+    ]);
+    const currZone = stageZoneMap?.get(card.stageId);
+    if (
+      isParallel &&
+      protagonistId &&
+      card.povConfig?.povEntityId &&
+      card.povConfig.povEntityId !== protagonistId &&
+      participants.has(protagonistId)
+    ) {
+      const isCrossZoneLeak = Boolean(
+        enforceZoneIsolation &&
+          currZone &&
+          lastProtagonistZone &&
+          currZone !== lastProtagonistZone,
+      );
+      violations.push({
+        ruleId: "PARALLEL_CUTAWAY_PROTAGONIST_LEAK",
+        chapterNumber: card.chapterNumber,
+        arcId: card.arcId,
+        severity: isCrossZoneLeak ? "blocker" : "warning",
+        message: isCrossZoneLeak
+          ? `第 ${card.chapterNumber} 章为跨隔离域平行视角切镜 (parallel_cutaway, ${lastProtagonistZone} -> ${currZone})，严禁把主角 "${protagonistId}" 塞进 participantIds 造成物理瞬移穿帮`
+          : `第 ${card.chapterNumber} 章主角 "${protagonistId}" 在场，若借他人视角观察请将 povMode 改为 "co_lead"（parallel_cutaway 仅用于主角不在场的平行切镜）`,
+      });
+    }
+
+    if (
+      enforceZoneIsolation &&
+      protagonistId &&
+      !isParallel &&
+      participants.has(protagonistId)
+    ) {
+      const hasLocationDelta = (card.plannedDeltas ?? []).some(
+        (d) =>
+          d.dimension === "location" &&
+          (d.subjectId === protagonistId || d.objectId === protagonistId),
+      );
+      if (currZone) {
+        if (lastProtagonistZone && currZone !== lastProtagonistZone) {
+          if (!hasLocationDelta && !prevProtagonistHadLocationDelta) {
+            violations.push({
+              ruleId: "ISOLATED_ZONE_TELEPORT",
+              chapterNumber: card.chapterNumber,
+              arcId: card.arcId,
+              severity: "blocker",
+              message: `第 ${card.chapterNumber} 章主角从隔离域 "${lastProtagonistZone}" 突然切换至 "${currZone}"（舞台 ${card.stageId}），且本章与前一章均没有任何针对主角的 location 迁移 Delta（入界/撤离/跨区转移），判定为空间瞬移穿帮`,
+            });
+          }
+        }
+        lastProtagonistZone = currZone;
+      }
+      prevProtagonistHadLocationDelta = hasLocationDelta;
     }
   }
 

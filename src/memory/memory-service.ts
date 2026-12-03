@@ -152,6 +152,14 @@ export class MemoryService implements MemoryQueryFacade {
     return this.store.getPendingDiegeticBridges();
   }
 
+  getOutlineRegistry() {
+    return this.store.getOutlineRegistry();
+  }
+
+  getArcReconciliations() {
+    return this.store.getArcReconciliations();
+  }
+
   /**
    * Scoped semantic + FTS5 hybrid search across Tier A (default) or Tier B (prose chunks).
    */

@@ -66,7 +66,14 @@ export class AgentRuntimeInvoker {
           undefined,
           options.executionOverrides,
         );
-        if (baseResolved.profile.thinkingLevel === "high") {
+        const isPlanningRole =
+          options.role === "crystallizer" ||
+          options.role === "outlinePlanner" ||
+          options.role === "director" ||
+          options.role === "canonReAuditor";
+        const allowDowngrade =
+          baseResolved.profile.allowFallbackDowngrade ?? !isPlanningRole;
+        if (allowDowngrade && baseResolved.profile.thinkingLevel === "high") {
           const downgradedModelId = /-high$/i.test(baseResolved.model.id)
             ? baseResolved.model.id.replace(/-high$/i, "-medium")
             : undefined;
@@ -151,11 +158,11 @@ export class AgentRuntimeInvoker {
       if (agent.state.errorMessage) {
         const errMsg = agent.state.errorMessage;
         const isTransient =
-          /Connection error|ETIMEDOUT|ECONNRESET|EAI_AGAIN|fetch failed|502|503|504|429|rate limit|Response incomplete|interrupted|socket hang up|Premature close|other side closed|terminated/i.test(
+          /Connection error|ETIMEDOUT|ECONNRESET|EAI_AGAIN|fetch failed|502|503|504|429|rate limit|Response incomplete|Stream ended without finish_reason|interrupted|socket hang up|Premature close|other side closed|terminated/i.test(
             errMsg,
           );
         const isTimeoutInterruption =
-          /Response incomplete|interrupted|ETIMEDOUT|504|Premature close|terminated/i.test(
+          /Response incomplete|Stream ended without finish_reason|interrupted|ETIMEDOUT|504|Premature close|terminated/i.test(
             errMsg,
           );
         if (isTransient && attempt < maxAttempts) {
@@ -207,6 +214,10 @@ export class AgentRuntimeInvoker {
     onStream?: RoleStreamObserver;
     onUsage?: RoleUsageListener;
     maxJsonAttempts?: number;
+    /** Optional runtime schema validator (e.g. pi-schema). Rejections trigger targeted self-repair instead of silent fallback defaults. */
+    validate?: (
+      parsed: unknown,
+    ) => { ok: true; value: T } | { ok: false; errors: string[] };
   }): Promise<T> {
     const maxJsonAttempts = options.maxJsonAttempts ?? 3;
     let lastError: unknown;
@@ -218,14 +229,24 @@ export class AgentRuntimeInvoker {
         userPrompt: currentPrompt,
       });
       try {
-        return extractStructuredJson<T>(raw, options.role);
+        const parsed = extractStructuredJson<T>(raw, options.role);
+        if (options.validate) {
+          const checked = options.validate(parsed);
+          if (!checked.ok) {
+            throw new Error(
+              `Schema 校验失败：\n${checked.errors.map((e) => `- ${e}`).join("\n")}`,
+            );
+          }
+          return checked.value;
+        }
+        return parsed;
       } catch (err) {
         lastError = err;
         if (attempt >= maxJsonAttempts || options.signal?.aborted) {
           throw err;
         }
         const msg = err instanceof Error ? err.message : String(err);
-        currentPrompt = `${options.userPrompt}\n\n[系统格式纠正] 上一次输出的 JSON 解析失败（${msg}）。请务必输出**单行紧凑无缩进**（minified，不要换行缩进空格）的严格合法 JSON，精简冗长说明以免触发长度截断：不要省略逗号、不要留尾随逗号、字符串值内部引用请使用中文弯引号“”或转义 \\" 。`;
+        currentPrompt = `${options.userPrompt}\n\n[系统结构契约纠错 #${attempt}] 上一次输出未通过 JSON 解析或 Schema 硬校验：\n${msg}\n请严格按字段名、类型与枚举值修复以上错误，并输出**单行紧凑无缩进**的严格合法 JSON（禁止省略必填字段、禁止自造枚举、字符串内引用请用中文弯引号“”）。`;
       }
     }
 

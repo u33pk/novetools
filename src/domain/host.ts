@@ -11,6 +11,7 @@ import type {
 import type {
   ActiveIndexSnapshot,
   ArcPlan,
+  ArcReconciliationReport,
   ArcSummaryRecord,
   AuthorProfile,
   BookRoadmap,
@@ -20,6 +21,7 @@ import type {
   EntityRecord,
   FacetDefinition,
   ForeshadowingRecord,
+  OutlineRegistry,
   TemporalFactRecord,
   TimelineEventRecord,
   VolumePlan,
@@ -42,6 +44,7 @@ import type {
   DreamingRunRecord,
   DreamingRunStage,
   GenesisInteractionMode,
+  VolumeBalanceSheet,
 } from "./pipeline.js";
 
 // ============================================================================
@@ -162,6 +165,8 @@ export interface BlueprintControllerFacade {
     blueprintDepth?: BlueprintDepthMode;
     creativeLiberty?: CreativeLibertyLevel;
     templateId?: string;
+    /** Optional explicit book-level Genre Craft Skill IDs (overrides/pins LLM catalog selection) */
+    skillIds?: string[];
   }): Promise<BlueprintRunRecord>;
   selectPitch(
     runId: string,
@@ -184,7 +189,25 @@ export interface BlueprintControllerFacade {
     choice: ConflictResolutionChoice,
   ): Promise<BlueprintRunRecord>;
   approveAndCommit(runId: string): Promise<BlueprintRunRecord>;
+  resumeFromDryRun(runId: string): Promise<BlueprintRunRecord>;
   abortRun(runId: string): Promise<BlueprintRunRecord>;
+  planNextArcInVolume(options?: {
+    volumeNumber?: number;
+    authorHint?: string;
+    triggerSource?: BlueprintTriggerSource;
+  }): Promise<BlueprintRunRecord>;
+  startNextVolumeGenesis(options: {
+    completedVolumeNumber: number;
+    authorNextVolumeDirection?: string;
+    interactionMode?: GenesisInteractionMode;
+    blueprintDepth?: BlueprintDepthMode;
+    creativeLiberty?: CreativeLibertyLevel;
+    /** Optional volume-scoped Genre Craft Skill IDs for the newly opened volume */
+    volumeSkillIds?: string[];
+  }): Promise<{
+    balanceSheet: VolumeBalanceSheet;
+    run: BlueprintRunRecord;
+  }>;
   getRun(runId: string): BlueprintRunRecord | undefined;
   getActiveRun(): BlueprintRunRecord | undefined;
   listRuns(): BlueprintRunRecord[];
@@ -262,6 +285,8 @@ export interface MemoryQueryFacade {
   listWikiPages(): WikiPageRecord[];
   getScaleAlerts(): string[];
   getPendingDiegeticBridges(): string[];
+  getOutlineRegistry(): OutlineRegistry | undefined;
+  getArcReconciliations(): ArcReconciliationReport[];
 }
 
 export interface WorkspaceSyncFacade {

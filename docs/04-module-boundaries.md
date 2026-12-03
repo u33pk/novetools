@@ -8,9 +8,10 @@
 
 ```text
 src/
-├── domain/        # 纯类型契约：五层记忆结构、StateDelta、三轨契约、AuthorProfile/Roadmap、FacetRegistry、ChapterBrief、配置与 IPC 契约（零外部依赖）
-├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包（romance_v1 / general_ensemble_v1 / dialectic_arena_v1）、ComplexityTriage、GenesisSlotGate、ArcSizer、TimeBudget/Drift、DryRunChecker（支持 rotating_locations 与 anchored_arena 双舞台策略）、动作/舞台/意象冷却
-├── storage/       # SQLite WAL 持久化（sqlite-store）、纯函数规范化（entity-normalizer）、跨表 ACID 提交协调器（commit-coordinator）、Outbox 文件投影
+├── domain/        # 纯类型契约：五层记忆结构、StateDelta、三轨契约、AuthorProfile/Roadmap、FacetRegistry、GenreSkill 契约、ChapterBrief、配置与 IPC 契约（零外部依赖）
+├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包、ComplexityTriage、GenesisSlotGate、ArcSizer、TimeBudget/Drift、pi-schema 运行时硬校验（outline-schemas）、宿主受控注册表（registry）、幕末确定性对账（reconciler）、DryRunChecker v2（含隔离域防瞬移/跨章重名/外键/枚举硬检）
+├── skills/        # 按需题材工艺 Skill 加载器（GenreSkillRegistry）：零外部依赖解析 `skills/genres/<id>/SKILL.md` 及 `.nove/skills/genres/` 覆盖，按 genesis/planning/writing/audit 四阶段切片编译并强制 Token 与组合上限
+├── storage/       # SQLite WAL 持久化（sqlite-store，含 entities.gender/scope_volume 迁移）、纯函数规范化（entity-normalizer）、跨表 ACID 提交协调器（commit-coordinator，含同名去重与 chapter_run.memoryProposal 持久化）、Outbox 文件投影
 ├── embedding/     # EmbeddingProvider 抽象（本地/云端）、Tier A/B 向量检索与异步增量重建器
 ├── decision/      # 可插拔 System One 非自回归决策层（标准 /v1/systemone 协议，兼容 OpenCode Go jev-1.14 / 自托管 laya）
 ├── memory/        # 时序事实查询/窗口开关、两级伏笔账本（LongArcVault + ActiveArc）、硬冲突校验器（Verifier，含确定性时辰换算与余波豁免）、受控回滚、ActiveIndex（三轨快照）生成
@@ -25,13 +26,14 @@ src/
 
 ### 严格单向依赖规则
 - `domain/`：不依赖任何其他业务模块或数据库/SDK（可被 Electron 渲染进程 `import type` 零成本共享）。
-- `outline/`：仅依赖 `domain/`，**零数据库、零文件系统、零 LLM/SDK 依赖**；承载题材节拍模板、复杂度分诊、槽位硬门禁、幕长推算、大纲预演校验与冷却账本计算。
+- `outline/`：仅依赖 `domain/` 与 `@earendil-works/pi-schema`，**零数据库、零文件系统、零 LLM/Agent 依赖**；承载题材节拍模板、复杂度分诊、槽位硬门禁、幕长推算、运行时 Schema 校验、受控注册表、幕末对账、大纲预演校验与冷却账本计算。
+- `skills/`：仅依赖 `domain/` 与 Node 原生文件模块（`node:fs`、`node:path`、`node:url`），**零数据库、零 LLM 依赖**；按阶段切片加载 `skills/genres/*/SKILL.md` 并执行组合上限与 Token 预算截断。
 - `storage/`：仅依赖 `domain/` 与 Node 原生模块（`node:sqlite`、`node:fs`、`node:crypto`）。
 - `embedding/`：依赖 `domain/`、`storage/`，**不依赖 `agents/` 或 `pi-agent-core`**。
 - `decision/`：依赖 `domain/`、`embedding/`（复用 Key 解析），**不依赖 `agents/`、`storage/` 或 `pi-agent-core`**；提供纯 HTTP 标准 `/v1/systemone` 决策抽象与优雅降级。
 - `memory/`：依赖 `domain/`、`outline/`、`storage/`、`embedding/`；封装所有时序查询、伏笔检索、ActiveIndex 三轨派生与硬冲突校验。
 - `quality/`：依赖 `domain/`、`storage/`（仅 `book-evaluator.ts` 只读统计），**不依赖 `agents/` 或 `pipeline/`**。
-- `context/`：依赖 `domain/`、`outline/`、`memory/`、`quality/`（仅样本指针推荐）、`storage/`（工具函数）；只读装配，不负责写库。
+- `context/`：依赖 `domain/`、`outline/`、`skills/`、`memory/`、`quality/`（仅样本指针推荐）、`storage/`（工具函数）；只读装配（含 O(1) 定长 `PlanningCanonSnapshot` 与四阶段 Skill 切片编译），不负责写库。
 - `tools/`：依赖 `domain/`、`memory/`、`quality/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-schema`；**严禁向 `tools/` 注入写正式库能力**。
 - `agents/`：依赖 `domain/`、`memory/`（时间推断工具）、`tools/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-ai`；各角色只负责运行独立 `Agent` 并返回结构化输出，**不直接操作 SQLite**。
 - `pipeline/`：编排 `outline/`、`context/`、`agents/`、`memory/`、`quality/`、`decision/`、`storage/`，掌控状态机流转、`staging` 检查点、`AbortSignal` 与单点 ACID Commit。`chapter-recovery.ts` 仅依赖 `domain/`，专门负责候选稿排序/恢复与结构修复判定，不直接调用模型或数据库。`director-brief-gate.ts` 负责分镜动作链/Delta/伏笔/余波验收，确定性部分仅依赖 `domain/`，可选语义复核仅经 `decision/`，不得直接写数据库或调用 Writer。`director-challenge.ts` 负责高风险风险画像、双候选独立生成/修复、独立 reviewer 的字段验真和确定性整份 brief 择优；候选记录由单章状态机统一持久化，协调器不得直接写 Canon，Writer 只能读取最终胜出 brief。`ContextCompiler` 是唯一宿主冷却雷达装配点，向单章状态机与 Director 提供同一份人物名豁免后的 `RepetitionGuard`；门禁只消费权威结构化禁入事实，不从模型禁词反推人物禁入。

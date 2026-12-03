@@ -264,6 +264,8 @@ export interface StageLocationSpec {
   entityId: string;
   name: string;
   category: string;
+  /** Optional genre-agnostic spatial isolation zone (e.g. "hub" vs "zone_v1", "island" vs "mainland"). Unused in single-zone books. */
+  zoneGroup?: string;
   sensoryDetails: string[];
   dramaticAffordance: string;
   source?: ProvenanceTag;
@@ -449,6 +451,157 @@ export interface AuthorProfile {
   motifBudget?: MotifBudgetItem[];
   detailBank?: string[];
   narrativeSpine?: NarrativeSpine;
+  /** Book-level active Genre Craft Skill IDs loaded on demand per phase (max 1 structure + 2 flavor) */
+  activeSkillIds?: string[];
+}
+
+export interface StatePredicateAssertion {
+  id: string;
+  subjectId: string;
+  predicate: FactPredicate | "lifecycle";
+  objectEntityId?: string;
+  op: "eq" | "neq" | "gte" | "lte" | "in" | "exists";
+  expectedValue: DomainJsonValue;
+  label: string;
+}
+
+export interface ArcReconciliationReport {
+  arcId: string;
+  volumeNumber: number;
+  chapterRange: [number, number];
+  plannedDeltaCount: number;
+  completedDeltaIds: string[];
+  missedDeltaIds: string[];
+  carryoverDeltas: StateDeltaSpec[];
+  predicateResults: Array<{
+    assertionId: string;
+    label: string;
+    passed: boolean;
+    actualSummary: string;
+  }>;
+  timeBudgetDeltaDays: number;
+  status: "reconciled" | "carryover_required" | "drift_escalated";
+  reconciledAtChapter: number;
+  createdAt: number;
+}
+
+export interface OutlineRegistry {
+  version: number;
+  counters: {
+    deltaSeq: number;
+    arcOrderSeq: number;
+    predicateSeq: number;
+    revealSeq: number;
+    setpieceSeq: number;
+  };
+  revealTopics: Array<{
+    topicKey: string;
+    canonicalLabel: string;
+    relatedForeshadowingIds: string[];
+    status: "planned" | "confirmed" | "metabolized";
+    confirmedChapter?: number;
+  }>;
+  setpieces: Array<{
+    setpieceKey: string;
+    canonicalLabel: string;
+    volumeNumber: number;
+    chapterNumber?: number;
+  }>;
+  allowedActionTags: string[];
+  allowedConflictTypes: string[];
+  updatedAtChapter: number;
+}
+
+export interface ConstitutionPatch {
+  addWorldLaws?: string[];
+  addScaleAnchors?: string[];
+  addProtagonistCore?: string[];
+  addStyleGuide?: string[];
+  addTaboos?: string[];
+  addTimedRules?: TimedRuleSpec[];
+  explicitRemovals?: Array<{
+    field:
+      | "worldLaws"
+      | "scaleAnchors"
+      | "protagonistCore"
+      | "styleGuide"
+      | "taboos";
+    exactText: string;
+    reason: string;
+    approvedBy: "author" | "simulated_author";
+  }>;
+}
+
+export interface PlanningCanonSnapshot {
+  asOfChapter: number;
+  targetVolumeNumber: number;
+  targetChapterRange?: [number, number];
+  timeHorizon?: TimeHorizonSpec;
+  currentStoryTime?: StoryTimeCoordinate;
+  activePhase?: RoadmapPhase;
+  endgameVision?: string;
+  coreTheme?: string;
+  currentVolumePlan?: VolumePlan;
+  remainingVolumeMilestones: StateDeltaSpec[];
+  completedDeltaIds: string[];
+  carryoverDeltas: StateDeltaSpec[];
+  recentArcSummaries: ArcSummaryRecord[];
+  recentDigests: ChapterDigestRecord[];
+  lastArcReconciliation?: ArcReconciliationReport;
+  activeEntities: Array<{
+    id: string;
+    canonicalName: string;
+    type: EntityType;
+    tier: EntityTier;
+    lifecycle: EntityLifecycle;
+    scopeVolume?: number;
+    briefCard: string;
+    latestArcNote?: string;
+  }>;
+  deceasedEntityIds: string[];
+  activeCharacterCards: CharacterDeepCard[];
+  activeStages: StageLocationSpec[];
+  activeForeshadowing: Array<{
+    id: string;
+    title: string;
+    priority: ForeshadowingPriority;
+    status: ForeshadowingStatus;
+    revealStage?: RevealLifecycleStage;
+    plantedChapter: number;
+    plantedSummary: string;
+    expectedPayoffMinChapter?: number;
+    expectedPayoffMaxChapter?: number;
+    isMisdirection?: boolean;
+  }>;
+  awakenedVaultHooks: Array<{
+    id: string;
+    title: string;
+    plantedChapter: number;
+    plantedSummary: string;
+    expectedPayoffMinChapter?: number;
+    expectedPayoffMaxChapter?: number;
+  }>;
+  currentFactSnapshots: Array<{
+    subjectId: string;
+    predicate: FactPredicate;
+    objectEntityId?: string;
+    value: DomainJsonValue;
+  }>;
+  outlineRegistry: OutlineRegistry;
+  recentVolumeArchetypeBlacklist: Array<{
+    volumeNumber: number;
+    structureArchetype: string;
+    conflictEngine: string;
+    antagonistTactic: string;
+    payoffStyle: string;
+  }>;
+  pendingAftershockDebts: AftershockDebt[];
+  confirmedRevealKeys: string[];
+  /** Active Genre Craft Skill IDs resolved for this volume/arc (book-level + optional volume-level) */
+  activeSkillIds?: string[];
+  /** Bounded `planning` phase slice compiled from active Genre Craft Skills */
+  planningSkillGuidance?: string;
+  tokenEstimate: number;
 }
 
 export interface RoadmapPhase {
@@ -458,6 +611,10 @@ export interface RoadmapPhase {
   estimatedTimeSpanDays?: number;
   thematicGoal: string;
   scaleLimitNote: string;
+  targetVolumeRange?: [number, number];
+  milestoneDeltas?: StateDeltaSpec[];
+  exitPredicates?: StatePredicateAssertion[];
+  requiredPayoffVaultIds?: string[];
 }
 
 export interface TruthBibleRuleExploit {
@@ -569,10 +726,19 @@ export interface VolumePlan {
   relationshipExitGoal?: string;
   assignedBeatIds?: string[];
   timeSpanBudget?: TimeSpanBudget;
+  phaseIndex?: number;
+  milestoneDeltas?: StateDeltaSpec[];
+  entryPredicates?: StatePredicateAssertion[];
+  exitPredicates?: StatePredicateAssertion[];
+  targetArcCountRange?: [number, number];
+  /** Optional volume-scoped Genre Craft Skill IDs (e.g., per-world flavor skill in fast-travel books) */
+  volumeSkillIds?: string[];
+  status?: "planned" | "active" | "completed";
 }
 
 export interface ArcPlan {
   arcId: string;
+  arcOrder?: number;
   volumeNumber: number;
   title: string;
   chapterRange: [number, number];
@@ -584,7 +750,10 @@ export interface ArcPlan {
   revisionVersion: number;
   entryStateSnapshot?: Record<string, string>;
   exitStateSnapshot?: Record<string, string>;
+  entryPredicates?: StatePredicateAssertion[];
+  exitPredicates?: StatePredicateAssertion[];
   requiredDeltas?: StateDeltaSpec[];
+  carryoverDeltaIds?: string[];
   targetBeatIds?: string[];
   emotionCurve?: ChapterEmotionTarget[];
   stageRotation?: {
@@ -593,6 +762,7 @@ export interface ArcPlan {
   };
   maxChaptersLimit?: number;
   timeSpanBudget?: TimeSpanBudget;
+  reconciliationStatus?: "pending" | "reconciled" | "carryover" | "drifted";
 }
 
 // ============================================================================
@@ -913,6 +1083,14 @@ export interface ActiveIndexSnapshot {
   hierarchyDigest?: string[];
   /** v7.5 (3.3): Number of main-plot cross-volume foreshadowing items held in cold LongArcVault (excluded from hot ActiveIndex) */
   longArcVaultCount?: number;
+  /** v8 (Plan A): True when target chapter exceeds all planned arcs in the current volume */
+  needsArcPlanning?: boolean;
+  /** v8 (Plan A): True when target chapter exceeds current volume range and book is not finished */
+  needsNextVolumeGenesis?: boolean;
+  /** v8 (Plan A): Unfulfilled hard deltas carried over from previous arc reconciliation */
+  carryoverDeltas?: StateDeltaSpec[];
+  /** v8 (Plan A): Compact summary of active RoadmapPhase lighthouse & remaining milestones */
+  activePhaseSummary?: string;
   scaleAlerts: string[];
   tokenEstimate: number;
 }

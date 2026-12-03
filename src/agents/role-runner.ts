@@ -125,6 +125,18 @@ export class IsolatedRoleAgentRunner {
     return this.genesis.runOutlineDryRunner(...args);
   }
 
+  runArcPlanner(
+    ...args: Parameters<GenesisBlueprintRoles["runArcPlanner"]>
+  ): ReturnType<GenesisBlueprintRoles["runArcPlanner"]> {
+    return this.genesis.runArcPlanner(...args);
+  }
+
+  runNextVolumeLayerExpander(
+    ...args: Parameters<GenesisBlueprintRoles["runNextVolumeLayerExpander"]>
+  ): ReturnType<GenesisBlueprintRoles["runNextVolumeLayerExpander"]> {
+    return this.genesis.runNextVolumeLayerExpander(...args);
+  }
+
   runCrystallizer(
     ...args: Parameters<GenesisBlueprintRoles["runCrystallizer"]>
   ): ReturnType<GenesisBlueprintRoles["runCrystallizer"]> {

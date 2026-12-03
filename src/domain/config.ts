@@ -16,6 +16,7 @@ export type AgentRoleName =
   | "ideation"
   | "simulatedAuthor"
   | "crystallizer"
+  | "outlinePlanner"
   | "canonReAuditor"
   | "director"
   | "writer"
@@ -53,6 +54,12 @@ export interface RoleModelProfile {
   sessionId?: string;
   /** Role-specific custom HTTP headers merged over `providers[provider].headers`. */
   headers?: Record<string, string | null>;
+  /**
+   * Whether timeout retries may silently downgrade thinkingLevel / modelId suffix (`-high` -> `-medium`).
+   * Defaults to `false` for planning roles (`crystallizer`, `outlinePlanner`, `director`, `canonReAuditor`)
+   * to prevent cross-arc model drift.
+   */
+  allowFallbackDowngrade?: boolean;
 }
 
 export type EmbeddingProviderKind =
@@ -109,6 +116,8 @@ export interface WorkspacePathConfig {
   sqlitePath: string;
   exportDir: string;
   autoMaterializeOutbox: boolean;
+  /** Optional custom directory containing `<skill-id>/SKILL.md` genre craft skills */
+  skillsDir?: string;
 }
 
 export interface ProjectMetaConfig {
@@ -127,6 +136,8 @@ export interface GenesisConfig {
   maxChaptersPerArc: number;
   maxConsecutiveSameStage: number;
   sampleProseWordRange: [number, number];
+  /** Whether volume-end commit automatically launches Dreaming + inter_volume_genesis */
+  autoAdvanceVolume?: boolean;
 }
 
 export interface DirectorChallengeConfig {

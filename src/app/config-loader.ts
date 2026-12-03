@@ -80,6 +80,15 @@ export const DEFAULT_NOVE_CONFIG: NoveConfig = {
       modelId: "claude-sonnet-4-6",
       thinkingLevel: "medium",
       temperature: 0.2,
+      allowFallbackDowngrade: false,
+      cacheRetention: "none",
+    },
+    outlinePlanner: {
+      provider: "anthropic",
+      modelId: "claude-sonnet-4-6",
+      thinkingLevel: "high",
+      temperature: 0.2,
+      allowFallbackDowngrade: false,
       cacheRetention: "none",
     },
     canonReAuditor: {
@@ -87,6 +96,7 @@ export const DEFAULT_NOVE_CONFIG: NoveConfig = {
       modelId: "claude-sonnet-4-6",
       thinkingLevel: "high",
       temperature: 0.1,
+      allowFallbackDowngrade: false,
       cacheRetention: "none",
     },
     director: {
@@ -94,6 +104,7 @@ export const DEFAULT_NOVE_CONFIG: NoveConfig = {
       modelId: "claude-sonnet-4-6",
       thinkingLevel: "medium",
       temperature: 0.3,
+      allowFallbackDowngrade: false,
       cacheRetention: "none",
     },
     writer: {
@@ -277,6 +288,16 @@ export function loadOrInitNoveConfig(options?: {
               ...raw.roles.ideation,
               thinkingLevel: "medium" as const,
               temperature: 0.55,
+            },
+          }
+        : {}),
+      ...(raw.roles?.director && !raw.roles?.outlinePlanner
+        ? {
+            outlinePlanner: {
+              ...raw.roles.director,
+              thinkingLevel: "high" as const,
+              temperature: 0.2,
+              allowFallbackDowngrade: false,
             },
           }
         : {}),

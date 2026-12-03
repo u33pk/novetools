@@ -1,6 +1,9 @@
 # 05. 可重入的引导结晶、设定变更与前文冲突重审状态机
 
-> **v2 升级说明**：基于 30 章实测复盘，开书立项与大纲引擎的完整数据契约（`StateDelta` 一等公民、六层立项产物、`romance_v1` 题材节拍包、全提案制与确定性门禁 `GenesisSlotGate` / `SAMPLING_PROSE` / `DRY_RUNNING_OUTLINE`）详见 **`docs/08-outline-and-genesis-v2.md`**。本文档维护跨全书生命周期的 `blueprint_runs` 状态机框架、互锁与冲突重审规范。
+> **v2 / v8 升级说明**：
+> - 开书立项与大纲引擎的完整数据契约（`StateDelta` 一等公民、六层立项产物、`romance_v1` 题材节拍包、全提案制与确定性门禁 `GenesisSlotGate` / `SAMPLING_PROSE` / `DRY_RUNNING_OUTLINE`）详见 **`docs/08-outline-and-genesis-v2.md`**。
+> - **v8 迭代方案（500+ 章分形骨架、卷内滚幕 `arc_planning`、跨卷 `inter_volume_genesis` 全接线、幕末对账、`amendment` 必经门禁与 `ConstitutionPatch` 铁律保护）** 详见 **`docs/08-outline-and-genesis-v2.md` 第 12 节**。
+> - 本文档维护跨全书生命周期的 `blueprint_runs` 状态机框架、互锁与冲突重审规范。
 
 ## 1. 设计目标与定位
 
@@ -52,9 +55,11 @@
 本阶段不是外置辅助脚本，而是**纳入系统核心状态机进行硬性管控**：
 
 ```text
-[INIT] (mode: "genesis" | "amendment", triggerSource: "author" | "editor" | "escalated_human" | "time_budget_drift", interactionMode: "proposal_first" | "autopilot_test" | "guided", baseChapter: 0 | N)
+[INIT] (mode: "genesis" | "amendment" | "inter_volume_genesis" | "arc_planning", triggerSource: "author" | "editor" | "escalated_human" | "time_budget_drift" | "arc_reconciliation_drift", interactionMode: "proposal_first" | "autopilot_test" | "guided", baseChapter: 0 | N)
    │
-   ├── guided ──────────────────► [IDEATING] (多轮深度追问 -> AuthorIntentDelta)
+   ├── arc_planning (卷内滚幕) ──► [PLANNING_ARC] ──► [SLOT_GATING] ──► [DRY_RUNNING_OUTLINE] ──► [COMMITTING_BLUEPRINT] ──► [COMMITTED]
+   │
+   ├── guided / amendment ───────► [IDEATING] (多轮深度追问 -> AuthorIntentDelta)
    │                                  │
    └── proposal_first / autopilot ──► [PROPOSING_PITCHES] (System One 语义分诊 + 产出 3 组差异化提案与时间跨度 -> 选定/SimulatedAuthor 协商调整)
                                           │
@@ -121,9 +126,13 @@
 
 输出 `CanonConflictReport`：每条硬冲突必须附带 `conflictingChapter`、`evidenceQuote` 与 `blastRadius`（受影响实体/伏笔/后续幕纲清单）。
 
-### 5.3 陈旧草稿失效 & 受控时序回滚
-1. **强制失效陈旧单章缓存（防“拿旧大纲写新设定”）**：
-   - `COMMITTING_BLUEPRINT` 在同一 ACID 事务内，将所有未提交的历史 `chapter_runs`（`status IN ('PLANNING_BEAT', 'COMPILING_CONTEXT', 'DRAFTING', 'AUDITING', 'REVISING', 'PAUSED', 'NEEDS_HUMAN')`）强制标记为 `SUPERSEDED_BY_AMENDMENT`；下一章必须基于全新基线从 `PLANNING_BEAT` 重新开跑。
-   - 若采用了 `diegetic_bridge`（剧情圆谎方案），必须把“圆谎指令”强制注入第 `N+1` 章的 `ChapterBrief` 必达节拍。
+### 5.3 陈旧草稿失效、未来大纲清理、铁律保护 & 受控时序回滚
+1. **强制失效陈旧单章缓存、跨卷宏观锚定与断点直续**：
+   - `amendment` 必须走增量 `SLOT_GATING` 与受影响未来幕的 `DRY_RUNNING_OUTLINE`，禁止跳过门禁直接落库。
+   - `inter_volume_genesis` 启动时强制读取并注入 `BookRoadmap.phases` 对应阶段的标题、目标、尺度上限与后续远期卷预留禁区（防跨卷偏题或提前撞车远期卷），展开时实时对齐当前阶段章数/天数预算；若在 `REAUDITING_CANON` 触发 `revise_proposal`，`autopilot_test` 闭环重展并带防死锁兜底；编剧室第 2 轮盲测未收敛时强制补跑终稿盲测复验。
+   - `BlueprintStateMachine.resumeFromDryRun(runId)` 统一支持 `genesis`、`inter_volume_genesis`、`arc_planning` 三类流程从已过 `SLOT_GATING` 的检查点直接续跑 `DRY_RUNNING_OUTLINE`，避免中断重试浪费上游展开与编剧室成本；调用方显式指定 `blueprintDepth: "light" | "writers_room"` 时严格锁定档位不被静默覆盖。
+   - `COMMITTING_BLUEPRINT` 在同一 ACID 事务内，将所有未提交的历史 `chapter_runs`（`status IN ('PLANNING_BEAT', 'COMPILING_CONTEXT', 'DRAFTING', 'AUDITING', 'REVISING', 'PAUSED', 'NEEDS_HUMAN')`）强制标记为 `SUPERSEDED_BY_AMENDMENT`；**同时删除 `chapterNumber >= effectiveFromChapter` 的旧 `outline_chapter_cards` 与 `chapterRange[0] >= effectiveFromChapter` 的旧未来 `arc_plans`**（历史已写完幕只读保护，绝不篡改）。
+   - **铁律显式 Diff 保护**：`amendment` 与 `inter_volume_genesis` 严禁整对象静默覆写 `constitution`，仅允许通过经作者/模拟作者批准的 `ConstitutionPatch` 增量合入。
+   - 若采用了 `diegetic_bridge`（剧情圆谎方案），必须把“圆谎指令”强制注入第 `N+1` 章的 `ChapterBrief` 必达节拍，并同步重算后续未写幕的 `timeSpanBudget`。
 2. **受控回滚至第 `K-1` 章（仅当作者/编辑执意推翻已提交第 `K..N` 章时）**：
    - 利用 `TemporalFact` 的 `[validFromChapter, validToChapter]` 时序窗口特性，在单事务内先将 `K..N` 章归档至 `canon_snapshots`（防误操作可恢复），随后精确撤销 `valid_from_chapter >= K` 的事实并重开 `valid_to_chapter >= K` 的旧窗口，清理 `>= K` 的时间线/梗概/衍生向量，并标记触发一次轻量 `Dreaming` 重建 `story_wiki` 与 `ActiveIndex`。

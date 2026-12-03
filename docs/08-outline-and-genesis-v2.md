@@ -413,3 +413,330 @@ export interface GenreBeatTemplate {
 - **`ContextCompiler.compileWriterContext` 严禁将整份 `TruthBible` 注入 `Writer` 窗口**！写手只看当章分镜的 `surfacePresentation` / `underlyingTruth` 边界、多跳 `part_of / belongs_to` 拓扑面包屑与当章出场实体（含配角/势力/概念）的动态结构化 `custom_facet:*` 档案；
 - 内置三套严格题材无关的通用节拍原型：**`romance_v1`**（双主角情感慢热与拉扯）、**`general_ensemble_v1`**（多势力群像、规则博弈与智斗对抗）与 **`dialectic_arena_v1`**（固定主舞台多方议会/峰会博弈、概念奇观展示与纯文戏节奏变奏），由 `inferTemplateIdFromSeed` 与 System One（`jev-1.14`）自动路由；
 - **Schema-Driven 扩员与可变舞台策略**：`EntityDossierExpander` 根据蓝图注册的任意 `json_object` Facet 动态批量扩展 `faction / character / concept` 实体与 `part_of` 拓扑；`stagePolicy: "rotating_locations" | "anchored_arena"` 允许主会场/法庭等固定主舞台连续驻留并以 `dramaticFocusZone` 防止议程停滞。
+
+---
+
+## 12. v8 架构升级：500+ 章分形骨架、卷/幕滚动闭环与跨模型硬契约（方案 A）
+
+> **状态：设计定稿 · 待实施（v8.0）**  
+> **问题背景**：此前 v2~v4.5 大纲引擎按 30 章实测打磨，推至 **500~1000+ 章** 时暴露四类结构性缺口：
+> 1. **规划层级在 16~30 章后断裂**：立项仅产出前 2~4 幕 `ArcPlan`；全库无卷内滚幕生成器（`saveArcPlans` 无调用方），`startNextVolumeGenesis` 未接入 Host/GUI，`BookRoadmap.phases` 与 `VolumePlan` 在运行时无消费者；
+> 2. **滚动排片上下文失明且缺对账闭环**：`ensureRollingOutlineCard` 未注入上幕 `ArcSummary`、近期 `ChapterDigest`、实时 `temporal_facts`、角色 `lifecycle` 及非编剧室伏笔；`ActiveIndex` 误把 `brief.plannedDeltas` 计作已完成；滚动预演失败 2 轮后仍静默落盘；
+> 3. **变轨与确定性代码缺陷放大偏差**：`amendment` 跳过门禁且残留旧章卡/旧幕；`arc_plans` 按 `arc_id` 字符串排序（第 10 幕起错乱）；`ArcSizer` 拆幕复制情绪曲线且不拆 `timeSpanBudget`；
+> 4. **跨模型一致性脆弱**：规划角色缺少 `pi-schema` 运行时校验与宿主受控词表/ID 注册表，归一化代码用编造默认值静默吞错；滚动排片与单章分镜共用 `director` 角色，且超时重试会静默降档换模型。
+>
+> **总体方案（方案 A：分形骨架 + 卷/幕滚动闭环 + 硬契约）**：坚持“远粗近细”，不在开书前一次性硬写 500 章细纲，而是补齐 **全书阶段灯塔 → 卷级分形立项 → 卷内滚幕生成 → 幕级章卡预演 → 幕末/卷末确定性对账** 的完整闭环，并以 `pi-schema` 硬校验 + 宿主受控注册表消除多模型方言漂移。
+
+---
+
+### 12.1 核心数据契约升级（`src/domain/`）
+
+#### 1. 确定性可机检起止断言与里程碑（`src/domain/memory.ts`）
+将自由文本 `entryStateSnapshot / exitStateSnapshot` 升级为**可由宿主确定性核验**的谓词断言（保持题材无关，全部基于 `TemporalFact` / `EntityLifecycle` / `FacetRegistry`）：
+
+```ts
+export interface StatePredicateAssertion {
+  id: string;
+  subjectId: string;
+  predicate: FactPredicate | "lifecycle";
+  objectEntityId?: string;
+  op: "eq" | "neq" | "gte" | "lte" | "in" | "exists";
+  expectedValue: DomainJsonValue;
+  /** 人类可读说明，仅用于 Prompt 与 UI 展示，不参与校验 */
+  label: string;
+}
+
+export interface ArcReconciliationReport {
+  arcId: string;
+  volumeNumber: number;
+  chapterRange: [number, number];
+  plannedDeltaCount: number;
+  completedDeltaIds: string[];
+  missedDeltaIds: string[];
+  carryoverDeltas: StateDeltaSpec[];
+  predicateResults: Array<{
+    assertionId: string;
+    passed: boolean;
+    actualSummary: string;
+  }>;
+  timeBudgetDeltaDays: number;
+  status: "reconciled" | "carryover_required" | "drift_escalated";
+  reconciledAtChapter: number;
+  createdAt: number;
+}
+```
+
+对三层规划对象的增量扩展（全部向后兼容旧库 JSON）：
+- **`RoadmapPhase`**：新增 `targetVolumeRange?: [number, number]`、`milestoneDeltas?: StateDeltaSpec[]`、`exitPredicates?: StatePredicateAssertion[]`、`requiredPayoffVaultIds?: string[]`、`timeBudgetDays?: number`。
+- **`VolumePlan`**：新增 `phaseIndex?: number`、`milestoneDeltas?: StateDeltaSpec[]`、`entryPredicates?: StatePredicateAssertion[]`、`exitPredicates?: StatePredicateAssertion[]`、`targetArcCountRange?: [number, number]`、`status?: "planned" | "active" | "completed"`。
+- **`ArcPlan`**：新增 `arcOrder?: number`（显式单调整数序号，取代字符串排序）、`carryoverDeltaIds?: string[]`、`entryPredicates?: StatePredicateAssertion[]`、`exitPredicates?: StatePredicateAssertion[]`、`reconciliationStatus?: "pending" | "reconciled" | "carryover" | "drifted"`。
+- **`ActiveIndexSnapshot`**：新增边界调度信号：
+  - `needsArcPlanning?: boolean`（当前卷未结束但 `targetCh` 超出所有已规划 `ArcPlan`）
+  - `needsNextVolumeGenesis?: boolean`（`targetCh` 超出当前卷 `chapterRange[1]` 且未达全书 `targetTotalChapters`）
+  - `carryoverDeltas?: StateDeltaSpec[]`（上幕未兑现须本幕结转的硬变化）
+  - `activePhaseSummary?: string`（当前所属 `RoadmapPhase` 目标与剩余里程碑）
+
+#### 2. 宿主受控 ID 与词表注册表（`OutlineRegistry`，存 `singleton_meta("outline_registry")`）
+根治多模型临场发明键名导致跨幕冷却/去重/对账失效：
+
+```ts
+export interface OutlineRegistry {
+  version: number;
+  /** 单调递增 ID 签发游标，由宿主统一分配 */
+  counters: {
+    deltaSeq: number;
+    arcOrderSeq: number;
+    predicateSeq: number;
+  };
+  /** 书级受控重大揭示议题账本（跨幕/跨卷防重播公审） */
+  revealTopics: Array<{
+    topicKey: string;            // 宿主规范化 key，如 "rev_001"
+    canonicalLabel: string;
+    relatedForeshadowingIds: string[];
+    status: "planned" | "confirmed" | "metabolized";
+    confirmedChapter?: number;
+  }>;
+  /** 书级受控大型公共场面账本（跨幕防同构大场面） */
+  setpieces: Array<{
+    setpieceKey: string;         // 如 "sp_001"
+    canonicalLabel: string;
+    volumeNumber: number;
+    chapterNumber?: number;
+  }>;
+  /** 受控签名动作标签集（从题材模板 + 宿主白名单初始化，禁止模型随意造词） */
+  allowedActionTags: string[];
+  /** 受控冲突形态词表（模板派生 + 显式注册） */
+  allowedConflictTypes: string[];
+  updatedAtChapter: number;
+}
+```
+
+**宿主机签发铁律**：
+- `arcId` 强制由宿主规范化为 `arc_v{volumeNumber}_{pad2(arcOrderInVolume)}`（如 `arc_v2_03`）；
+- `StateDeltaSpec.id` 强制由宿主签发为 `d_v{V}_a{A}_{seq}`（阶段里程碑为 `m_p{P}_{seq}`）；模型在章卡里分配幕级变化时必须精确引用 `availableDeltaIds`，新增本地桥接变化时标 `id: "NEW_LOCAL"` 由宿主统一落号；
+- `revealTopicKey` / `setpieceKey` / `signatureActionTags` 优先从 `OutlineRegistry` 选择；模型若声明新议题/新大场面，须通过 `newRevealTopic: { label }` / `newSetpiece: { label }` 显式注册，宿主先用字符串归一化 + 可选 `System One` 语义碰撞检测确认未与既有条目重复后再签发新 key。
+
+#### 3. 铁律显式 Diff 保护（`ConstitutionPatch`）
+废除 `amendment` / `inter_volume_genesis` 整对象覆盖 `constitution` 的隐患：
+
+```ts
+export interface ConstitutionPatch {
+  addWorldLaws?: string[];
+  addScaleAnchors?: string[];
+  addProtagonistCore?: string[];
+  addStyleGuide?: string[];
+  addTaboos?: string[];
+  addTimedRules?: TimedRuleSpec[];
+  /** 删除或改写已有铁律必须显式声明并经人工/模拟作者批准 */
+  explicitRemovals?: Array<{
+    field: "worldLaws" | "scaleAnchors" | "protagonistCore" | "styleGuide" | "taboos";
+    exactText: string;
+    reason: string;
+    approvedBy: "author" | "simulated_author";
+  }>;
+}
+```
+
+#### 4. 新增独立角色 `outlinePlanner` 与可观测降档控制（`src/domain/config.ts`）
+- `AgentRoleName` 新增 `"outlinePlanner"`，专职承担 **卷内滚幕生成（`ArcPlanner`）** 与 **幕级章卡俯瞰排片（`OutlineDryRunner`）**；`director` 仅专注单章分镜。
+- `RoleModelProfile` 新增可选字段 `allowFallbackDowngrade?: boolean`（规划类角色 `crystallizer` / `outlinePlanner` / `director` 默认 `false`），彻底废除 `AgentRuntimeInvoker` 超时最后一次静默将 `high -> medium` / `-high -> -medium` 换模型的行为；若显式允许降档，必须在 run 元数据记录 `effectiveModelId / effectiveThinkingLevel / downgraded: true`。
+
+---
+
+### 12.2 状态机完整改造设计（分形三层闭环）
+
+#### 1. `BlueprintRunMode` 与 `BlueprintRunStage` 扩展（`src/domain/pipeline.ts`）
+- `BlueprintRunMode` 扩展为：
+  `"genesis" | "amendment" | "inter_volume_genesis" | "arc_planning"`
+- `BlueprintRunStage` 新增 `"PLANNING_ARC"`（仅用于 `arc_planning` 轻量滚幕流）与 `"RECONCILING_ARC"`（可选显式对账阶段），复用全局 `BLUEPRINT_LOCKED` 互锁与 `staging` 检查点。
+
+#### 2. 四种 `blueprint_runs` 模式的精确流转矩阵
+
+```text
+[1] 开书立项 (mode = "genesis")：
+    INIT ─► PROPOSING_PITCHES / IDEATING ─► [WRITERS_ROOM] ─► EXPANDING_LAYERS
+         ─► SLOT_GATING (校验全书 phases 里程碑 + Vol 1 + Arc 1..2 + OutlineRegistry 初始化)
+         ─► SAMPLING_PROSE ─► DRY_RUNNING_OUTLINE (强结构 DryRunChecker v2)
+         ─► CRYSTALLIZING ─► REAUDITING_CANON ─► PREFLIGHT_REVIEW ─► COMMITTING_BLUEPRINT ─► COMMITTED
+
+[2] 卷内滚幕 (mode = "arc_planning"，由幕边界自动触发或手动触发)：
+    INIT (装配真实 PlanningCanonSnapshot + ArcReconciliationReport)
+         ─► PLANNING_ARC (outlinePlanner 基于卷剩余里程碑/结转 Delta/真实 Canon 产出下 1 幕 ArcPlan)
+         ─► SLOT_GATING (增量幕门禁：幕长 6..12、时间连续、外键存活、承接 carryoverDeltas)
+         ─► DRY_RUNNING_OUTLINE (仅展开新幕章卡 + DryRunChecker v2，失败≤2次局部重修，仍失败进 NEEDS_HUMAN 绝不带病落盘)
+         ─► COMMITTING_BLUEPRINT (仅追加新幕与新章卡，0 改动历史幕/铁律，直接 COMMITTED；autopilot/正常连写无需打断人工)
+
+[3] 分形跨卷立项 (mode = "inter_volume_genesis"，由第 V 卷终章完成后自动触发)：
+    Volume V 终章 COMMITTED ─► 自动跑卷级 Dreaming(triggerReason: "volume_end")
+         ─► 产出 VolumeBalanceSheet (存活核心角色 / 亡者黑名单 / 休眠旧配角 / LongArcVault 待唤醒伏笔 / 近 3 卷 archetypeSignature 黑名单 / 所属下一 RoadmapPhase 里程碑)
+         ─► 启动 blueprint_runs(mode = "inter_volume_genesis")：
+            INIT ─► PROPOSING_PITCHES (仅针对第 V+1 卷方向与新舞台提案；guided/proposal_first 可由作者拍板，autopilot_test 由 SimulatedAuthor 协商)
+                 ─► [可选 WRITERS_ROOM (仅针对 V+1 卷局部阴谋/规则)]
+                 ─► EXPANDING_LAYERS (专用 runNextVolumeLayerExpander：严禁重写 Vol 1..V，仅生成 Vol V+1 + 新幕 arc_v{V+1}_01..02 + scopeVolume=V+1 新实体)
+                 ─► SLOT_GATING (跨卷增量门禁：校验不复用亡者、唤醒>=1条 LongArcVault、避开近 3 卷原型黑名单、承接上卷末尾故事时间)
+                 ─► DRY_RUNNING_OUTLINE (展开新卷前 2 幕章卡 + DryRunChecker v2)
+                 ─► CRYSTALLIZING ─► REAUDITING_CANON (强制核对 1..N 全量 Canon)
+                 ─► [RESOLVING_CONFLICT] ─► PREFLIGHT_REVIEW ─► COMMITTING_BLUEPRINT (增量合并，严禁覆盖历史卷与 constitution) ─► COMMITTED
+
+[4] 中途设定变更 / 时间漂移变轨 (mode = "amendment")：
+    INIT ─► IDEATING ─► CRYSTALLIZING
+         ─► SLOT_GATING (增量兼容门禁，仅校验受影响未来卷/幕与 ConstitutionPatch，绝不跑全历史重排)
+         ─► REAUDITING_CANON ─► [RESOLVING_CONFLICT (revise_proposal / diegetic_bridge / controlled_rewind_or_retcon)]
+         ─► DRY_RUNNING_OUTLINE (强制对 effectiveFromChapter 之后的近期未写幕重新预演章卡)
+         ─► PREFLIGHT_REVIEW (展示 ConstitutionPatch diff 与受影响范围)
+         ─► COMMITTING_BLUEPRINT (单事务清理 >= effCh 的旧章卡与旧未来幕、应用 ConstitutionPatch、作废陈旧 chapter_runs) ─► COMMITTED
+```
+
+#### 3. 单章状态机 `ChapterStateMachine` 与边界自动触发闭环
+在 [src/pipeline/chapter-machine.ts](file:///home/orz/project/novetools/src/pipeline/chapter-machine.ts) 中严格收口以下边界流转（严禁继续无纲裸奔）：
+
+1. **`PLANNING_BEAT` 入口前置检查（防断层）**：
+   - 读取 `ActiveIndex(chapterNumber - 1)`。
+   - 若 `activeIndex.needsNextVolumeGenesis === true`：停止单章推进，抛出或返回显式指引/自动拉起 `volume_end Dreaming -> inter_volume_genesis`（在 `BLUEPRINT_LOCKED` 保护下完成新卷立项后再开新章）。
+   - 若 `activeIndex.needsArcPlanning === true`：自动调用 `blueprintMachine.planNextArcInVolume(...)` 生成下一幕 `ArcPlan` 与对应章卡；若 `arc_planning` 经过门禁重修仍失败，将当前 `chapter_run` 转入 **`NEEDS_HUMAN`**，严禁空卡进入 `Director`。
+   - 若 `outline_chapter_cards` 缺失当前章卡但目标 `ArcPlan` 已存在：调用 `ensureRollingOutlineCard`；**仅当 `DryRunOutlineReport.passed === true` 时才写入 `outline_chapter_cards`**，连续 2 次不通过直接保存最佳候选进入 `NEEDS_HUMAN`。
+2. **`COMMITTING` 落库后置闭环**：
+   - **幕末对账（Arc End）**：当 `chapterNumber === currentArc.chapterRange[1]` 时，运行纯确定性 `reconcileArcOutcome(store, currentArc)`：
+     - 统计本幕所有 `COMMITTED` 章的 `memoryProposal.observedDeltas`（**绝不计入未核实的 `brief.plannedDeltas`**）；
+     - 逐条校验 `currentArc.exitPredicates` 对比当前 `temporal_facts` 与 `entities.lifecycle`；
+     - 未达成的 `requiredDeltas` 自动封装为 `carryoverDeltas` 落盘；若未达成比例 `> 40%` 或关键里程碑缺失，自动拉起 `blueprint_runs(mode: "amendment", triggerSource: "arc_reconciliation_drift")`（扩展 `BlueprintTriggerSource`）。
+   - **后台预滚（Lookahead）**：仅在 `chapterNumber === currentArc.chapterRange[1] - 1` 且非卷末时，预检是否已有下一幕；有下一幕则异步预排其章卡（仍遵守 `passed === true` 才落盘）。
+   - **卷末闭环（Volume End）**：当 `chapterNumber === currentVolume.chapterRange[1]` 且 `chapterNumber < targetTotalChapters` 时，在提交事件后自动标记/调度 `Dreaming(volume_end)` + `inter_volume_genesis`（可由 `config.genesis.autoAdvanceVolume` 控制自动拉起或挂起待作者点击开新卷）。
+   - **时间漂移持久化去重**：`triggeredDriftForArcs` 改写至 `singleton_meta("time_drift_triggered_arcs")`；`diegetic_bridge` 策略落库时必须按实际桥接天数同步重算后续未写幕的 `timeSpanBudget`，禁止留存过期的旧预算继续循环报警。
+
+---
+
+### 12.3 真实 Canon 规划上下文包（`PlanningCanonSnapshot`）
+
+废除 `ensureRollingOutlineCard` 仅传“立项静态快照”的做法。新增确定性装配函数 `ContextCompiler.compilePlanningCanonSnapshot(asOfChapter, targetVolumeNumber)`，专供 `ArcPlanner`、`OutlineDryRunner` 与 `inter_volume_genesis` 消费（恒定 Token 预算 `<= 4500 tokens`，500 章与第 10 章同量级）：
+
+1. **宏观灯塔区**：当前 `RoadmapPhase`（主题、阶段里程碑 Delta 完成状态、终局愿景）+ 当前 `VolumePlan`（卷核心矛盾、高潮目标、剩余未完成 `milestoneDeltas`、卷剩余章数与剩余时间预算）。
+2. **近期实况区**：最近 2 幕 `ArcSummaryRecord` + 最近 3~5 章 `ChapterDigestRecord` + 上幕 `ArcReconciliationReport`（重点突出 `carryoverDeltas` 与未通过的 `exitPredicates`）。
+3. **当前世界切片**：`ActiveIndex` 核心快照（当前故事日历与精确天数/月份、主角及关键阵营实时位置与核心 `TemporalFact`、`pendingAftershockDebts`、`isolatedGroups`）。
+4. **存活且按卷过滤的实体与动态弧线**：
+   - 仅包含 `lifecycle === "active"` 且 `(scopeVolume === undefined || scopeVolume === targetVolumeNumber || tier === "protagonist" || tier === "major")` 的角色与舞台；**显式附带 `deceasedEntityIds` 禁用名单**；
+   - 核心角色卡附带最新 `WikiPage.personalityPhases` 末条演化注记，不再停留在第 0 章初始态。
+5. **全通路伏笔池（解除 `truthBible` 绑定限制！）**：
+   - 无论是否启用编剧室，始终注入当前活跃热伏笔（`open / hinted` Top-12）+ 由 `memory.getLongArcVaultCandidates()` 唤醒的 1~3 条跨卷长线伏笔（含 `expectedPayoffMinChapter..MaxChapter`）。
+6. **纠偏与受控词表区**：`NextArcSteeringPatch`、`CanonicalDetailLocks`（Top-20）、未完结 `NarrativeObligation[]`、以及 `OutlineRegistry` 中的可用 `allowedActionTags`、`allowedConflictTypes`、已确认 `revealTopics`、已用 `setpieces` 与近 3 卷 `archetypeSignature` 黑名单。
+
+---
+
+### 12.4 硬契约层：`pi-schema` 校验与 `DryRunChecker v2`
+
+#### 1. 运行时 Schema 强校验（新增 `src/outline/outline-schemas.ts`）
+- 使用项目已有依赖 `@earendil-works/pi-schema`（`obj / arr / str / int / num / bool / opt / lit / union`）为所有规划输出定义严格 Schema：
+  - `GenesisPitchBatchSchema`
+  - `BlueprintLayerDraftSchema`
+  - `NextVolumeDraftSchema`
+  - `ArcPlanDraftSchema`
+  - `OutlineChapterCardsSchema`
+- 扩展 `AgentRuntimeInvoker.runIsolatedStructuredJson<T>` 支持可选参数 `validate?: (parsed: unknown) => { ok: true; value: T } | { ok: false; errors: string[] }`：
+  - 解析 JSON 后立即运行 `validate`；若缺少必填字段、类型错误或枚举非法，**绝不用默认值静默编造**，而是将具体路径级错误（例如 `cards[3].openingMode 必须是 mid_action|dialogue_cut_in|aftermath_cut|slice_of_life_detail 之一`）拼入纠错 Prompt 自动重试（最多 `maxJsonAttempts = 3` 次）。
+- **彻底清理 `genesis-roles.ts` 归一化中的伪造兜底**：
+  - 删除 `day = defaultStartDay + idx * 3`、`idx % 4` 轮转 `openingMode / endingMode`、`conflictType ?? "日常情感互动"`、`plannedDeltas: []` 等静默填假值逻辑；
+  - 提示词示例改为**中性占位 + 动态注入当前书真实 `FacetRegistry` 有序枚举与真实 `entityId / stageId`**，删除 `"strangers" -> "curious_spark"` 等非法硬编码示例。
+
+#### 2. `checkOutlineDryRun v2` 新增 6 项硬结构校验（`src/outline/dry-run-checker.ts`）
+在保留原有 25 条节奏/冷却规则的基础上，新增 6 条 `severity: "blocker"` 级结构一致性硬检查：
+
+| 规则 ID | 校验内容 | 根治的问题 |
+| :--- | :--- | :--- |
+| **`CARD_CHAPTER_COVERAGE`** | 章卡必须 100% 连续覆盖 `targetArcs` 每个 `chapterRange[0]..chapterRange[1]`，禁止缺章、重章或越界 | 防模型输出截断少卡或章号错乱 |
+| **`ENTITY_AND_STAGE_FOREIGN_KEY`** | `stageId` 须存在于 `stageCatalog / location entities`；`participantIds / focusCastIds / povEntityId / delta.subjectId` 须存在于实体库且 **`lifecycle !== "deceased"`** | 防幻觉编造 ID 或把死人排进新幕 |
+| **`DELTA_STATE_CHAIN_AND_FACET_ENUM`** | 当 `delta.dimension === "facet"` 时，`facetKey` 须在 `FacetRegistry` 中注册，且 `fromState / toState` 必须属于其 `orderedValues`（或合法数值步长内）；同实体同维度跨章 `fromState` 须与前章 `toState`（或入幕真实 Canon 状态）连续 | 防跨模型自造非法档位与状态断链 |
+| **`ARC_REQUIRED_DELTA_ALLOCATION`** | 本幕 `requiredDeltas` + 上幕 `carryoverDeltas` 中的每一条 `deltaId`，必须至少被分配进本幕一张章卡的 `plannedDeltas` | 彻底打通幕级 Delta 与章卡 ID 映射 |
+| **`CONTROLLED_KEY_CROSS_ARC_DEDUP`** | `revealTopicKey` 不得命中 `OutlineRegistry.revealTopics` 中已 `confirmed / metabolized` 的议题；`setpieceKey` 不得命中本卷已用大场面 | 跨幕防重播公审与大场面复读 |
+| **`VOLUME_HORIZON_AND_MILESTONE_BOUND`** | 末章 `targetStoryTime.day` 不得越界当前卷 `timeSpanBudget` 硬上限；到期 `NarrativeObligation` 与近窗 `LongArcVault` 伏笔必须被排入或显式登记延期理由 | 防止局部排片拖垮全卷时间与主线节奏 |
+| **`DUPLICATE_WORKING_TITLE`** | 校验本批与前文已提交/已预演所有章卡的 `workingTitle` 唯一性 | 杜绝跨幕/跨卷章节重名 |
+| **`PARALLEL_CUTAWAY_PROTAGONIST_LEAK` & `ISOLATED_ZONE_TELEPORT`** | 当舞台声明了 `>=2` 个可选通用 `zoneGroup`（如 `hub` vs `world_vN`）时，跨隔离域的 `parallel_cutaway` 严禁塞入主角；非平行视角跨区切换必须在前一章（出发章）或本章（到达章）存在主角 `location` 迁移 Delta（单域题材零误伤） | 根治封闭副本/孤岛/快穿双向空间瞬移穿帮 |
+
+---
+
+### 12.5 确定性历史 Bug 清零清单（P0 优先落地）
+
+| 文件 | 现存缺陷 | 确定性修复方案 |
+| :--- | :--- | :--- |
+| [src/storage/sqlite-store.ts](file:///home/orz/project/novetools/src/storage/sqlite-store.ts) | `getArcPlans` 按 `arc_id ASC` 字符串排序，`arc_1_10` 排在 `arc_1_2` 前 | 按 `volume_number ASC` 读取后按 `arc.arcOrder ?? arc.chapterRange[0]` 数值排序；同时提供 `deleteFutureArcPlans(fromChapter)`、`deleteFutureOutlineCards(fromChapter)` |
+| [src/outline/arc-sizer.ts](file:///home/orz/project/novetools/src/outline/arc-sizer.ts) | 拆幕时 `emotionCurve.slice(0, len)` 复制第一段；不拆 `timeSpanBudget`；缩幕导致卷尾空白 | 按 `curveOffset` 顺序切片 `emotionCurve`；按各分片章数比例线性拆分 `timeSpanBudget`（严格连续）；缩幕时绝不修改历史幕，剩余卷空间交由 `ArcPlanner` 后续滚幕填补 |
+| [src/memory/active-index.ts](file:///home/orz/project/novetools/src/memory/active-index.ts) | 把 `chRun.brief.plannedDeltas` 计入已完成；无匹配幕时退回最后一幕 | 仅认 `chRun.memoryProposal.observedDeltas`（带 `plannedDeltaId`）为已完成；无匹配幕/卷时输出 `needsArcPlanning` / `needsNextVolumeGenesis` 信号而非伪造剩余 0 章 |
+| [src/pipeline/chapter-machine.ts](file:///home/orz/project/novetools/src/pipeline/chapter-machine.ts) | `ensureRollingOutlineCard` 失败 2 次仍落盘并静默继续；`triggeredDriftForArcs` 仅存内存 | 仅 `report.passed === true` 时落盘章卡，否则保存最佳候选并转入 `NEEDS_HUMAN`；`triggeredDriftForArcs` 持久化到 `singleton_meta` |
+| [src/storage/commit-coordinator.ts](file:///home/orz/project/novetools/src/storage/commit-coordinator.ts) | `amendment` 不清理旧章卡和旧未来幕、整对象覆盖 `constitution`；`inter_volume_genesis` 覆盖旧卷 | `amendment` 事务内删除 `>= effCh` 旧章卡与旧未来幕，对 `constitution` 仅应用显式 `ConstitutionPatch`；`inter_volume_genesis` 严格只增不改历史卷/幕与 `constitution` |
+| [src/pipeline/blueprint-machine.ts](file:///home/orz/project/novetools/src/pipeline/blueprint-machine.ts) | `amendment` 跳过 `SLOT_GATING` / `DRY_RUNNING_OUTLINE` 且把历史幕送进 `ArcSizer`；`startNextVolumeGenesis` 未暴露到 Host/RPC | `amendment` 强制走增量 `SLOT_GATING` + 受影响未来幕 `DRY_RUNNING_OUTLINE`（历史幕只读保护）；在 `BlueprintControllerFacade`、`engine-host.ts`、`rpc-router.ts` 正式暴露 `startNextVolumeGenesis` 与 `planNextArcInVolume` |
+
+---
+
+### 12.6 模型分层与两阶段测试配置策略
+
+本项目最终面向**多模型组合生产**（不同环节发挥各家模型所长），但架构改造与高频长程压测阶段必须严格控制 API 成本。基于项目现有 `.nove/config.json` 中已配置好的 `opencode-go` 通道，执行**两阶段模型策略**：
+
+#### 阶段 A：开发调试与 500 章骨架压测期（全链路低成本基准：`opencode-go/deepseek-v4.1-flash`）
+在开发与回归验证阶段，将全部生成与规划角色统一切换至 `opencode-go` 的 `deepseek-v4.1-flash`，配合已有的 `qwen3-embedding-8b` 与 `jev-1.14`（极低延迟与极低成本），快速暴露并打磨 `pi-schema` 硬校验、受控注册表、跨幕/跨卷状态机流转：
+
+```json
+{
+  "roles": {
+    "ideation":        { "provider": "opencode-go", "modelId": "deepseek-v4.1-flash", "thinkingLevel": "low",    "temperature": 0.7,  "allowFallbackDowngrade": false, "cacheRetention": "short" },
+    "simulatedAuthor": { "provider": "opencode-go", "modelId": "deepseek-v4.1-flash", "thinkingLevel": "medium", "temperature": 0.5,  "allowFallbackDowngrade": false, "cacheRetention": "none"  },
+    "crystallizer":    { "provider": "opencode-go", "modelId": "deepseek-v4.1-flash", "thinkingLevel": "high",   "temperature": 0.15, "allowFallbackDowngrade": false, "cacheRetention": "none"  },
+    "outlinePlanner":  { "provider": "opencode-go", "modelId": "deepseek-v4.1-flash", "thinkingLevel": "high",   "temperature": 0.2,  "allowFallbackDowngrade": false, "cacheRetention": "none"  },
+    "canonReAuditor":  { "provider": "opencode-go", "modelId": "deepseek-v4.1-flash", "thinkingLevel": "high",   "temperature": 0.1,  "allowFallbackDowngrade": false, "cacheRetention": "none"  },
+    "director":        { "provider": "opencode-go", "modelId": "deepseek-v4.1-flash", "thinkingLevel": "medium", "temperature": 0.25, "allowFallbackDowngrade": false, "cacheRetention": "none"  },
+    "writer":          { "provider": "opencode-go", "modelId": "deepseek-v4.1-flash", "thinkingLevel": "low",    "temperature": 0.8,  "maxTokens": 16384, "cacheRetention": "none" },
+    "styleEditor":     { "provider": "opencode-go", "modelId": "deepseek-v4.1-flash", "thinkingLevel": "low",    "temperature": 0.25, "maxTokens": 32768, "cacheRetention": "none" },
+    "auditor":         { "provider": "opencode-go", "modelId": "deepseek-v4.1-flash", "thinkingLevel": "medium", "temperature": 0.1,  "cacheRetention": "none" },
+    "extractor":       { "provider": "opencode-go", "modelId": "deepseek-v4.1-flash", "thinkingLevel": "low",    "temperature": 0.1,  "cacheRetention": "none" },
+    "dreamer":         { "provider": "opencode-go", "modelId": "deepseek-v4.1-flash", "thinkingLevel": "medium", "temperature": 0.2,  "cacheRetention": "none" }
+  }
+}
+```
+
+> **使用方式**：`.nove/config.json` 中已存在 `providers["opencode-go"]`（含 `baseUrl`、`apiKey` 与 `x-opencode-session` 请求头），开发联调时直接将上述 `roles` 段覆盖或通过测试配置副本加载即可；`embedding` 与 `decision`（`jev-1.14`）保持不变。
+
+#### 阶段 B：多模型组合验收与跨模型等价性回归矩阵
+当阶段 A 确认 500 章分形骨架与硬契约 100% 稳定后，切换回多模型组合生产配置并跑**同输入跨模型一致性压测**：
+
+| 职责分层 | 多模型组合测试配置 | 硬契约保障的一致性底线 |
+| :--- | :--- | :--- |
+| **顶层规划与架构组**（`crystallizer` / `outlinePlanner` / `canonReAuditor` / `dreamer`） | 对比组 1：`glm-5.3` (`high`)；对比组 2：`deepseek-v4.1-flash` (`high`)；对比组 3：异构强推理模型 | 同一 `PlanningCanonSnapshot` 输入下：Schema 校验通过率 `100%`、外键存活率 `100%`、Facet 枚举越界 `0`、幕级 Delta 分配覆盖率 `100%`、宿主签发 ID 一致 |
+| **单章分镜与审校组**（`director` / `auditor` / `extractor`） | `glm-5.3`（分镜/精审）+ `deepseek-v4.1-flash`（快抽/中审）组合测试 | 下游 `Director` / `Extractor` 仅消费宿主受控 ID 与枚举，解耦上游规划模型方言 |
+| **正文创作与修文组**（`writer` / `styleEditor`） | `writer: deepseek-v4.1-flash`（或其他文风向模型）+ `styleEditor: hy4-flash` | 严格服从通过 `DirectorBriefGate` 的分镜备忘与安全局部替换阀 |
+| **异构三席盲审团**（`evaluation.judges`） | 保持现有三席异构：`glm-5.3-flash`（法医）+ `deepseek-v4.1-flash`（考据）+ `mimo-v2.6-flash`（老书虫） | 客观三层量化 + 木桶封顶律 |
+
+---
+
+### 12.7 分阶段可执行实施路线与验收清单
+
+建议拆分为 **4 个独立可验证的工程批次**，每批均须通过 `pnpm typecheck`、`pnpm build` 与对应自动化测试后再进下一批：
+
+| 批次 | 目标 | 涉及核心文件 | 验收标准 |
+| :---: | :--- | :--- | :--- |
+| **Batch 1 (P0)** | **确定性缺陷清零与持久化安全** | `src/storage/sqlite-store.ts`、`src/storage/commit-coordinator.ts`、`src/outline/arc-sizer.ts`、`src/memory/active-index.ts`、`src/pipeline/chapter-machine.ts`、`src/pipeline/blueprint-machine.ts` | ① `arc_1_1`..`arc_1_15` 排序严格按章号递增；② `ArcSizer` 拆幕后情绪曲线与时间预算连续无复制/无断层；③ 仅 `observedDeltas` 计入已完成；④ 滚动预演失败严格进 `NEEDS_HUMAN` 不脏写章卡；⑤ `amendment` 清理 `>= effCh` 旧卡旧幕且不静默覆盖 `constitution` |
+| **Batch 2 (P0)** | **`pi-schema` 硬契约 + `OutlineRegistry` + `outlinePlanner` 独立角色** | `src/domain/config.ts`、`src/domain/memory.ts`、`src/outline/outline-schemas.ts`（新）、`src/outline/registry.ts`（新）、`src/agents/agent-invoker.ts`、`src/agents/roles/genesis-roles.ts`、`src/app/config-loader.ts` | ① 规划输出 100% 过运行时 Schema 校验；② 废除归一化编造默认值；③ `deltaId / arcId / revealTopicKey / setpieceKey` 由宿主统一签发管理；④ 禁止静默降档；⑤ `opencode-go/deepseek-v4.1-flash` 单模型跑通开书立项全链路 |
+| **Batch 3 (P1)** | **方案 A 分形闭环（`ArcPlanner` + 幕末对账 + `inter_volume_genesis` 全接线 + `DryRunChecker v2`）** | `src/context/compiler.ts`、`src/outline/dry-run-checker.ts`、`src/outline/reconciler.ts`（新）、`src/pipeline/blueprint-machine.ts`、`src/pipeline/chapter-machine.ts`、`src/domain/host.ts`、`src/app/engine-host.ts`、`src/gui/rpc-router.ts` | ① 新增 `arc_planning` 滚幕流与 `PlanningCanonSnapshot`（恒定 `<= 4500 tokens`）；② 幕末自动产出 `ArcReconciliationReport` 并结转 `carryoverDeltas`；③ 卷末自动/可触发 `Dreaming(volume_end) -> inter_volume_genesis`；④ `DryRunChecker v2` 全部 6 项硬结构校验生效 |
+| **Batch 4 (P2)** | **500 章零正文高速骨架压测 + 多模型组合等价性验收** | `scripts/` 压测脚本（使用 `opencode-go/deepseek-v4.1-flash` 跑 500 章骨架模拟 + 抽样多模型组合连写） | ① **500 章离线骨架推演（~6 卷 × ~50 幕，跳过 Writer 正文生成、用确定性桩模拟章提交与状态演化）**：零断层、零亡者复活、零非法枚举、零跨卷时间塌缩、卷间 `LongArcVault` 唤醒率 `100%`、无同构原型连续撞车、`PlanningCanonSnapshot` Token 体量在第 10 章与第 480 章维持同一量级；② **多模型组合回归**：同一输入在 `deepseek-v4.1-flash` 与 `glm-5.3` 规划模型下均达到 100% 硬契约合规与对账一致 |
+
+---
+
+### 12.8 题材工艺按需 Skill 体系（Genre Craft Skills · Phase 1）
+
+为守住核心引擎“题材无关”红线，同时补足特定题材（如多世界快穿搜打撤、可持续规则怪谈、硬核赛博、多方公平悬疑）的深度排片与写作工艺，v8 新增 **`src/skills/`** 模块与声明式 Skill 目录 **`skills/genres/<skill-id>/SKILL.md`**（支持 `.nove/skills/genres/` 项目级覆盖）：
+
+1. **四阶段精准切片（防 Context Rot）**：每个 `SKILL.md` 由轻量 frontmatter（`id` / `name` / `scope: structure | flavor` / `summary` / `triggers` / `maxSliceTokens`）和 `## genesis`、`## planning`、`## writing`、`## audit` 四个 H2 切片构成。`GenreSkillRegistry.compilePhaseGuidance` 仅向当前阶段角色注入对应切片并强制总 Token 上限（默认 `<= 550~700 tokens`），绝不整包倾倒。
+2. **组合上限与冲突优先级**：每本书最多激活 `1 个 structure 主结构 Skill + 2 个 flavor 风味 Skill`（持久化在 `AuthorProfile.activeSkillIds`），并支持卷级临时风味挂载（`VolumePlan.volumeSkillIds`，切卷自动卸载防串味）；冲突优先级固定为 `author_given 硬约束 > Constitution > 书级主 Skill > 卷级/辅 Skill`。
+3. **立项目录选型与全链路接线**：
+   - `GenesisPitchGenerator` 仅接收精简 Skill 目录（`renderCatalogForSelection()`）并在提案中产出 `recommendedSkillIds`，支持作者/调用方通过 `startRun({ skillIds })` 或 `startNextVolumeGenesis({ volumeSkillIds })` 显式锁定。
+   - `BlueprintLayerExpander` 注入 `genesis` 切片；`PlanningCanonSnapshot` / `ArcPlanner` / `OutlineDryRunner` / `NextVolumeLayerExpander` 注入 `planning` 切片；`ContextCompiler.compileWriterContext` 注入 `writing` 切片；`Auditor` 注入 `audit` 切片。
+4. **首批内置 Skill**：`multiverse-extraction`（多世界快穿搜打撤）、`rule-horror`（可持续规则怪谈）、`cyber-noir`（硬核赛博黑色现实）、`ensemble-mystery`（多方智斗公平悬疑）。
+
+---
+
+### 12.9 v8 落地验收实测基线（T-05 300 章零正文全链路实跑）
+
+在完成 Batch 1–3 与 Genre Craft Skills Phase 1 后，使用 `opencode-go/deepseek-v4.1-flash`（规划角色 `high` 思考）对新版 T-05（300 章分形跨卷版，激活 `["multiverse-extraction", "ensemble-mystery"]`）完成全量 300 章零正文骨架实跑，并在实跑中顺手清零了 7 处超长篇边界缺陷（`commitChapterRun` 回写 `memoryProposal`、`carryoverDeltas` 1 幕 TTL、`startNextVolumeGenesis` 强绑定 `BookRoadmap.phases` 与实时天数对齐、`entities` 表持久化 `gender`/`scope_volume` 与同名去重、`runOutlineDryRunner` 合并新卷增量实体并过滤休眠旧舞台、`zoneGroup` 出发/到达双章迁移放行、`ENUM_HINTS` 伏笔类型纠错）：
+
+- **覆盖与结构**：`300 / 300` 章（缺章 `0`、重名 `0`）、`7 卷 34 幕`（6 个 45 章异质小世界 + 第 7 卷 30 章残响港总清算，幕序错乱 `0`）、故事时间 `Day 1 -> Day 900`（时间倒退 `0`）。
+- **抗腐烂 O(1) 曲线**：`PlanningCanonSnapshot` 从 Ch.37 `9476 tokens` → Ch.153 `9334 tokens` → Ch.199 `9313 tokens` → Ch.289 `9362 tokens` → Ch.295 `9746 tokens` 保持水平恒定；全书 152 实体中 119 个历史小世界实体已归档 `dormant`，末章常驻活跃仅 33 个；受控注册表签发 Delta `453`、受控揭示 `61`、受控大场面 `60`。
+- **实测耗时与成本基线（`deepseek-v4.1-flash` `high`）**：有效落库耗时约 `5.93 小时`（21,364s，约 `71.2s/章`），估算有效消耗约 `4.0M ~ 4.56M tokens`（最后完整连续段 Ch.181..300 共 120 章精确落盘：`9735.7s`、`73` 次调用、`2,078,620 tokens`，约 `17.3k tokens/章`）。
+
+

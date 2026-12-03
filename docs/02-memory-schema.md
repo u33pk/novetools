@@ -34,9 +34,10 @@
 
 ### Layer 1.5：写手偏好与“远粗近细”宏观蓝图（`author_profile` & `roadmap`）
 承载立项引导（`genesis`）与中期变更（`amendment`）结晶出的创作方向：
-- `author_profile`：核心醋点（`core_hooks`）、反套路雷区（`taboos`）、视角人称、目标单章字数、节奏型、情感线偏好、参考基调、`ReaderContract`（含防全员同质化的 **`worldMediumAnchor`** 世界观媒介与生态分化锚定）、`CharacterDeepCard`（含 **`gender`**、三层心理内核 `hardBoundary / habitualDefense / evolvingMisbelief`），以及**全书时间总跨度契约 `timeHorizon`**（题材无关：`value` + `unit: "hours"|"days"|"months"|"years"|"centuries"|"millennia"` + `startCalendarLabel`，支持小时级封闭限时副本与跨年长周期题材）。
-- `book_roadmap`（远粗）：全书母题、终局意向、大阶段路线骨架（每个 `RoadmapPhase` 绑定 `estimatedTimeSpanDays` 时间跨度预算），以及复杂立项编剧室产出的只读《机制与真相圣经（`truthBible?: TruthBibleRecord`）》（严格禁止整份注入写手窗口）。
-- `volume_plans` / `arc_plans`（近细）：当前卷与近期幕的目标、核心冲突、**`timeSpanBudget`（入/出幕故事日历坐标与天数预算）**、`requiredDeltas`、计划引入/回收的伏笔指针（带 `effective_from_chapter` 与 `revision_version`）。
+- `author_profile`：核心醋点（`core_hooks`）、反套路雷区（`taboos`）、视角人称、目标单章字数、节奏型、情感线偏好、参考基调、`ReaderContract`（含防全员同质化的 **`worldMediumAnchor`** 世界观媒介与生态分化锚定）、`CharacterDeepCard`（含 **`gender`**、三层心理内核 `hardBoundary / habitualDefense / evolvingMisbelief`）、`stageCatalog`（含可选通用空间隔离域 **`zoneGroup?: string`**）、按需题材工艺 Skill 列表 **`activeSkillIds?: string[]`**，以及**全书时间总跨度契约 `timeHorizon`**（题材无关：`value` + `unit: "hours"|"days"|"months"|"years"|"centuries"|"millennia"` + `startCalendarLabel`，支持小时级封闭限时副本与跨年长周期题材）。
+- `book_roadmap`（远粗）：全书母题、终局意向、大阶段路线骨架（每个 `RoadmapPhase` 绑定 `estimatedTimeSpanDays`、`milestoneDeltas`、`exitPredicates`，并在跨卷立项时作为硬锚点与实测卷进度对齐），以及复杂立项编剧室产出的只读《机制与真相圣经（`truthBible?: TruthBibleRecord`）》（严格禁止整份注入写手窗口）。
+- `volume_plans` / `arc_plans`（近细）：当前卷与近期幕的目标、核心冲突、**`timeSpanBudget`（入/出幕故事日历坐标与天数预算）**、`requiredDeltas`、`entryPredicates / exitPredicates`、`carryoverDeltaIds`、卷级临时 Skill **`volumeSkillIds?: string[]`**、计划引入/回收的伏笔指针（带 `effective_from_chapter`、`arcOrder` 与 `revision_version`）。
+- `outline_registry` & `arc_reconciliations`（v8 宿主受控账本）：`outline_registry` 统一签发并去重全书 `deltaId`、`arcOrder`、`revealTopics`、`setpieces`；`arc_reconciliations` 持久化每幕的 `ArcReconciliationReport`（实测兑现 `observedDeltas` vs 计划 `requiredDeltas`、谓词校验与 TTL=1 幕的 `carryoverDeltas`）。
 - `outline_chapter_cards`（滚动章卡排片表）：除前两幕外，跨入未排片新幕前滚动生成；每张章卡声明 `timeFlowMode`、`targetStoryTime`（含 `day` / `period` / `periodOrder` / 结构化数值 `elapsedMinutes` / `calendarMonth` / `calendarHint`）、`pacingRole`、`openingMode`、`endingMode`、`povConfig`（含平行视角插叙标记）、`focusCast` 与 `ambientCast`，以及防重播与角色预演结构化键 **`setpieceKey`**、**`revealTopicKey`**、**`requiresCharacterSim`**。
 
 ### Layer 2：时序规范状态库（`canon_state`）
@@ -47,11 +48,12 @@
 - `type`: `"character" | "faction" | "location" | "artifact" | "concept"`（严禁在底层存储写死任何特定题材关键词正则推断类型）
 - `canonical_name`: 主称谓
 - `aliases_json`: 别名/尊称/代号数组
-- `gender`: 可选 `"male" | "female" | "other" | "unspecified"`（立项与扩员时同步在 `brief_card` 首部唯一归一化 `[男]`/`[女]` 标签，防止人称代词漂移）
+- `gender`: SQLite 持久列 `gender TEXT`，可选 `"male" | "female" | "other" | "unspecified"`（立项、滚幕与跨卷落库时由 `characterCards` 或 `[男]`/`[女]` 标签自动回填持久化，防人称与姓名跨百章漂移）
 - `tier`: `"protagonist" | "major" | "supporting" | "minor"`
   - **上下文分层注入规范**：`protagonist` / `major` 展开完整档案、三层心理内核与限长 `story_wiki`；`supporting` / `minor`（常驻生活圈配角）在写手窗口以轻量定位卡 + 参战/出场必需的完整 `custom_facet:*`（如 `character_loadout` 技能/物品）注入；临时群演/路人（`ambientCast`）**严禁注册进 `entities` 与 `wiki_pages`**，避免污染 `ActiveIndex`。
 - `lifecycle`: `"active" | "dormant" | "resolved" | "deceased"`（控制是否进入 `ActiveIndex`）
 - `home_region_id`: 关联所属地图区域（随主角地图迁徙批量降级/激活）
+- `scope_volume`: SQLite 持久列 `scope_volume INTEGER`（卷级作用域标签：非 `hub` 舞台及本卷限定配角自动标注所属卷号，卷末结算可按 `scope_volume` 一键归档休眠 `dormant` 防跨卷/跨世界串味；提交时同步执行跨实体 `canonical_name` 同名去重拦截）
 - `first_seen_chapter` / `last_seen_chapter`
 - `brief_card`: 严格 `<= 60 tokens` 的一句话定位卡
 

@@ -3,6 +3,7 @@ import type {
   ActiveIndexSnapshot,
   AftershockDebt,
   ArcPlan,
+  ArcReconciliationReport,
   ArcSummaryRecord,
   AuthorProfile,
   BookRoadmap,
@@ -13,6 +14,7 @@ import type {
   ChapterOutlineCard,
   ChapterPacingRole,
   ChapterPovConfig,
+  ConstitutionPatch,
   ConstitutionRecord,
   ContinuityExitState,
   DomainJsonValue,
@@ -56,7 +58,11 @@ export type BookGlobalStatus =
   | "PAUSED"
   | "NEEDS_HUMAN";
 
-export type BlueprintRunMode = "genesis" | "amendment" | "inter_volume_genesis";
+export type BlueprintRunMode =
+  | "genesis"
+  | "amendment"
+  | "inter_volume_genesis"
+  | "arc_planning";
 
 export interface VolumeBalanceSheet {
   completedVolumeNumber: number;
@@ -92,7 +98,10 @@ export type BlueprintTriggerSource =
   | "author"
   | "editor"
   | "escalated_human"
-  | "time_budget_drift";
+  | "time_budget_drift"
+  | "arc_reconciliation_drift"
+  | "arc_boundary"
+  | "volume_boundary";
 
 export type GenesisInteractionMode = "proposal_first" | "autopilot_test" | "guided";
 
@@ -142,6 +151,7 @@ export type BlueprintRunStage =
   | "IDEATING"
   | "PROPOSING_PITCHES"
   | "WRITERS_ROOM"
+  | "PLANNING_ARC"
   | "EXPANDING_LAYERS"
   | "SLOT_GATING"
   | "SAMPLING_PROSE"
@@ -272,6 +282,8 @@ export interface GenesisPitchOption {
   timeHorizon?: TimeHorizonSpec;
   recommended: boolean;
   embellishmentHighlights: string[];
+  /** Recommended Genre Craft Skill IDs selected from the loaded catalog */
+  recommendedSkillIds?: string[];
   source: ProvenanceTag;
 }
 
@@ -329,6 +341,8 @@ export interface BlueprintRunRecord {
   writersRoomReports?: WritersRoomCritiqueReport[];
   creativeLiberty?: CreativeLibertyLevel;
   templateId?: string;
+  /** Active Genre Craft Skill IDs selected/pinned for this blueprint run */
+  activeSkillIds?: string[];
   baseChapter: number;
   triggerSource: BlueprintTriggerSource;
   stage: BlueprintRunStage;
@@ -346,6 +360,9 @@ export interface BlueprintRunRecord {
   resolutionChoice?: ConflictResolutionChoice;
   simulatedAuthorNotes?: string[];
   pendingDiegeticBridge?: string;
+  constitutionPatch?: ConstitutionPatch;
+  arcReconciliation?: ArcReconciliationReport;
+  targetVolumeNumber?: number;
   lastError?: string;
   createdAt: number;
   updatedAt: number;

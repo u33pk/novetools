@@ -1104,6 +1104,7 @@ export class ChapterProductionRoles {
     brief: ChapterBrief;
     draft: ChapterDraftPayload;
     participatingEntitiesSummary: string;
+    auditSkillGuidance?: string;
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
   }): Promise<AuditReport> {
@@ -1127,6 +1128,7 @@ export class ChapterProductionRoles {
       executionOverrides,
       baseSystemPrompt: [
         "你是负责把关长篇小说逻辑连续性、叙事节奏与可读性的客观审校官。严禁凭主观好感放水，必须采用【基准 7.0 证据扣分制 + 木桶封顶律】逐项核查！",
+        ...(input.auditSkillGuidance ? [input.auditSkillGuidance] : []),
         "【客观扣分与驳回硬准则（每条违规必须给出正文原文证据）】",
         "1. 元话术泄露（Blocker，直接封顶 <= 6.0 并判 MINOR_REVISION）：正文若出现任何‘本卷终 / 全书完 / 任务完成 / 请继续指引 / （注：正文…）’等非小说旁白，category='hard_law', severity='blocker'。",
         "2. 跨章跳步断层、提前写死/死人复活与物理阻隔穿帮（Blocker，-1.5）：逐项核查以下硬伤，凡中任意一条必须判 Blocker：",

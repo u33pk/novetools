@@ -16,9 +16,13 @@ import type { TypedDecisionProvider } from "../decision/index.js";
 import type { DerivedEmbeddingIndexer } from "../embedding/index.js";
 import type { MemoryService } from "../memory/index.js";
 import {
+  bindCardsToOutlineRegistry,
   checkOutlineDryRun,
+  createInitialOutlineRegistry,
   evaluateTimeBudgetDrift,
   getGenreBeatTemplate,
+  reconcileArcOutcome,
+  registerRevealTopic,
 } from "../outline/index.js";
 import type {
   NovelSqliteStore,
@@ -120,7 +124,6 @@ function buildCooledPatternRules(
 }
 
 export class ChapterStateMachine {
-  private readonly triggeredDriftForArcs = new Set<string>();
   /** P-2: Background lookahead rolling outline promises keyed by target arcId */
   private readonly lookaheadOutlineTasks = new Map<string, Promise<void>>();
   private readonly helpers: ChapterPipelineHelpers;
@@ -432,11 +435,52 @@ export class ChapterStateMachine {
           case "CREATED":
           case "PLANNING_BEAT": {
             this.transitionStage(run, "PLANNING_BEAT");
-            await this.ensureRollingOutlineCard(run.chapterNumber, signal, run.runId);
+            const prevChNum = run.chapterNumber - 1;
+            const initialActiveSnap = this.memory.getActiveIndex(prevChNum);
+
+            // v8 (Plan A): Enforce fractal volume/arc boundaries before single-chapter planning
+            if (initialActiveSnap.needsNextVolumeGenesis) {
+              this.enterNeedsHumanGate(
+                run,
+                `第 ${run.chapterNumber} 章已跨出当前已规划卷边界，请先执行卷末 Dreaming 并调用 blueprint.startNextVolumeGenesis 开启下一卷分形立项。`,
+              );
+              return run;
+            }
+            if (initialActiveSnap.needsArcPlanning && this.blueprintMachine) {
+              try {
+                await this.blueprintMachine.planNextArcInVolume(
+                  {
+                    volumeNumber: initialActiveSnap.currentVolume,
+                    triggerSource: "arc_boundary",
+                  },
+                  signal,
+                );
+              } catch (err) {
+                if (signal?.aborted) throw err;
+                const msg = err instanceof Error ? err.message : String(err);
+                this.enterNeedsHumanGate(
+                  run,
+                  `第 ${run.chapterNumber} 章自动卷内滚幕规划 (ArcPlanner) 未通过门禁，禁止无纲裸奔：${msg}`,
+                );
+                return run;
+              }
+            }
+
+            try {
+              await this.ensureRollingOutlineCard(run.chapterNumber, signal, run.runId);
+            } catch (err) {
+              if (signal?.aborted) throw err;
+              const msg = err instanceof Error ? err.message : String(err);
+              this.enterNeedsHumanGate(
+                run,
+                `第 ${run.chapterNumber} 章滚动大纲预演门禁未通过，禁止带病进入 Director：${msg}`,
+              );
+              return run;
+            }
+
             const prePlannedCard = this.store.getOutlineChapterCard(
               run.chapterNumber,
             );
-            const prevChNum = run.chapterNumber - 1;
             const prevChForGuard =
               prevChNum > 0 ? this.memory.getChapter(prevChNum) : undefined;
             const activeSnapshot = this.memory.getActiveIndex(prevChNum);
@@ -1022,6 +1066,14 @@ export class ChapterStateMachine {
               .map((f) => `[${f.id}] ${f.title} (${f.status}): ${f.plantedSummary}`)
               .join("\n");
 
+            const auditSkillGuidance = this.contextCompiler.compileGenreSkillSlice(
+              "audit",
+              {
+                volumeNumber: run.volumeNumber,
+                maxTotalTokens: 420,
+              },
+            ).text;
+
             const auditPromise = this.roleRunner.runAuditor({
               invariantsSection,
               activeIndexSection,
@@ -1037,6 +1089,7 @@ export class ChapterStateMachine {
               brief: run.brief,
               draft: run.draft,
               participatingEntitiesSummary,
+              auditSkillGuidance: auditSkillGuidance || undefined,
               signal,
               onStream: (delta) => this.emitStreamDelta(run.runId, delta),
             });
@@ -1368,6 +1421,44 @@ export class ChapterStateMachine {
               run.memoryProposal,
             );
 
+            // v8: Sync confirmed reveals into host OutlineRegistry & reconcile arc outcome at arc boundary
+            const confirmedFsUpdates = (
+              run.memoryProposal.foreshadowingUpdates ?? []
+            ).filter(
+              (u) =>
+                u.revealStageAfter === "confirmed" ||
+                u.revealStageAfter === "metabolized",
+            );
+            if (confirmedFsUpdates.length > 0) {
+              const reg =
+                this.store.getOutlineRegistry() ??
+                createInitialOutlineRegistry(
+                  getGenreBeatTemplate(
+                    this.memory.getAuthorProfile()?.templateId ??
+                      this.memory.getBookRoadmap()?.templateId,
+                  ),
+                  run.chapterNumber,
+                );
+              for (const u of confirmedFsUpdates) {
+                registerRevealTopic(reg, u.title, {
+                  relatedForeshadowingIds: u.foreshadowingId
+                    ? [u.foreshadowingId]
+                    : [],
+                  status: u.revealStageAfter as "confirmed" | "metabolized",
+                  confirmedChapter: run.chapterNumber,
+                });
+              }
+              reg.updatedAtChapter = run.chapterNumber;
+              this.store.saveOutlineRegistry(reg, run.chapterNumber);
+            }
+
+            await this.reconcileArcIfAtBoundary(
+              run.chapterNumber,
+              run.volumeNumber,
+              run.arcId,
+              committedExitAnchor.storyTime,
+            );
+
             const outboxSyncedCount = this.config.workspace.autoMaterializeOutbox
               ? this.outboxProjector.flushOutbox()
               : 0;
@@ -1590,6 +1681,18 @@ export class ChapterStateMachine {
     );
     const prevChapter =
       chapterNumber > 1 ? this.memory.getChapter(chapterNumber - 1) : undefined;
+    const planningSnapshot = this.contextCompiler.compilePlanningCanonSnapshot(
+      chapterNumber - 1,
+      targetArc.volumeNumber,
+      { targetChapterRange: targetArc.chapterRange },
+    );
+    const baseRegistry =
+      this.store.getOutlineRegistry() ??
+      createInitialOutlineRegistry(template, chapterNumber - 1);
+    const targetVolumePlan = this.store
+      .getVolumePlans()
+      .find((v) => v.volumeNumber === targetArc.volumeNumber);
+
     const draftSnapshot = {
       effectiveFromChapter: chapterNumber,
       authorProfile,
@@ -1631,18 +1734,34 @@ export class ChapterStateMachine {
         existingFsIds.add(vh.id);
       }
     }
+    const volArcs = arcPlans.filter((a) => a.volumeNumber === targetArc.volumeNumber);
     const isFinalArcOfVolume =
-      arcPlans.length > 0 &&
-      targetArc.arcId === arcPlans[arcPlans.length - 1]?.arcId;
+      volArcs.length > 0 &&
+      targetArc.arcId === volArcs[volArcs.length - 1]?.arcId &&
+      targetVolumePlan !== undefined &&
+      targetArc.chapterRange[1] >= targetVolumePlan.chapterRange[1];
+
+    const allEntities = this.store.listEntities();
+    const knownEntityIds = new Set(allEntities.map((e) => e.id));
+    const knownStageIds = new Set([
+      ...allEntities.filter((e) => e.type === "location").map((e) => e.id),
+      ...(authorProfile.stageCatalog ?? []).map((s) => s.entityId),
+    ]);
+    const deceasedEntityIds = new Set(
+      allEntities.filter((e) => e.lifecycle === "deceased").map((e) => e.id),
+    );
 
     let repairViolations;
+    let previousCardsSummary: string | undefined;
     for (let attempt = 1; attempt <= 2; attempt++) {
-      const cards = await this.roleRunner.runOutlineDryRunner({
+      const workingRegistry = structuredClone(baseRegistry);
+      const rawCards = await this.roleRunner.runOutlineDryRunner({
         draft: draftSnapshot,
         template,
         targetArcs: [targetArc],
         startStoryTime: prevChapter?.exitAnchor.storyTime,
         repairViolations,
+        previousCardsSummary,
         unintroducedCharacterIds:
           unintroducedCharacterIds.length > 0
             ? unintroducedCharacterIds
@@ -1657,9 +1776,16 @@ export class ChapterStateMachine {
                 o.status === "addressed") &&
               o.dueByChapter >= targetArc.chapterRange[0] - 2,
           ),
+        planningSnapshot,
+        outlineRegistry: workingRegistry,
         signal,
         onStream: runId ? (delta) => this.emitStreamDelta(runId, delta) : undefined,
       });
+      const cards = bindCardsToOutlineRegistry(
+        rawCards,
+        [targetArc],
+        workingRegistry,
+      );
       const report = checkOutlineDryRun(cards, [targetArc], template, {
         maxConsecutiveSameStage:
           this.config.genesis?.maxConsecutiveSameStage ?? 2,
@@ -1671,32 +1797,106 @@ export class ChapterStateMachine {
           isFinalArcOfVolume && unintroducedCharacterIds.length > 0
             ? unintroducedCharacterIds
             : undefined,
+        knownEntityIds,
+        knownStageIds,
+        deceasedEntityIds,
+        facetRegistry: draftSnapshot.facetRegistry,
+        outlineRegistry: baseRegistry,
+        carryoverDeltas: planningSnapshot.carryoverDeltas,
+        volumePlan: targetVolumePlan,
+        enforceArcDeltaAllocation: true,
       });
-      this.store.upsertOutlineChapterCards(cards, chapterNumber - 1);
-      const scheduled = this.store.getNarrativeObligations();
-      const scheduleUpdates = cards.flatMap((card) =>
-        (card.obligationIds ?? []).flatMap((id) => {
-          const existing = scheduled.find((o) => o.obligationId === id);
-          if (!existing || existing.status === "resolved" || existing.status === "intentionally_abandoned") {
-            return [];
-          }
-          return [{
-            ...existing,
-            status: "scheduled" as const,
-            scheduledChapter: card.chapterNumber,
-            resolutionNote: card.obligationResolutionNotes?.join("；") || existing.resolutionNote,
-            updatedAt: Date.now(),
-          }];
-        }),
-      );
-      if (scheduleUpdates.length > 0) {
-        this.store.upsertNarrativeObligations(scheduleUpdates, chapterNumber - 1);
-      }
-      if (report.passed || attempt === 2) {
+
+      if (report.passed) {
+        this.store.upsertOutlineChapterCards(cards, chapterNumber - 1);
+        workingRegistry.updatedAtChapter = chapterNumber - 1;
+        this.store.saveOutlineRegistry(workingRegistry, chapterNumber - 1);
+        const scheduled = this.store.getNarrativeObligations();
+        const scheduleUpdates = cards.flatMap((card) =>
+          (card.obligationIds ?? []).flatMap((id) => {
+            const existing = scheduled.find((o) => o.obligationId === id);
+            if (
+              !existing ||
+              existing.status === "resolved" ||
+              existing.status === "intentionally_abandoned"
+            ) {
+              return [];
+            }
+            return [
+              {
+                ...existing,
+                status: "scheduled" as const,
+                scheduledChapter: card.chapterNumber,
+                resolutionNote:
+                  card.obligationResolutionNotes?.join("；") ||
+                  existing.resolutionNote,
+                updatedAt: Date.now(),
+              },
+            ];
+          }),
+        );
+        if (scheduleUpdates.length > 0) {
+          this.store.upsertNarrativeObligations(
+            scheduleUpdates,
+            chapterNumber - 1,
+          );
+        }
         return;
       }
+
       repairViolations = report.violations.filter((v) => v.severity === "blocker");
+      previousCardsSummary = cards
+        .map(
+          (c) =>
+            `Ch.${c.chapterNumber}: int=${c.emotionTarget?.intensity ?? "?"}, role=${c.pacingRole ?? "?"}, stage=${c.stageId}, day=${c.targetStoryTime?.day ?? "?"}, open=${c.openingMode ?? "?"}, end=${c.endingMode ?? "?"}`,
+        )
+        .join(" | ");
+      if (attempt === 2) {
+        // v8 hard gate: NEVER persist failed outline cards silently!
+        throw new Error(
+          `幕 ${targetArc.arcId} 滚动章卡门禁连续 2 轮未通过：${repairViolations.map((v) => `[${v.ruleId}] ${v.message}`).join("；")}`,
+        );
+      }
     }
+  }
+
+  private async reconcileArcIfAtBoundary(
+    chapterNumber: number,
+    volumeNumber: number,
+    arcId: string,
+    storyTime: ChapterRecord["storyTime"],
+  ): Promise<void> {
+    const arc = this.store
+      .getArcPlans(volumeNumber)
+      .find((a) => a.arcId === arcId);
+    if (!arc || chapterNumber < arc.chapterRange[1]) {
+      return;
+    }
+    const observedDeltasInArc = [];
+    for (let ch = arc.chapterRange[0]; ch <= arc.chapterRange[1]; ch++) {
+      const committedRun = this.store
+        .listChapterRuns(ch)
+        .find((r) => r.stage === "COMMITTED");
+      for (const d of committedRun?.memoryProposal?.observedDeltas ?? []) {
+        observedDeltasInArc.push(d);
+      }
+    }
+    const report = reconcileArcOutcome({
+      arc,
+      observedDeltasInArc,
+      activeEntities: this.store.listEntities(),
+      activeFacts: this.store.listTemporalFacts({ atChapter: chapterNumber }),
+      latestStoryTime: storyTime,
+      reconciledAtChapter: chapterNumber,
+    });
+    this.store.upsertArcReconciliation(report);
+    arc.reconciliationStatus =
+      report.status === "reconciled"
+        ? "reconciled"
+        : report.status === "carryover_required"
+          ? "carryover"
+          : "drifted";
+    this.store.saveArcPlans([arc]);
   }
 
   private async checkAndEscalateTimeDrift(
@@ -1706,7 +1906,8 @@ export class ChapterStateMachine {
     storyTime: ChapterRecord["storyTime"],
     signal?: AbortSignal,
   ): Promise<void> {
-    if (!this.blueprintMachine || this.triggeredDriftForArcs.has(arcId)) {
+    const triggeredSet = new Set(this.store.getTimeDriftTriggeredArcs());
+    if (!this.blueprintMachine || triggeredSet.has(arcId)) {
       return;
     }
     const authorProfile = this.memory.getAuthorProfile();
@@ -1731,7 +1932,7 @@ export class ChapterStateMachine {
       return;
     }
 
-    this.triggeredDriftForArcs.add(arcId);
+    this.store.markTimeDriftTriggeredArc(arcId, chapterNumber);
     const interactionMode =
       this.config.genesis?.defaultInteractionMode ?? "proposal_first";
     await this.blueprintMachine.handleTimeBudgetDrift({

@@ -3,3 +3,4 @@ export * from "./evaluation.js";
 export * from "./host.js";
 export * from "./memory.js";
 export * from "./pipeline.js";
+export * from "./skills.js";

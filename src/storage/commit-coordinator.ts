@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type {
+  AuthorProfile,
   BlueprintRunRecord,
   CanonSnapshotRecord,
   ChapterMemoryProposal,
   ChapterRecord,
   ChapterRunRecord,
+  ConstitutionPatch,
+  ConstitutionRecord,
   CrystallizedBlueprintDraft,
   DomainJsonValue,
   DreamingProposal,
@@ -17,6 +20,7 @@ import type {
   FactTransitionProposal,
   ForeshadowingRecord,
   ForeshadowingUpdateProposal,
+  OutlineRegistry,
   UniversalPredicate,
   WikiPageRecord,
 } from "../domain/index.js";
@@ -28,6 +32,121 @@ import {
 } from "./entity-normalizer.js";
 import { estimateTokens, sha256Hex, splitProseIntoSceneBeats } from "./hash.js";
 import type { NovelSqliteStore } from "./sqlite-store.js";
+
+export function applyConstitutionPatch(
+  existing: ConstitutionRecord,
+  patch: ConstitutionPatch | undefined,
+  effectiveChapter: number,
+): ConstitutionRecord {
+  if (!patch) {
+    return existing;
+  }
+  const mergeList = (
+    base: string[],
+    additions: string[] | undefined,
+    field: NonNullable<ConstitutionPatch["explicitRemovals"]>[number]["field"],
+  ): string[] => {
+    const removalSet = new Set(
+      (patch.explicitRemovals ?? [])
+        .filter((r) => r.field === field)
+        .map((r) => r.exactText.trim()),
+    );
+    const kept = base.filter((item) => !removalSet.has(item.trim()));
+    const seen = new Set(kept.map((item) => item.trim()));
+    for (const add of additions ?? []) {
+      const clean = add.trim();
+      if (clean && !seen.has(clean)) {
+        kept.push(clean);
+        seen.add(clean);
+      }
+    }
+    return kept;
+  };
+
+  const existingTimed = existing.timedRules ?? [];
+  const mergedTimed = [...existingTimed];
+  for (const tr of patch.addTimedRules ?? []) {
+    if (!mergedTimed.some((e) => e.id === tr.id)) {
+      mergedTimed.push(tr);
+    }
+  }
+
+  return {
+    worldLaws: mergeList(existing.worldLaws, patch.addWorldLaws, "worldLaws"),
+    scaleAnchors: mergeList(
+      existing.scaleAnchors,
+      patch.addScaleAnchors,
+      "scaleAnchors",
+    ),
+    protagonistCore: mergeList(
+      existing.protagonistCore,
+      patch.addProtagonistCore,
+      "protagonistCore",
+    ),
+    styleGuide: mergeList(existing.styleGuide, patch.addStyleGuide, "styleGuide"),
+    taboos: mergeList(existing.taboos, patch.addTaboos, "taboos"),
+    ...(mergedTimed.length > 0 ? { timedRules: mergedTimed } : {}),
+    updatedAtChapter: effectiveChapter,
+  };
+}
+
+function mergeAuthorProfileIncremental(
+  existing: AuthorProfile,
+  incoming: AuthorProfile,
+  effectiveChapter: number,
+): AuthorProfile {
+  const charMap = new Map(
+    (existing.characterCards ?? []).map((c) => [c.entityId, c]),
+  );
+  for (const c of incoming.characterCards ?? []) {
+    if (c?.entityId && !charMap.has(c.entityId)) {
+      charMap.set(c.entityId, c);
+    }
+  }
+  const stageMap = new Map(
+    (existing.stageCatalog ?? []).map((s) => [s.entityId, s]),
+  );
+  for (const s of incoming.stageCatalog ?? []) {
+    if (s?.entityId && !stageMap.has(s.entityId)) {
+      stageMap.set(s.entityId, s);
+    }
+  }
+  const relMap = new Map(
+    (existing.relationshipGraph ?? []).map((r) => [r.id, r]),
+  );
+  for (const r of incoming.relationshipGraph ?? []) {
+    if (r?.id) {
+      relMap.set(r.id, r);
+    }
+  }
+  const motifMap = new Map(
+    (existing.motifBudget ?? []).map((m) => [m.label, m]),
+  );
+  for (const m of incoming.motifBudget ?? []) {
+    if (m?.label && !motifMap.has(m.label)) {
+      motifMap.set(m.label, m);
+    }
+  }
+  const detailBank = Array.from(
+    new Set([...(existing.detailBank ?? []), ...(incoming.detailBank ?? [])]),
+  ).slice(0, 60);
+
+  return {
+    ...existing,
+    updatedAtChapter: effectiveChapter,
+    characterCards: Array.from(charMap.values()),
+    stageCatalog: Array.from(stageMap.values()),
+    relationshipGraph: Array.from(relMap.values()),
+    motifBudget: Array.from(motifMap.values()),
+    detailBank,
+    ...(incoming.narrativeSpine ? { narrativeSpine: incoming.narrativeSpine } : {}),
+    ...(incoming.activeSkillIds?.length
+      ? { activeSkillIds: incoming.activeSkillIds }
+      : existing.activeSkillIds?.length
+        ? { activeSkillIds: existing.activeSkillIds }
+        : {}),
+  };
+}
 
 /**
  * Coordinates all multi-table ACID commit & rewind transactions (Blueprint, Chapter, Dreaming)
@@ -125,9 +244,15 @@ export class CanonCommitCoordinator {
       ((entity as unknown as Record<string, unknown>).name as string) ||
       id;
     const aliases = Array.isArray(entity.aliases) ? entity.aliases : [];
+    const gender =
+      entity.gender && entity.gender !== "unspecified" ? entity.gender : null;
     const tier = entity.tier || "supporting";
     const lifecycle = entity.lifecycle || "active";
     const homeRegionId = entity.homeRegionId ?? null;
+    const scopeVolume =
+      typeof entity.scopeVolume === "number" && Number.isFinite(entity.scopeVolume)
+        ? entity.scopeVolume
+        : null;
     const firstSeen = entity.firstSeenChapter ?? 0;
     const lastSeen = entity.lastSeenChapter ?? firstSeen;
     const briefCard = entity.briefCard || canonicalName;
@@ -135,14 +260,16 @@ export class CanonCommitCoordinator {
     this.db
       .prepare(
         `INSERT INTO entities
-          (id, type, canonical_name, aliases_json, tier, lifecycle, home_region_id, first_seen_chapter, last_seen_chapter, brief_card)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, type, canonical_name, aliases_json, gender, tier, lifecycle, home_region_id, scope_volume, first_seen_chapter, last_seen_chapter, brief_card)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            canonical_name = excluded.canonical_name,
            aliases_json = excluded.aliases_json,
+           gender = COALESCE(excluded.gender, entities.gender),
            tier = excluded.tier,
            lifecycle = excluded.lifecycle,
            home_region_id = COALESCE(excluded.home_region_id, entities.home_region_id),
+           scope_volume = COALESCE(excluded.scope_volume, entities.scope_volume),
            last_seen_chapter = MAX(entities.last_seen_chapter, excluded.last_seen_chapter),
            brief_card = excluded.brief_card`,
       )
@@ -151,9 +278,11 @@ export class CanonCommitCoordinator {
         type,
         canonicalName,
         JSON.stringify(aliases),
+        gender,
         tier,
         lifecycle,
         homeRegionId,
+        scopeVolume,
         firstSeen,
         lastSeen,
         briefCard,
@@ -539,8 +668,8 @@ export class CanonCommitCoordinator {
   }
 
   /**
-   * Atomic commit for Genesis or Mid-Book Amendment (`blueprint_runs`).
-   * Invalidates all uncommitted stale `chapter_runs` as `SUPERSEDED_BY_AMENDMENT`.
+   * Atomic commit for Genesis, Arc Planning, Inter-Volume Genesis, or Mid-Book Amendment (`blueprint_runs`).
+   * Invalidates uncommitted stale `chapter_runs` as `SUPERSEDED_BY_AMENDMENT`.
    */
   commitBlueprintRun(
     runId: string,
@@ -549,6 +678,8 @@ export class CanonCommitCoordinator {
       rewindToChapter?: number;
       rewindReason?: string;
       pendingDiegeticBridge?: string;
+      constitutionPatch?: ConstitutionPatch;
+      outlineRegistry?: OutlineRegistry;
     },
   ): BlueprintRunRecord {
     return this.store.withTransaction(() => {
@@ -565,11 +696,94 @@ export class CanonCommitCoordinator {
       }
 
       const effCh = draft.effectiveFromChapter;
-      this.store.setSingleton("author_profile", draft.authorProfile, effCh);
-      this.store.setSingleton("constitution", draft.constitution, effCh);
-      this.store.setSingleton("book_roadmap", draft.bookRoadmap, effCh);
-      if (run.dryRunCards && run.dryRunCards.length > 0) {
-        this.store.setSingleton("outline_chapter_cards", run.dryRunCards, effCh);
+      const mode = run.mode;
+      const existingConstitution = this.store.getConstitution();
+      const existingProfile = this.store.getAuthorProfile();
+      const existingRoadmap = this.store.getBookRoadmap();
+
+      // 1. Mode-aware singleton persistence (protects constitution & historical metadata)
+      let effectiveConstitution: ConstitutionRecord;
+      let effectiveProfile: AuthorProfile;
+
+      if (mode === "genesis") {
+        effectiveConstitution = draft.constitution;
+        effectiveProfile = draft.authorProfile;
+        this.store.setSingleton("author_profile", effectiveProfile, effCh);
+        this.store.setSingleton("constitution", effectiveConstitution, effCh);
+        this.store.setSingleton("book_roadmap", draft.bookRoadmap, effCh);
+        if (run.dryRunCards && run.dryRunCards.length > 0) {
+          this.store.setSingleton("outline_chapter_cards", run.dryRunCards, effCh);
+        }
+      } else if (mode === "arc_planning") {
+        effectiveConstitution = existingConstitution ?? draft.constitution;
+        effectiveProfile = existingProfile ?? draft.authorProfile;
+        if (run.dryRunCards && run.dryRunCards.length > 0) {
+          this.store.upsertOutlineChapterCards(run.dryRunCards, effCh);
+        }
+      } else if (mode === "inter_volume_genesis") {
+        // Inter-volume fractal genesis NEVER overwrites constitution or prior volumes
+        effectiveConstitution = existingConstitution
+          ? applyConstitutionPatch(
+              existingConstitution,
+              options?.constitutionPatch ?? run.constitutionPatch,
+              effCh,
+            )
+          : draft.constitution;
+        effectiveProfile = existingProfile
+          ? mergeAuthorProfileIncremental(existingProfile, draft.authorProfile, effCh)
+          : draft.authorProfile;
+        this.store.setSingleton("author_profile", effectiveProfile, effCh);
+        this.store.setSingleton("constitution", effectiveConstitution, effCh);
+        if (existingRoadmap) {
+          const mergedRoadmap = {
+            ...existingRoadmap,
+            updatedAtChapter: effCh,
+            ...(draft.bookRoadmap.truthBible
+              ? { truthBible: draft.bookRoadmap.truthBible }
+              : {}),
+            ...(draft.bookRoadmap.majorMysteries?.length
+              ? {
+                  majorMysteries: Array.from(
+                    new Set([
+                      ...existingRoadmap.majorMysteries,
+                      ...draft.bookRoadmap.majorMysteries,
+                    ]),
+                  ),
+                }
+              : {}),
+          };
+          this.store.setSingleton("book_roadmap", mergedRoadmap, effCh);
+        } else {
+          this.store.setSingleton("book_roadmap", draft.bookRoadmap, effCh);
+        }
+        // Clean stale future cards >= effCh before inserting new volume's cards
+        this.store.deleteFutureOutlineCards(effCh, effCh);
+        if (run.dryRunCards && run.dryRunCards.length > 0) {
+          this.store.upsertOutlineChapterCards(run.dryRunCards, effCh);
+        }
+      } else {
+        // mode === "amendment"
+        effectiveConstitution = existingConstitution
+          ? applyConstitutionPatch(
+              existingConstitution,
+              options?.constitutionPatch ?? run.constitutionPatch,
+              effCh,
+            )
+          : draft.constitution;
+        effectiveProfile = draft.authorProfile;
+        this.store.setSingleton("author_profile", effectiveProfile, effCh);
+        this.store.setSingleton("constitution", effectiveConstitution, effCh);
+        this.store.setSingleton("book_roadmap", draft.bookRoadmap, effCh);
+        // CRITICAL v8 fix: always purge stale future cards & future arcs >= effCh on amendment
+        this.store.deleteFutureOutlineCards(effCh, effCh);
+        this.store.deleteFutureArcPlans(effCh);
+        if (run.dryRunCards && run.dryRunCards.length > 0) {
+          this.store.upsertOutlineChapterCards(run.dryRunCards, effCh);
+        }
+      }
+
+      if (options?.outlineRegistry) {
+        this.store.saveOutlineRegistry(options.outlineRegistry, effCh);
       }
 
       if (options?.pendingDiegeticBridge) {
@@ -578,32 +792,46 @@ export class CanonCommitCoordinator {
         this.store.setSingleton("pending_diegetic_bridges", bridges, effCh);
       }
 
-      for (const facet of draft.facetRegistry) {
-        this.db
-          .prepare(
-            `INSERT INTO facet_registry (facet_key, definition_json, updated_at_chapter)
-             VALUES (?, ?, ?)
-             ON CONFLICT(facet_key) DO UPDATE SET
-               definition_json = excluded.definition_json,
-               updated_at_chapter = excluded.updated_at_chapter`,
-          )
-          .run(facet.facetKey, JSON.stringify(facet), effCh);
-      }
+      if (mode !== "arc_planning") {
+        for (const facet of draft.facetRegistry) {
+          this.db
+            .prepare(
+              `INSERT INTO facet_registry (facet_key, definition_json, updated_at_chapter)
+               VALUES (?, ?, ?)
+               ON CONFLICT(facet_key) DO UPDATE SET
+                 definition_json = excluded.definition_json,
+                 updated_at_chapter = excluded.updated_at_chapter`,
+            )
+            .run(facet.facetKey, JSON.stringify(facet), effCh);
+        }
 
-      for (const vp of draft.volumePlans) {
-        this.db
-          .prepare(
-            `INSERT INTO volume_plans (volume_number, plan_json, effective_from_chapter, revision_version)
-             VALUES (?, ?, ?, ?)
-             ON CONFLICT(volume_number) DO UPDATE SET
-               plan_json = excluded.plan_json,
-               effective_from_chapter = excluded.effective_from_chapter,
-               revision_version = excluded.revision_version`,
-          )
-          .run(vp.volumeNumber, JSON.stringify(vp), vp.effectiveFromChapter, vp.revisionVersion);
+        for (const vp of draft.volumePlans) {
+          if (
+            mode === "inter_volume_genesis" &&
+            run.targetVolumeNumber !== undefined &&
+            vp.volumeNumber < run.targetVolumeNumber
+          ) {
+            // Never overwrite completed historical volume plans
+            continue;
+          }
+          this.db
+            .prepare(
+              `INSERT INTO volume_plans (volume_number, plan_json, effective_from_chapter, revision_version)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(volume_number) DO UPDATE SET
+                 plan_json = excluded.plan_json,
+                 effective_from_chapter = excluded.effective_from_chapter,
+                 revision_version = excluded.revision_version`,
+            )
+            .run(vp.volumeNumber, JSON.stringify(vp), vp.effectiveFromChapter, vp.revisionVersion);
+        }
       }
 
       for (const ap of draft.arcPlans) {
+        if (mode !== "genesis" && ap.chapterRange[1] < effCh) {
+          // Never mutate already-committed historical arcs
+          continue;
+        }
         this.db
           .prepare(
             `INSERT INTO arc_plans (arc_id, volume_number, plan_json, effective_from_chapter, revision_version)
@@ -624,13 +852,35 @@ export class CanonCommitCoordinator {
       }
 
       const scheduledFutureEntityIds = new Set<string>([
-        ...(draft.authorProfile.characterCards ?? []).map((c) => c.entityId),
+        ...(effectiveProfile.characterCards ?? []).map((c) => c.entityId),
         ...(run.dryRunCards ?? []).flatMap((c) => [
           ...(c.participantIds ?? []),
           ...(c.focusCastIds ?? []),
           ...(c.povConfig?.povEntityId ? [c.povConfig.povEntityId] : []),
         ]),
       ]);
+
+      const cardGenderById = new Map(
+        (effectiveProfile.characterCards ?? [])
+          .filter((c) => c.gender && c.gender !== "unspecified")
+          .map((c) => [c.entityId, c.gender!]),
+      );
+      const stageZoneById = new Map(
+        (effectiveProfile.stageCatalog ?? [])
+          .filter((s) => Boolean(s.zoneGroup))
+          .map((s) => [s.entityId, s.zoneGroup!.trim().toLowerCase()]),
+      );
+      const existingActiveNameToId = new Map<string, string>();
+      for (const ex of this.store.listEntities()) {
+        if (ex.lifecycle === "active" && ex.canonicalName.trim()) {
+          existingActiveNameToId.set(
+            `${ex.type}::${ex.canonicalName.trim()}`,
+            ex.id,
+          );
+        }
+      }
+      const effectiveVolNum =
+        run.targetVolumeNumber ?? draft.volumePlans[0]?.volumeNumber ?? 1;
 
       const seededIds = new Set<string>();
       for (const entity of draft.seedEntities) {
@@ -639,6 +889,46 @@ export class CanonCommitCoordinator {
           entity.canonicalName,
           entity.type,
         );
+        // Protect already-deceased entities from resurrection on inter_volume_genesis / amendment
+        if (mode !== "genesis") {
+          const existingEnt = this.store.getEntityById(entity.id);
+          if (existingEnt?.lifecycle === "deceased") {
+            continue;
+          }
+          // Deduplicate newly spawned entities that collide on canonicalName with an already-active entity
+          const dupKey = `${entity.type}::${entity.canonicalName.trim()}`;
+          const existingByName = existingActiveNameToId.get(dupKey);
+          if (existingByName && existingByName !== entity.id) {
+            continue;
+          }
+        }
+        // Populate canonical gender from characterCards or `[男]`/`[女]` briefCard marker to prevent pronoun/name drift
+        if (
+          entity.type === "character" &&
+          (!entity.gender || entity.gender === "unspecified")
+        ) {
+          const fromCard = cardGenderById.get(entity.id);
+          if (fromCard) {
+            entity.gender = fromCard;
+          } else if (/^\s*[【\[]\s*男\s*[】\]]/.test(entity.briefCard)) {
+            entity.gender = "male";
+          } else if (/^\s*[【\[]\s*女\s*[】\]]/.test(entity.briefCard)) {
+            entity.gender = "female";
+          }
+        }
+        // Stamp volume scope on supporting/minor local entities & ALL non-hub locations so volume-end retirement works cleanly
+        if (entity.scopeVolume === undefined) {
+          const zone = stageZoneById.get(entity.id);
+          const isExplicitHub = zone === "hub" || zone === "outer_hub";
+          if (
+            !isExplicitHub &&
+            (entity.type === "location" ||
+              entity.tier === "supporting" ||
+              entity.tier === "minor")
+          ) {
+            entity.scopeVolume = effectiveVolNum;
+          }
+        }
         // Guard against genesis LLM leaking future death/chapter outcomes into Ch.0 initial state
         if (effCh === 0) {
           const hasFutureChapterHint =
@@ -655,11 +945,21 @@ export class CanonCommitCoordinator {
         }
         this.upsertEntityInTx(entity);
         seededIds.add(entity.id);
+        if (entity.lifecycle === "active" && entity.canonicalName.trim()) {
+          existingActiveNameToId.set(
+            `${entity.type}::${entity.canonicalName.trim()}`,
+            entity.id,
+          );
+        }
       }
 
       // Ensure all stageCatalog locations are registered as active location entities
       for (const stage of draft.authorProfile.stageCatalog ?? []) {
         if (!stage?.entityId || seededIds.has(stage.entityId)) continue;
+        if (this.store.getEntityById(stage.entityId)) {
+          seededIds.add(stage.entityId);
+          continue;
+        }
         this.upsertEntityInTx({
           id: stage.entityId,
           type: "location",
@@ -667,6 +967,7 @@ export class CanonCommitCoordinator {
           aliases: [],
           tier: "supporting",
           lifecycle: "active",
+          ...(run.targetVolumeNumber ? { scopeVolume: run.targetVolumeNumber } : {}),
           firstSeenChapter: effCh,
           lastSeenChapter: effCh,
           briefCard: `${stage.name}（${stage.category}）：${(stage.sensoryDetails ?? []).join("、")}`,
@@ -700,14 +1001,19 @@ export class CanonCommitCoordinator {
         this.upsertWikiPageInTx(wiki);
       }
 
-      this.enqueueOutboxInTx(
-        "blueprint",
-        "constitution",
-        "blueprint/constitution.md",
-        this.store.renderConstitutionMarkdown(draft.constitution, draft.authorProfile),
-      );
+      if (mode !== "arc_planning") {
+        this.enqueueOutboxInTx(
+          "blueprint",
+          "constitution",
+          "blueprint/constitution.md",
+          this.store.renderConstitutionMarkdown(
+            effectiveConstitution,
+            effectiveProfile,
+          ),
+        );
+      }
 
-      // Invalidate any uncommitted stale chapter runs
+      // Invalidate any uncommitted stale chapter runs (for arc_planning only invalidate >= effCh)
       const staleRuns = this.db
         .prepare(
           `SELECT run_id, record_json FROM chapter_runs
@@ -717,11 +1023,18 @@ export class CanonCommitCoordinator {
 
       for (const row of staleRuns) {
         const parsed = JSON.parse(row.record_json) as ChapterRunRecord;
+        if (mode === "arc_planning" && parsed.chapterNumber < effCh) {
+          continue;
+        }
         parsed.stage = "SUPERSEDED_BY_AMENDMENT";
         this.store.saveChapterRun(parsed);
       }
 
-      run.crystallizedDraft = draft;
+      run.crystallizedDraft = {
+        ...draft,
+        authorProfile: effectiveProfile,
+        constitution: effectiveConstitution,
+      };
       run.stage = "COMMITTED";
       this.store.saveBlueprintRun(run);
       return run;
@@ -1011,6 +1324,9 @@ export class CanonCommitCoordinator {
         this.store.setSingleton("pending_diegetic_bridges", [], chNum);
       }
 
+      // Persist the committed memoryProposal (including verified observedDeltas) on the run record
+      // so arc-end reconciliation & ActiveIndex read real completed deltas instead of empty arrays.
+      run.memoryProposal = proposal;
       run.stage = "COMMITTED";
       this.store.saveChapterRun(run);
 

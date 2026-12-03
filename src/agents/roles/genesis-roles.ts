@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AgentOptions, AgentTool } from "@earendil-works/pi-agent-core";
 import type {
+  ArcPlan,
   AuditReport,
   AuthorIntentDelta,
   BlindDetectiveAuditReport,
@@ -22,6 +23,7 @@ import type {
   CompiledContextBundle,
   ComplexityTriageReport,
   ConflictResolutionChoice,
+  ConstitutionPatch,
   ConstitutionRecord,
   CreativeLibertyLevel,
   CrystallizedBlueprintDraft,
@@ -40,9 +42,12 @@ import type {
   IdeationTurnRecord,
   NarrativeFramingMode,
   ObservedStateDelta,
+  OutlineRegistry,
+  PlanningCanonSnapshot,
   ProseQualityReport,
   RepetitionGuardReport,
   SampleProseArtifact,
+  StageLocationSpec,
   StateDeltaSpec,
   StoryTimeCoordinate,
   StyleEditProposal,
@@ -51,11 +56,19 @@ import type {
   TimeHorizonSpec,
   TimelineEventRecord,
   TruthBibleRecord,
+  VolumeBalanceSheet,
+  VolumePlan,
   WikiPageRecord,
   WritersRoomCritiqueReport,
   WritersRoomSideCritique,
 } from "../../domain/index.js";
 import { extractStoryMinutes, inferStoryPeriodOrder } from "../../memory/index.js";
+import {
+  formatCanonicalArcId,
+  validateArcPlanOutput,
+  validateNextVolumeOutput,
+  validateOutlineCardsOutput,
+} from "../../outline/index.js";
 import {
   inferCanonicalEntityType,
   isDisposablePaperArtifactName,
@@ -77,6 +90,7 @@ export class GenesisBlueprintRoles {
     seedInput: string;
     template: GenreBeatTemplate;
     creativeLiberty: CreativeLibertyLevel;
+    skillCatalog?: string;
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
   }): Promise<{
@@ -95,7 +109,13 @@ export class GenesisBlueprintRoles {
         "2. **必须为每组提案确立符合题材常理的全书时间总盘子 `timeHorizon`**：若作者原文指定了时间跨度（包括**小时级封闭限时副本**如 12 小时，此时 `unit: \"hours\"`, `totalValue: 12`, `estimatedTotalDays: 1`, `startCalendarLabel: \"副本开启·00:00（12小时限时）\"`）则严格采用并标 `author_given`；若未指定，必须按题材常理给出合理跨度（例如校园/现代言情通常跨越 10~18 个月或 1~3 年；传统修真跨越数百年）并附 `rationale` 供作者确认。同时，若种子包含混合媒介设定（如 VR 网游武侠、副本规则、玩家身份），必须明确把玩家生态、真实得失筹码与核心情绪回报写进提案与 `loadBearingRules`，严禁滑向纯传统古风模板。",
         `3. 在自由发挥尺度 creativeLiberty = "${input.creativeLiberty}" 下，鼓励你主动构思有反差张力的关系切入点、丰富生活圈配角牵绊、多舞台切换与情绪名场面（embellishmentHighlights）。`,
         `4. 必须紧密围绕题材节拍包「${input.template.genreLabel} (${input.template.templateId})」，确保具备鲜明情绪推进与读者追更期待。`,
-        "5. 只输出合法 JSON：",
+        ...(input.skillCatalog
+          ? [
+              `5. 按需从下列题材工艺 Skill 目录中，为每组提案挑选最贴合的 0~2 个 Skill ID 填入 \`recommendedSkillIds\`（最多 1 个 structure 主结构 + 1~2 个 flavor 风味；若都不适用则填 \`[]\`，严禁臆造目录外的 ID）：`,
+              input.skillCatalog,
+            ]
+          : []),
+        "6. 只输出合法 JSON：",
         JSON.stringify(
           {
             pitches: [
@@ -116,6 +136,7 @@ export class GenesisBlueprintRoles {
                 },
                 recommended: true,
                 embellishmentHighlights: ["AI自由发挥亮点1（如：隐藏旧渊源）", "亮点2"],
+                recommendedSkillIds: [],
                 source: "agent_proposed",
               },
             ],
@@ -184,6 +205,13 @@ export class GenesisBlueprintRoles {
         embellishmentHighlights: Array.isArray(p.embellishmentHighlights)
           ? p.embellishmentHighlights
           : [],
+        ...(Array.isArray(p.recommendedSkillIds)
+          ? {
+              recommendedSkillIds: p.recommendedSkillIds
+                .map((s) => String(s ?? "").trim())
+                .filter(Boolean),
+            }
+          : {}),
         source: p.source ?? "agent_proposed",
       }),
     );
@@ -224,6 +252,7 @@ export class GenesisBlueprintRoles {
     existingConstitution?: ConstitutionRecord;
     existingFacets: FacetDefinition[];
     truthBible?: TruthBibleRecord;
+    skillGuidance?: string;
     slotRepairFeedback?: string[];
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
@@ -240,8 +269,9 @@ export class GenesisBlueprintRoles {
         "3. L2 多维物理舞台（>= 6 个不同场景）：seedEntities 中 type='location' 至少 6 个空间显著不同的地点，且 authorProfile.stageCatalog 至少 6 个，每项必须有 >=2 个非重复 sensoryDetails 与 dramaticAffordance。",
         "4. 文风与意象严格隔离：authorProfile.styleDna（以及 constitution.styleGuide）中**绝不允许出现**任何具体道具或环境意象词（禁止出现：冰咖啡、万宝龙、钢笔、风衣、纽扣、玻璃幕墙、落地窗、暴雨、冷白光等具体名词），只能写句法、叙述距离、对白比例（如 [0.4, 0.55]）与潜台词法则！具体意象必须登记到 authorProfile.motifBudget（至少 3 项，含 maxAppearancesPer30Chapters、cooldownChapters、alternativePool）。",
         `5. L3/L4 节拍包、时间总盘子与 StateDelta 预算：必须绑定模板 "${input.template.templateId}"，确立 authorProfile.timeHorizon（沿用并细化 selectedPitch.timeHorizon，含 totalValue/unit/estimatedTotalDays/startCalendarLabel/rationale），并在 volumePlans 与每个 arcPlan 中分配明确的 timeSpanBudget（expectedStartDay/expectedEndDay/startCalendarLabel/endCalendarLabel）！**跨幕日历必须与天数严格连续**（例如第3幕结束于 Day 450 十一月，第4幕若从 Day 451 开始必须仍是十一月，严禁 1 天跳到次年三月）；同时在主角与核心配角的 seedEntities.briefCard 或 seedFacts 中钉死初始周期锚点（如初始年级/年龄、核心信物唯一来历），防止跨年跳步时身份错乱或信物出现多个互斥出处。facetRegistry 可留空数组 []（系统自动合入模板 Required Facets）。`,
-        "6. 前两幕（arcPlans 至少 2 幕，例如 arc_1_1 [1..8] 与 arc_1_2 [9..16]）：每幕章数必须在 6~10 章之间（绝不超过 12 章），若用户明确指定了全书总章数（如 30 章），请规划 3~4 幕完整覆盖 1..30 章且 volumePlans[0].chapterRange 设为 [1, 30]。每幕必须配备：timeSpanBudget、requiredDeltas（条数 = 本幕章数，且至少 60% 为 irreversible 或 info_shift）、逐章 emotionCurve（intensity 1..5 必须呈波浪起伏，至少 1 个峰值 >=4）、stageRotation（allowedStageIds 覆盖多个舞台）。",
+        "6. 全书宏观灯塔 + 第 1 卷前两幕（远粗近细）：若作者指定总章数（如 300 章或 1000 章），`authorProfile.targetTotalChapters` 必须精确填写该章数，`bookRoadmap.phases` 必须覆盖 `1..targetTotalChapters` 的 4~6 个宏大阶段（每阶段带 `estimatedChapterSpan`、`thematicGoal`、`scaleLimitNote` 及 `milestoneDeltas`），`volumePlans` 至少规划第 1 卷（若总章数 >= 120 章，第 1 卷合理定为 50~80 章，后续卷由卷末分形立项动态展开；若总章数 <= 50 章，第 1 卷覆盖全书）。`arcPlans` 至少规划第 1 卷前两幕（如 `arc_v1_01 [1..8]` 与 `arc_v1_02 [9..16]`），每幕章数必须在 6~10 章之间（绝不超过 12 章），配备：`timeSpanBudget`、`requiredDeltas`（条数 >= 本幕章数，至少 60% 为 irreversible 或 info_shift）、`entryPredicates`/`exitPredicates`、逐章 `emotionCurve`（intensity 1..5 波浪起伏，至少 1 个峰值 >=4）、`stageRotation`（allowedStageIds 覆盖多个舞台）。",
         `7. 自由发挥与溯源标记：creativeLiberty = "${input.creativeLiberty}"。作者原文给出的约束标 source="author_given"，你补全的主干标 "agent_proposed"，你额外构思的反转/怪癖/渊源/暗线亮点标 "agent_embellished"。JSON 字符串内若需引用请用中文弯引号“”，严禁未转义英文双引号；**必须输出紧凑无缩进 JSON（不要做 2 空格多行美化排版！）**，seedWikiPages 留空 []，每条描述保持凝练（12~35字）。`,
+        input.skillGuidance ? `\n${input.skillGuidance}` : "",
         input.slotRepairFeedback?.length
           ? `\n【上一轮槽位门禁未通过项（本轮必须全部修复！）】\n${input.slotRepairFeedback.map((s) => `- ${s}`).join("\n")}`
           : "",
@@ -1547,6 +1577,10 @@ export class GenesisBlueprintRoles {
     unintroducedCharacterIds?: string[];
     steeringPatch?: NextArcSteeringPatch;
     narrativeObligations?: NarrativeObligation[];
+    planningSnapshot?: PlanningCanonSnapshot;
+    outlineRegistry?: OutlineRegistry;
+    retiredStageIds?: Set<string>;
+    skillGuidance?: string;
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
   }): Promise<ChapterOutlineCard[]> {
@@ -1554,263 +1588,956 @@ export class GenesisBlueprintRoles {
       input.targetArcs && input.targetArcs.length > 0
         ? input.targetArcs
         : input.draft.arcPlans.slice(0, 2);
-    const parsed = await this.invoker.runIsolatedStructuredJson<{ cards?: ChapterOutlineCard[] }>({
-      role: "director",
+
+    const charById = new Map<
+      string,
+      {
+        id: string;
+        canonicalName: string;
+        tier: EntityRecord["tier"];
+        lifecycle: EntityRecord["lifecycle"];
+        briefCard: string;
+      }
+    >();
+    for (const e of input.planningSnapshot?.activeEntities ?? []) {
+      if (e.type === "character" && e.lifecycle === "active") {
+        charById.set(e.id, {
+          id: e.id,
+          canonicalName: e.canonicalName,
+          tier: e.tier,
+          lifecycle: e.lifecycle,
+          briefCard: e.briefCard,
+        });
+      }
+    }
+    for (const e of input.draft.seedEntities) {
+      if (
+        e.type === "character" &&
+        e.lifecycle !== "deceased" &&
+        e.lifecycle !== "dormant" &&
+        !charById.has(e.id)
+      ) {
+        charById.set(e.id, {
+          id: e.id,
+          canonicalName: e.canonicalName,
+          tier: e.tier,
+          lifecycle: e.lifecycle,
+          briefCard: e.briefCard,
+        });
+      }
+    }
+    const activeChars = Array.from(charById.values());
+
+    const retiredStages = input.retiredStageIds ?? new Set<string>();
+    const stageById = new Map<string, StageLocationSpec>();
+    for (const s of input.planningSnapshot?.activeStages ?? []) {
+      if (s?.entityId && !retiredStages.has(s.entityId)) {
+        stageById.set(s.entityId, s);
+      }
+    }
+    for (const s of input.draft.authorProfile.stageCatalog ?? []) {
+      if (s?.entityId && !retiredStages.has(s.entityId) && !stageById.has(s.entityId)) {
+        stageById.set(s.entityId, s);
+      }
+    }
+    const activeStages = Array.from(stageById.values());
+    const sampleLeadId = activeChars[0]?.id ?? "char_lead_a";
+    const sampleSecondId = activeChars[1]?.id ?? sampleLeadId;
+    const sampleStageId = activeStages[0]?.entityId ?? "loc_1";
+    const rawSampleDelta = targetArcs[0]?.requiredDeltas?.find(
+      (d) => Boolean(d?.fromState?.trim()) && Boolean(d?.toState?.trim()),
+    );
+    const sampleDelta = rawSampleDelta
+      ? {
+          id: rawSampleDelta.id,
+          dimension: rawSampleDelta.dimension,
+          ...(rawSampleDelta.facetKey ? { facetKey: rawSampleDelta.facetKey } : {}),
+          subjectId: rawSampleDelta.subjectId,
+          ...(rawSampleDelta.objectId ? { objectId: rawSampleDelta.objectId } : {}),
+          fromState: rawSampleDelta.fromState,
+          toState: rawSampleDelta.toState,
+          irreversibility: rawSampleDelta.irreversibility,
+          costOrTrigger: rawSampleDelta.costOrTrigger,
+          source: "agent_proposed" as const,
+        }
+      : undefined;
+
+    const facetEnumSummary = input.draft.facetRegistry
+      .filter((f) => f.valueType === "ordered_enum" && f.orderedValues?.length)
+      .map((f) => `- facetKey="${f.facetKey}": 仅允许 [${f.orderedValues!.join(" -> ")}]`)
+      .join("\n");
+
+    const availableArcDeltaIds = targetArcs.flatMap((a) =>
+      (a.requiredDeltas ?? []).map((d) => ({
+        arcId: a.arcId,
+        id: d.id,
+        dimension: d.dimension,
+        ...(d.facetKey ? { facetKey: d.facetKey } : {}),
+        subjectId: d.subjectId,
+        fromState:
+          d.fromState?.trim() || `变化前状态(${d.dimension})`,
+        toState:
+          d.toState?.trim() || `${(d.costOrTrigger ?? "变化后状态").slice(0, 28)}`,
+        irreversibility: d.irreversibility,
+        costOrTrigger: d.costOrTrigger,
+      })),
+    );
+
+    const parsed = await this.invoker.runIsolatedStructuredJson<{
+      cards: ChapterOutlineCard[];
+    }>({
+      role: "outlinePlanner",
+      validate: (raw) =>
+        validateOutlineCardsOutput<{ cards: ChapterOutlineCard[] }>(raw),
       baseSystemPrompt: [
-        "你是超长篇小说大纲俯瞰排片师（Outline Dry-Runner）。在不生成任何正文的前提下，将 targetArcs 展开为逐章 ChapterOutlineCard[]，统筹时间跨度、连续事件簇 vs 跳时间节点、平缓/高潮波形、开篇切入/收尾模式与剧情驱动的视角切换。",
-        "【硬性排片指标（逐条对照，违反任意条都会被打回重排！）】",
-        "1. 覆盖全部 targetArcs 的每一章，连续无遗漏。",
-        "2. 每一章的 plannedDeltas 必须包含至少 1 条 irreversibility 为 'irreversible' 或 'info_shift' 的具体 StateDeltaSpec！禁止原地空转。",
-        "3. **时间流与结构化时钟（严禁跳步撞钩或两章原地冻结！）**：必须严格对齐每幕 `timeSpanBudget` 与 `timeHorizon`。**若全书为小时级封闭限时事件（`timeHorizon.unit === 'hours'`，如 12 小时限时副本）**：所有章均落在 `day: 1`，必须在 `targetStoryTime` 中填写严格递增的数值字段 **`elapsedMinutes`（0..720）**（非平行视角章严禁连续两章停在同一分钟！）并同步标明 `period` 与 `label`，同时将 `constitution.timedRules` 中规定的定时窗口算清！若为跨天/跨月长周期题材，则填写 `calendarMonth`（1..12）并显式交替安排 `continuous_cluster` / `routine_skip` / `time_jump_montage`，严守跳步前章必须 `quiet_cut` 或 `dialogue_cutoff` 收口。",
-        "4. **三轨节奏波浪、结构化去重键与角色抉择标记（硬门禁）**：**绝不允许连续 3 章维持高强度张力（`intensity >= 4` 或 `climax_cluster`）**，每 2 章高压推进后必须插入 1 章 `aftermath` 或 `daily_breather`；重大折损/出局后的 1~2 章内必须留有余波消化窗；**严禁在不同章节重复安排同一真相的公审或大型场面**——涉及重大揭示的章请填 `revealTopicKey`（如 `fake_weapon_clue`），涉及大型公共场面的章请填 `setpieceKey`，涉及核心人物两难/背叛/重大抉择的章请设 `requiresCharacterSim: true`。",
-        "5. **打破八股：开篇与收尾形态必须多样化**：显式安排 `openingMode`（`mid_action` / `dialogue_cut_in` / `aftermath_cut` / `slice_of_life_detail`）与 `endingMode`（`quiet_cut` / `dialogue_cutoff` / `unresolved_action` / `dramatic_hook`）。**禁止连续 3 章用同一种开篇模式，也禁止连续 3 章都挂 dramatic_hook**（连续叙事的日常/过渡/余波章应以 `quiet_cut` 或 `dialogue_cutoff` 自然收束）。",
-        "6. **剧情驱动的视角调度（`povConfig`）**：以主角视角为主（`main_lead`），在需要打破单一视角疲劳、交代对手阴谋或制造信息差缝隙时安排 `co_lead` 或 `parallel_cutaway`（如反派/配角的半段暗线，可搭配 `narrativeFraming`: `'half_revealed_clue'` 或 `'misdirection_framing'`，并标明 `surfacePresentation` 与真实底牌 `underlyingTruth`）。",
-        "7. **三层配角与群演站位**：标明推进本集变化的 `focusCastIds`（核心角色/配角 ID）和营造氛围的非持久 `ambientCast`（如 `[\"外围放风的公会小队\", \"蹲在石阶上啃回血馒头的散人\"]`）。",
+        "你是超长篇小说大纲俯瞰排片师（Outline Dry-Runner / outlinePlanner）。在不生成任何正文的前提下，将 targetArcs 展开为逐章 ChapterOutlineCard[]，统筹时间跨度、连续事件簇 vs 跳时间节点、平缓/高潮波形、开篇切入/收尾模式与剧情驱动的视角切换。",
+        "【硬性排片契约（由 pi-schema 与 DryRunChecker v2 严格机检，违反任意条都会被打回重排！）】",
+        "1. 章节全覆盖：必须精确覆盖全部 targetArcs 的每一个章号（零缺章、零重章、零越界），`arcId` 必须原样使用 `targetArcs` 中的 `arcId`。",
+        "2. 状态变化与幕级 Delta 绑定：每一章的 `plannedDeltas` 必须包含至少 1 条 `irreversibility` 为 `'irreversible'` 或 `'info_shift'` 的 `StateDeltaSpec`！本幕 `availableArcDeltaIds` 与 `carryoverDeltas` 中的硬变化必须尽量全部落位并**原样引用其 `id`**（每章额外新增的本地变化可标 `id: \"NEW_LOCAL\"` 由宿主分配）。",
+        facetEnumSummary
+          ? `3. 【Facet 合法枚举红线】凡 dimension="facet" 时，\`fromState / toState\` 必须严格取自以下注册表枚举，严禁自造档位：\n${facetEnumSummary}`
+          : "3. 若使用 dimension=\"facet\"，必须严格使用 FacetRegistry 中注册的 facetKey 与合法值类型。",
+        "4. 【外键与亡者禁入】`stageId` 必须取自 `activeStages`；`participantIds / focusCastIds / povConfig.povEntityId / plannedDeltas[].subjectId` 必须全部取自 `characterEntities`，**严禁出现 `deceasedEntityIds` 中的已死亡/已退场角色**！",
+        "5. 【时间流与结构化时钟】严格对齐每幕 `timeSpanBudget` 与 `timeHorizon`。小时级副本（`unit === 'hours'`）在 `targetStoryTime` 填严格递增 `elapsedMinutes`；跨天/跨月长周期题材填 `calendarMonth`（1..12）并显式交替安排 `continuous_cluster` / `routine_skip` / `time_jump_montage`，跳步前章必须 `quiet_cut` 或 `dialogue_cutoff` 收口。",
+        "6. 【三轨节奏波浪与去重键】严禁连续 3 章 `intensity >= 4` 或 `climax_cluster`，每 2 章高压后插 1 章 `aftermath` 或 `daily_breather`；重大折损后 1~2 章留余波窗；**凡首次揭穿核心阴谋、关键机制或不可逆代价的 `info_shift` / `knowledge` 章节，必须填写简短语义 `revealTopicKey`（如 `ledger_forgery`、`memory_cost_name`），禁止留空且禁止复用 `confirmedRevealKeys`**；涉及大型公开场面填 `setpieceKey`（禁止复用本卷已用场面）；关键两难章设 `requiresCharacterSim: true`；**每章 `workingTitle` 必须独一无二，严禁与前文或同批次其他章重名**。",
+        "7. 【开篇与收尾形态】每章必填合法 `openingMode`（`mid_action` | `dialogue_cut_in` | `aftermath_cut` | `slice_of_life_detail`）与 `endingMode`（`quiet_cut` | `dialogue_cutoff` | `unresolved_action` | `dramatic_hook`），禁止连续 3 章同开篇或连续 3 章 `dramatic_hook`。",
+        "8. 【视角调度与三层配角】每章必填 `povConfig`（`povEntityId` + `povMode: main_lead | co_lead | parallel_cutaway`；注意：主角在场仅借他人视角观察请用 `co_lead`，`parallel_cutaway` 仅用于主角不在场的异地/异域切镜），标明 `focusCastIds` 与非持久 `ambientCast`。",
         (input.draft.authorProfile.stagePolicy ??
           input.template.structuralRules.stagePolicy) === "anchored_arena"
-          ? "8. **固定主舞台策略（anchored_arena）**：允许核心主会场/议会厅连续多章驻留，但每章必须填写具体的 `dramaticFocusZone`（如“主会场·规则武器全息演示台”、“茶歇走廊密谈区”、“四常闭门理事厅”、“边缘席同传译员舱”），严禁连续 3 章停留在同一焦点区且冲突形态雷同；同时在主会场与后台密室/代表团驻地之间交替呼吸；emotionTarget.intensity 呈波浪起伏（不能连平 3 章，每幕至少 1 个峰值 >=4）；注重停顿、欢乐吐槽、焦灼博弈、唇枪舌剑与众人喝彩的节奏变奏！"
-          : "8. stageId 必须来自 stageCatalog，同一 stageId 禁止连续出现超过 2 章；signatureActionTags 遵守 4~6 章冷却期；emotionTarget.intensity 呈波浪起伏（不能连平 3 章，每幕至少 1 个峰值 >=4）；" +
+          ? "9. 【固定主舞台策略 anchored_arena】允许核心主舞台连续驻留，但每章必填 `dramaticFocusZone`，严禁连续 3 章停留在同一焦点区且冲突形态雷同；`emotionTarget.intensity` 呈波浪起伏（不能连平 3 章，每幕至少 1 个峰值 >=4）。"
+          : "9. 【舞台轮换与题材规则】同一 `stageId` 禁止连续超过 2 章；`signatureActionTags` 优先取自 `outlineRegistry.allowedActionTags` 且同一标签 4~6 章内严禁复用（普通推进章请留空 `[]`，仅在真正的核心标志动作章填写 1 个标签！）；`emotionTarget.intensity` 呈波浪起伏（不能连平 3 章，每幕至少 1 个峰值 >=4）；" +
             (input.template.templateId === "romance_v1"
               ? `双主角互动占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}% 且绝不允许连续 > ${input.template.structuralRules.maxChaptersWithoutPrimaryDelta} 章无主轴情感推进。`
-              : `群像多方对手戏占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}%，轮换调度建档的不同性格角色出场（严禁全程只写两三个人）；每隔 2~3 章安排具体冲突或交锋；全书穿插 >= 2 处 misdirection_framing 或 half_revealed_clue 公平误导/线索章（明确给出读者可见的 surfacePresentation 与后台真实的 underlyingTruth），并在核心规则与巅峰对决节点推向高潮！`),
+              : `群像多方对手戏占比 >= ${Math.round(input.template.structuralRules.minLeadInteractionRatio * 100)}%，轮换调度活跃阵容（严禁全程只写两三个人）；穿插公平误导或半揭示线索章（标注 surfacePresentation 与 underlyingTruth）。`),
         input.narrativeObligations?.length
-          ? "9. **叙事欠账必须排片或明确放弃**：输入中的每个 `NarrativeObligation` 都是盲审实锤的未兑现期待。若属于本幕，必须在最合适章卡的 `obligationIds` 中登记，并让该章场景正面交代结果或真实代价；确需放弃时必须给出剧情内理由并写 `obligationResolutionNotes`，严禁继续滚动成一句提醒。"
+          ? "10. 【叙事欠账排片】输入中的 `NarrativeObligation` 须在合适章卡的 `obligationIds` 中登记并交代结果或代价。"
+          : "",
+        input.skillGuidance || input.planningSnapshot?.planningSkillGuidance
+          ? `\n${input.skillGuidance || input.planningSnapshot?.planningSkillGuidance}`
           : "",
         input.repairViolations?.length
           ? `\n【上一轮大纲预演违规清单（必须精准修正以下具体章节！）】\n${input.repairViolations.map((v) => `- [${v.ruleId}] ${v.chapterNumber ? `Ch.${v.chapterNumber} ` : ""}${v.message}`).join("\n")}${
               input.previousCardsSummary
-                ? `\n【上一轮各章强度/开合快照（对照精准微调违规章，切勿改崩其他合规章！）】\n${input.previousCardsSummary}`
+                ? `\n【上一轮各章强度/开合快照（精准微调违规章，切勿改崩合规章！）】\n${input.previousCardsSummary}`
                 : ""
             }`
           : "",
-        "只输出合法 JSON：{ \"cards\": ChapterOutlineCard[] }，每张卡片严格包含以下字段：",
-        JSON.stringify(
-          {
-            cards: [
-              {
-                chapterNumber: targetArcs[0]?.chapterRange[0] ?? 1,
-                arcId: targetArcs[0]?.arcId ?? "arc_1_1",
-                obligationIds: [],
-                obligationResolutionNotes: [],
-                workingTitle: "暂定章名",
-                stageId: "loc_xxx",
-                participantIds: ["char_lead_a", "char_lead_b"],
-                focusCastIds: ["char_lead_a", "char_lead_b"],
-                ambientCast: ["起哄的两名队友"],
-                conflictType: "日常斗嘴试探",
-                timeFlowMode: "routine_skip",
-                targetStoryTime: {
-                  day: input.startStoryTime?.day ?? targetArcs[0]?.timeSpanBudget?.expectedStartDay ?? 1,
-                  period: "下午",
-                  periodOrder: 4,
-                  label: "第1天·下午",
-                  calendarHint: "九月上旬·午后",
-                },
-                pacingRole: "buildup",
-                openingMode: "dialogue_cut_in",
-                endingMode: "quiet_cut",
-                povConfig: {
-                  povEntityId: "char_lead_a",
-                  povMode: "main_lead",
-                  reason: "紧贴主视角推进互动",
-                },
-                narrativeFraming: "straight",
-                plannedDeltas: [
-                  {
-                    id: "delta_ch1_1",
-                    dimension: "facet",
-                    facetKey: "intimacy",
-                    subjectId: "char_lead_a",
-                    objectId: "char_lead_b",
-                    fromState: "strangers",
-                    toState: "curious_spark",
-                    irreversibility: "irreversible",
-                    costOrTrigger: "触发变化的具体事件",
-                    source: "agent_proposed",
-                  },
-                ],
-                emotionTarget: {
-                  chapterNumber: targetArcs[0]?.chapterRange[0] ?? 1,
-                  primaryEmotion: "一见钟情的心动雀跃",
-                  intensity: 3,
-                  readerPayoff: "读者情绪回报",
-                },
-                signatureActionTags: [],
-                motifLabelsUsed: [],
-                hookType: "生活余韵",
-                summary: "20~40字本章核心推进",
+        "只输出单行紧凑合法 JSON：{ \"cards\": ChapterOutlineCard[] }（所有字段必须严格符合骨架，禁止省略必填字段）：",
+        JSON.stringify({
+          cards: [
+            {
+              chapterNumber: targetArcs[0]?.chapterRange[0] ?? 1,
+              arcId: targetArcs[0]?.arcId ?? "arc_v1_01",
+              obligationIds: [],
+              obligationResolutionNotes: [],
+              workingTitle: "暂定章名",
+              stageId: sampleStageId,
+              participantIds: Array.from(new Set([sampleLeadId, sampleSecondId])),
+              focusCastIds: Array.from(new Set([sampleLeadId, sampleSecondId])),
+              ambientCast: ["场景氛围路人描述"],
+              conflictType: "规则博弈",
+              timeFlowMode: "routine_skip",
+              targetStoryTime: {
+                day:
+                  input.startStoryTime?.day ??
+                  targetArcs[0]?.timeSpanBudget?.expectedStartDay ??
+                  1,
+                period: "下午",
+                periodOrder: 3,
+                label: "第1天·下午",
+                calendarHint:
+                  targetArcs[0]?.timeSpanBudget?.startCalendarLabel ?? "开篇时段",
               },
-            ],
-          },
-          null,
-          2,
-        ),
+              pacingRole: "buildup",
+              openingMode: "dialogue_cut_in",
+              endingMode: "quiet_cut",
+              povConfig: {
+                povEntityId: sampleLeadId,
+                povMode: "main_lead",
+                reason: "紧贴主视角推进核心矛盾",
+              },
+              narrativeFraming: "straight",
+              plannedDeltas: [
+                sampleDelta ?? {
+                  id: "NEW_LOCAL",
+                  dimension: "knowledge",
+                  subjectId: sampleLeadId,
+                  fromState: "变化前具体状态",
+                  toState: "变化后具体状态",
+                  irreversibility: "irreversible",
+                  costOrTrigger: "触发该变化的客观事件与代价",
+                  source: "agent_proposed",
+                },
+              ],
+              emotionTarget: {
+                chapterNumber: targetArcs[0]?.chapterRange[0] ?? 1,
+                primaryEmotion: "紧张试探",
+                intensity: 3,
+                readerPayoff: "读者核心期待兑现",
+              },
+              signatureActionTags: [],
+              motifLabelsUsed: [],
+              hookType: "信息差悬念",
+              summary: "20~40字本章核心推进",
+            },
+          ],
+        }),
       ]
         .filter(Boolean)
         .join("\n"),
-      userPrompt: JSON.stringify(
-        {
-          timeHorizon: input.draft.authorProfile.timeHorizon,
-          startStoryTime: input.startStoryTime,
-          targetArcs,
-          characterEntities: input.draft.seedEntities
-            .filter((e) => e.type === "character")
-            .map((e) => ({
-              id: e.id,
-              name: e.canonicalName,
-              tier: e.tier,
-              briefCard: e.briefCard,
-            })),
-          characterCards: input.draft.authorProfile.characterCards,
-          ...(input.unintroducedCharacterIds?.length
-            ? {
-                unintroducedCharacterIdsMustRotateIn:
-                  input.unintroducedCharacterIds,
-              }
-            : {}),
-          ...(input.steeringPatch &&
-          (input.steeringPatch.bannedFormulaLoops.length > 0 ||
-            input.steeringPatch.staleThreadReminders.length > 0 ||
-            input.steeringPatch.extraCooledPhrases.length > 0)
-            ? {
-                nextArcSteeringPatchFromBlindAudit: {
-                  instruction:
-                    "以下为上一幕三家异构盲审团实锤提炼的跨幕纠偏令：新幕排片必须彻底避开 bannedFormulaLoops 中的同构套路（换招或升级反派策略），并择机唤醒 staleThreadReminders 中的沉睡支线！",
-                  bannedFormulaLoops: input.steeringPatch.bannedFormulaLoops,
-                  staleThreadReminders: input.steeringPatch.staleThreadReminders,
-                  extraCooledPhrases: input.steeringPatch.extraCooledPhrases,
-                },
-              }
-            : {}),
-          stageCatalog: input.draft.authorProfile.stageCatalog,
-          motifBudget: input.draft.authorProfile.motifBudget,
-          ...(input.narrativeObligations?.length
-            ? {
-                narrativeObligationsMustScheduleOrResolve:
-                  input.narrativeObligations.map((o) => ({
-                    obligationId: o.obligationId,
-                    summary: o.summary,
-                    dueByChapter: o.dueByChapter,
-                    status: o.status,
-                  })),
-              }
-            : {}),
-          templateStructuralRules: input.template.structuralRules,
-          ...(input.draft.truthBible ?? input.draft.bookRoadmap.truthBible
-            ? {
-                truthBible:
-                  input.draft.truthBible ?? input.draft.bookRoadmap.truthBible,
-                seedForeshadowing: input.draft.seedForeshadowing,
-              }
-            : {}),
-        },
-        null,
-        2,
-      ),
+      userPrompt: JSON.stringify({
+        timeHorizon: input.draft.authorProfile.timeHorizon,
+        startStoryTime:
+          input.startStoryTime ?? input.planningSnapshot?.currentStoryTime,
+        targetArcs,
+        availableArcDeltaIds,
+        ...(input.planningSnapshot?.carryoverDeltas?.length
+          ? { carryoverDeltasMustAllocate: input.planningSnapshot.carryoverDeltas }
+          : {}),
+        ...(input.planningSnapshot
+          ? {
+              liveCanonContext: {
+                asOfChapter: input.planningSnapshot.asOfChapter,
+                activePhase: input.planningSnapshot.activePhase,
+                currentVolumePlan: input.planningSnapshot.currentVolumePlan,
+                remainingVolumeMilestones:
+                  input.planningSnapshot.remainingVolumeMilestones,
+                recentArcSummaries: input.planningSnapshot.recentArcSummaries,
+                recentDigests: input.planningSnapshot.recentDigests,
+                currentFactSnapshots: input.planningSnapshot.currentFactSnapshots,
+                pendingAftershockDebts:
+                  input.planningSnapshot.pendingAftershockDebts,
+                deceasedEntityIds: input.planningSnapshot.deceasedEntityIds,
+                confirmedRevealKeys: input.planningSnapshot.confirmedRevealKeys,
+              },
+            }
+          : {}),
+        characterEntities: activeChars,
+        characterCards:
+          input.planningSnapshot?.activeCharacterCards ??
+          input.draft.authorProfile.characterCards,
+        ...(input.unintroducedCharacterIds?.length
+          ? {
+              unintroducedCharacterIdsMustRotateIn:
+                input.unintroducedCharacterIds,
+            }
+          : {}),
+        ...(input.steeringPatch &&
+        (input.steeringPatch.bannedFormulaLoops.length > 0 ||
+          input.steeringPatch.staleThreadReminders.length > 0 ||
+          input.steeringPatch.extraCooledPhrases.length > 0)
+          ? {
+              nextArcSteeringPatchFromBlindAudit: {
+                bannedFormulaLoops: input.steeringPatch.bannedFormulaLoops,
+                staleThreadReminders: input.steeringPatch.staleThreadReminders,
+                extraCooledPhrases: input.steeringPatch.extraCooledPhrases,
+              },
+            }
+          : {}),
+        activeStages,
+        motifBudget: input.draft.authorProfile.motifBudget,
+        outlineRegistry: input.outlineRegistry ?? input.planningSnapshot?.outlineRegistry,
+        // All-path foreshadowing (ALWAYS passed, never gated behind truthBible!)
+        activeForeshadowing:
+          input.planningSnapshot?.activeForeshadowing ??
+          input.draft.seedForeshadowing,
+        ...(input.planningSnapshot?.awakenedVaultHooks?.length
+          ? { awakenedVaultHooks: input.planningSnapshot.awakenedVaultHooks }
+          : {}),
+        ...(input.narrativeObligations?.length
+          ? {
+              narrativeObligationsMustScheduleOrResolve:
+                input.narrativeObligations.map((o) => ({
+                  obligationId: o.obligationId,
+                  summary: o.summary,
+                  dueByChapter: o.dueByChapter,
+                  status: o.status,
+                })),
+            }
+          : {}),
+        templateStructuralRules: input.template.structuralRules,
+        ...(input.draft.truthBible ?? input.draft.bookRoadmap.truthBible
+          ? {
+              truthBible:
+                input.draft.truthBible ?? input.draft.bookRoadmap.truthBible,
+            }
+          : {}),
+      }),
       signal: input.signal,
       onStream: input.onStream,
     });
 
-    const rawCards = Array.isArray(parsed.cards) ? parsed.cards : [];
-    const fallbackStage = input.draft.authorProfile.stageCatalog?.[0]?.entityId ?? "loc_1";
-    const defaultStartDay =
-      input.startStoryTime?.day ??
-      targetArcs[0]?.timeSpanBudget?.expectedStartDay ??
-      1;
-    const defaultLead =
-      input.draft.authorProfile.characterCards?.[0]?.entityId ??
-      input.draft.seedEntities.find((e) => e.type === "character")?.id ??
-      "char_lead_a";
-
-    return rawCards.map((c: any, idx: number) => {
-      const chNum = Number(c?.chapterNumber ?? (targetArcs[0]?.chapterRange[0] ?? 1) + idx);
-      const rawDay = Number(c?.targetStoryTime?.day);
-      const day = Number.isFinite(rawDay) && rawDay >= 1 ? rawDay : defaultStartDay + idx * 3;
-      const period = String(c?.targetStoryTime?.period ?? "下午");
+    // Hard-contract output: do NOT fabricate fake days/openingModes/endingModes!
+    // Only enrich deterministic derived periodOrder when omitted.
+    return parsed.cards.map((c) => {
+      const st = c.targetStoryTime!;
       return {
-        chapterNumber: chNum,
-        arcId: String(c?.arcId ?? targetArcs[0]?.arcId ?? "arc_1_1"),
-        workingTitle: String(c?.workingTitle ?? `第${chNum}章`),
-        stageId: String(c?.stageId ?? c?.locationId ?? fallbackStage),
-        ...(c?.dramaticFocusZone
-          ? { dramaticFocusZone: String(c.dramaticFocusZone) }
-          : {}),
-        ...(c?.setpieceKey ? { setpieceKey: String(c.setpieceKey) } : {}),
-        ...(c?.revealTopicKey ? { revealTopicKey: String(c.revealTopicKey) } : {}),
-        ...(c?.requiresCharacterSim === true ? { requiresCharacterSim: true } : {}),
-        participantIds: Array.isArray(c?.participantIds)
-          ? c.participantIds.map(String)
-          : Array.isArray(c?.participants)
-            ? c.participants.map(String)
-            : [],
-        focusCastIds: Array.isArray(c?.focusCastIds)
-          ? c.focusCastIds.map(String)
-          : undefined,
-        ambientCast: Array.isArray(c?.ambientCast)
-          ? c.ambientCast.map(String)
-          : undefined,
-        conflictType: String(c?.conflictType ?? "日常情感互动"),
-        timeFlowMode: (c?.timeFlowMode as TimeFlowMode | undefined) ?? "routine_skip",
+        ...c,
         targetStoryTime: {
-          day,
-          period,
+          ...st,
           periodOrder:
-            typeof c?.targetStoryTime?.periodOrder === "number"
-              ? c.targetStoryTime.periodOrder
-              : inferStoryPeriodOrder({ day, period, label: period }),
-          label: String(c?.targetStoryTime?.label ?? `第${day}天·${period}`),
-          calendarHint: c?.targetStoryTime?.calendarHint
-            ? String(c.targetStoryTime.calendarHint)
-            : undefined,
+            typeof st.periodOrder === "number"
+              ? st.periodOrder
+              : inferStoryPeriodOrder(st),
         },
-        pacingRole: (c?.pacingRole as ChapterPacingRole | undefined) ?? "buildup",
-        openingMode:
-          (c?.openingMode as ChapterOpeningMode | undefined) ??
-          (["dialogue_cut_in", "mid_action", "aftermath_cut", "slice_of_life_detail"][idx % 4] as ChapterOpeningMode),
-        endingMode:
-          (c?.endingMode as ChapterEndingMode | undefined) ??
-          (["quiet_cut", "dialogue_cutoff", "unresolved_action", "dramatic_hook"][idx % 4] as ChapterEndingMode),
-        povConfig: c?.povConfig?.povEntityId
-          ? {
-              povEntityId: String(c.povConfig.povEntityId),
-              povMode: (c.povConfig.povMode as ChapterPovConfig["povMode"]) ?? "main_lead",
-              reason: c.povConfig.reason ? String(c.povConfig.reason) : undefined,
-            }
-          : {
-              povEntityId: defaultLead,
-              povMode: "main_lead",
-            },
-        narrativeFraming:
-          (c?.narrativeFraming as NarrativeFramingMode | undefined) ?? "straight",
-        surfacePresentation: c?.surfacePresentation
-          ? String(c.surfacePresentation)
-          : undefined,
-        underlyingTruth: c?.underlyingTruth
-          ? String(c.underlyingTruth)
-          : undefined,
-        plannedDeltas: Array.isArray(c?.plannedDeltas) ? c.plannedDeltas : [],
         emotionTarget: {
-          chapterNumber: Number(c?.emotionTarget?.chapterNumber ?? chNum),
-          primaryEmotion: String(c?.emotionTarget?.primaryEmotion ?? "情感递进"),
-          intensity: (Number(c?.emotionTarget?.intensity ?? 3) as 1 | 2 | 3 | 4 | 5),
-          readerPayoff: String(c?.emotionTarget?.readerPayoff ?? "心动拉扯"),
+          ...c.emotionTarget,
+          chapterNumber: c.emotionTarget.chapterNumber ?? c.chapterNumber,
+          intensity: c.emotionTarget.intensity as 1 | 2 | 3 | 4 | 5,
         },
-        signatureActionTags: Array.isArray(c?.signatureActionTags)
-          ? c.signatureActionTags.map(String)
-          : [],
-        motifLabelsUsed: Array.isArray(c?.motifLabelsUsed)
-          ? c.motifLabelsUsed.map(String)
-          : [],
-        hookType: String(c?.hookType ?? "生活余韵"),
-        summary: String(c?.summary ?? c?.workingTitle ?? "推进主线情感"),
-        obligationIds: Array.isArray(c?.obligationIds)
-          ? c.obligationIds.map(String)
-          : [],
-        obligationResolutionNotes: Array.isArray(c?.obligationResolutionNotes)
-          ? c.obligationResolutionNotes.map(String)
-          : [],
       };
     });
+  }
+
+  // ==========================================================================
+  // 1.8 ArcPlanner (v8 Plan A: Intra-Volume Rolling Arc Generator)
+  // ==========================================================================
+
+  async runArcPlanner(input: {
+    planningSnapshot: PlanningCanonSnapshot;
+    template: GenreBeatTemplate;
+    facetRegistry: FacetDefinition[];
+    targetVolume: VolumePlan;
+    targetChapterRange: [number, number];
+    nextArcOrderInVolume: number;
+    existingArcsInVolume: ArcPlan[];
+    authorHint?: string;
+    repairFeedback?: string[];
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<{
+    arcPlan: ArcPlan;
+    newEntities: EntityRecord[];
+    newStages: StageLocationSpec[];
+    newForeshadowing: ForeshadowingRecord[];
+  }> {
+    const [startCh, endCh] = input.targetChapterRange;
+    const span = endCh - startCh + 1;
+    const canonicalArcId = formatCanonicalArcId(
+      input.targetVolume.volumeNumber,
+      input.nextArcOrderInVolume,
+    );
+    const prevArc =
+      input.existingArcsInVolume[input.existingArcsInVolume.length - 1];
+    const startDay = Math.max(
+      input.planningSnapshot.currentStoryTime?.day ?? 1,
+      prevArc?.timeSpanBudget
+        ? prevArc.timeSpanBudget.expectedEndDay
+        : input.targetVolume.timeSpanBudget?.expectedStartDay ?? 1,
+    );
+
+    const facetEnumSummary = input.facetRegistry
+      .filter((f) => f.valueType === "ordered_enum" && f.orderedValues?.length)
+      .map((f) => `- facetKey="${f.facetKey}": [${f.orderedValues!.join(" -> ")}]`)
+      .join("\n");
+
+    const parsed = await this.invoker.runIsolatedStructuredJson<{
+      arcPlan: Omit<ArcPlan, "effectiveFromChapter" | "revisionVersion"> & {
+        arcId?: string;
+      };
+      newEntities?: Array<{
+        id: string;
+        type: EntityRecord["type"];
+        canonicalName: string;
+        aliases?: string[];
+        gender?: EntityRecord["gender"];
+        tier: EntityRecord["tier"];
+        briefCard: string;
+      }>;
+      newStages?: Array<{
+        entityId: string;
+        name: string;
+        category: string;
+        sensoryDetails: string[];
+        dramaticAffordance: string;
+      }>;
+      newForeshadowing?: Array<{
+        id?: string;
+        title: string;
+        type?: ForeshadowingRecord["type"];
+        plantedSummary: string;
+        involvedEntityIds?: string[];
+        expectedPayoffMinChapter?: number;
+        expectedPayoffMaxChapter?: number;
+        priority?: ForeshadowingRecord["priority"];
+      }>;
+    }>({
+      role: "outlinePlanner",
+      validate: (raw) => validateArcPlanOutput(raw),
+      baseSystemPrompt: [
+        "你是超长篇小说卷内滚动幕规划师（ArcPlanner）。基于当前真实 Canon 快照（PlanningCanonSnapshot）与本卷剩余里程碑，为当前卷规划下一幕完整、可执行、可对账的 `ArcPlan`（只输出单行紧凑合法 JSON）。",
+        "【硬性契约（严格机检）】",
+        `1. 幕坐标锁定：volumeNumber=${input.targetVolume.volumeNumber}，chapterRange 必须严格为 [${startCh}, ${endCh}]（共 ${span} 章），arcId 填 "${canonicalArcId}"。`,
+        `2. 变化量与结转承接：requiredDeltas 条数精确控制在 ${span} ~ ${span + 1} 条（不要堆过多冗余条目导致结构遗漏），至少 60% 为 irreversible 或 info_shift；每条 dimension 仅限 [relationship | knowledge | belief | location | possession | standing | vitality | facet] 之一；若输入中存在 \`carryoverDeltas\`，须承接并保留原 id，同时填入 \`carryoverDeltaIds\`；并至少推进 1 条本卷 \`remainingVolumeMilestones\`。注意：exitGoal / emotionCurve / stageRotation / timeSpanBudget 必须全部写在 arcPlan 对象内部！`,
+        "3. 确定性起止谓词：必须提供 1~3 条 `entryPredicates` 与 `exitPredicates`（使用真实 entityId 与通用谓词/已注册 custom_facet），供幕末确定性对账。",
+        "4. 逐章情绪波形与舞台轮换：`emotionCurve` 长度必须等于本幕章数（每章含 chapterNumber、primaryEmotion、intensity 1..5、readerPayoff），至少 1 个峰值 >= 4 且不能连平 3 章；`stageRotation.allowedStageIds` 必须来自现有 `activeStages` 或本次 `newStages`（至少 2~4 个不同舞台）。",
+        "5. 时间预算连续：`timeSpanBudget.expectedStartDay` 必须从当前故事时间 / 上幕终点（Day >= " +
+          startDay +
+          "）自然衔接，严禁倒退或超出本卷终点预算。",
+        "6. 严禁复活亡者：禁止在任何字段中引用 `deceasedEntityIds` 内的实体。若本幕切入全新小世界/新地图（如快穿新副本、跨洲新舞台），可在 `newStages`、`newEntities`（仅建本幕关键配角/目标物/势力）与 `newForeshadowing` 中增量注册，新实体 ID 必须带清晰前缀且不与已有冲突。",
+        facetEnumSummary
+          ? `7. Facet 合法枚举红线：\n${facetEnumSummary}`
+          : "",
+        input.planningSnapshot.planningSkillGuidance
+          ? `\n${input.planningSnapshot.planningSkillGuidance}`
+          : "",
+        input.repairFeedback?.length
+          ? `\n【上一轮幕规划门禁未通过项（必须全部修复！）】\n${input.repairFeedback.map((s) => `- ${s}`).join("\n")}`
+          : "",
+        "输出紧凑单行合法 JSON，**必须严格按以下精确字段名输出**（尤其是 entryPredicates/exitPredicates 的 subjectId/predicate/op/expectedValue/label 与 requiredDeltas 的 fromState/toState/costOrTrigger）：",
+        JSON.stringify({
+          arcPlan: {
+            arcId: canonicalArcId,
+            volumeNumber: input.targetVolume.volumeNumber,
+            title: "本幕标题",
+            chapterRange: [startCh, endCh],
+            coreProblem: "本幕核心冲突与任务目标",
+            expectedPayoffForeshadowingIds: [],
+            expectedPlantForeshadowingTitles: ["新埋伏笔标题"],
+            exitGoal: "出幕时必须达成的不可逆局面",
+            carryoverDeltaIds: input.planningSnapshot.carryoverDeltas.map((d) => d.id),
+            requiredDeltas: [
+              {
+                id: "NEW_ARC_DELTA_1",
+                dimension: "knowledge",
+                subjectId:
+                  input.planningSnapshot.activeEntities.find((e) => e.type === "character")?.id ??
+                  "char_lead_a",
+                fromState: "入幕前状态",
+                toState: "本幕完成后状态",
+                irreversibility: "irreversible",
+                costOrTrigger: "推动该变化的事件与代价",
+                source: "agent_proposed",
+              },
+            ],
+            entryPredicates: [
+              {
+                id: "pred_in_1",
+                subjectId:
+                  input.planningSnapshot.activeEntities.find((e) => e.type === "character")?.id ??
+                  "char_lead_a",
+                predicate: "lifecycle",
+                op: "eq",
+                expectedValue: "active",
+                label: "核心角色存活入场",
+              },
+            ],
+            exitPredicates: [
+              {
+                id: "pred_out_1",
+                subjectId:
+                  input.planningSnapshot.activeEntities.find((e) => e.type === "character")?.id ??
+                  "char_lead_a",
+                predicate: "lifecycle",
+                op: "eq",
+                expectedValue: "active",
+                label: "完成撤离/目标并存活出幕",
+              },
+            ],
+            emotionCurve: [
+              {
+                chapterNumber: startCh,
+                primaryEmotion: "开局试探",
+                intensity: 3,
+                readerPayoff: "建立本幕压迫感",
+              },
+            ],
+            stageRotation: {
+              allowedStageIds: input.planningSnapshot.activeStages
+                .slice(0, 3)
+                .map((s) => s.entityId),
+              maxConsecutiveSameStage: 2,
+            },
+            timeSpanBudget: {
+              expectedStartDay: startDay,
+              expectedEndDay: startDay + 15,
+              startCalendarLabel: `第${startDay}天`,
+              endCalendarLabel: `第${startDay + 15}天`,
+              rationale: "衔接上幕时间并推进本幕周期",
+            },
+          },
+          newEntities: [
+            {
+              id: `char_v${input.targetVolume.volumeNumber}_a${input.nextArcOrderInVolume}_1`,
+              type: "character",
+              canonicalName: "本幕新登场配角名（若无新增可留空数组[]；type仅限 character|faction|location|item|concept|event）",
+              tier: "supporting",
+              briefCard: "一句话定位与筹码",
+            },
+          ],
+          newStages: [
+            {
+              entityId: `loc_v${input.targetVolume.volumeNumber}_a${input.nextArcOrderInVolume}_1`,
+              name: "本幕新舞台名（若复用现有舞台可留空数组[]；有新增时必填 entityId 且 sensoryDetails 至少2条）",
+              category: "任务现场",
+              sensoryDetails: ["具象感官细节1", "具象感官细节2"],
+              dramaticAffordance: "适合潜入/交锋/撤离的戏剧功能",
+            },
+          ],
+          newForeshadowing: [
+            {
+              title: "本幕新埋伏笔标题（若无新增可留空数组[]）",
+              type: "mystery",
+              plantedSummary: "埋设内容简述",
+              involvedEntityIds: [
+                input.planningSnapshot.activeEntities.find((e) => e.type === "character")?.id ??
+                  "char_lead_a",
+              ],
+              priority: "arc",
+            },
+          ],
+        }),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      userPrompt: JSON.stringify({
+        targetVolume: input.targetVolume,
+        targetChapterRange: input.targetChapterRange,
+        canonicalArcId,
+        expectedMinStartDay: startDay,
+        existingArcsSummary: input.existingArcsInVolume.map((a) => ({
+          arcId: a.arcId,
+          title: a.title,
+          chapterRange: a.chapterRange,
+          coreProblem: a.coreProblem,
+          exitGoal: a.exitGoal,
+          timeSpanBudget: a.timeSpanBudget,
+        })),
+        planningSnapshot: input.planningSnapshot,
+        template: {
+          templateId: input.template.templateId,
+          genreLabel: input.template.genreLabel,
+          structuralRules: input.template.structuralRules,
+        },
+        ...(input.authorHint ? { authorHint: input.authorHint } : {}),
+      }),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    const arcPlan: ArcPlan = {
+      ...parsed.arcPlan,
+      arcId: canonicalArcId,
+      volumeNumber: input.targetVolume.volumeNumber,
+      chapterRange: [startCh, endCh],
+      expectedPayoffForeshadowingIds:
+        parsed.arcPlan.expectedPayoffForeshadowingIds ?? [],
+      expectedPlantForeshadowingTitles:
+        parsed.arcPlan.expectedPlantForeshadowingTitles ?? [],
+      effectiveFromChapter: startCh,
+      revisionVersion: 1,
+      reconciliationStatus: "pending",
+      emotionCurve: (parsed.arcPlan.emotionCurve ?? []).map((e, idx) => ({
+        ...e,
+        chapterNumber: e.chapterNumber ?? startCh + idx,
+        intensity: e.intensity as 1 | 2 | 3 | 4 | 5,
+      })),
+    };
+
+    const newEntities: EntityRecord[] = (parsed.newEntities ?? []).map((e) => ({
+      id: e.id,
+      type: e.type,
+      canonicalName: e.canonicalName,
+      aliases: e.aliases ?? [],
+      ...(e.gender ? { gender: e.gender } : {}),
+      tier: e.tier,
+      lifecycle: "active",
+      scopeVolume: input.targetVolume.volumeNumber,
+      firstSeenChapter: startCh,
+      lastSeenChapter: startCh,
+      briefCard: e.briefCard,
+    }));
+
+    const newStages: StageLocationSpec[] = (parsed.newStages ?? []).map((s) => ({
+      ...s,
+      source: "agent_proposed",
+    }));
+
+    const newForeshadowing: ForeshadowingRecord[] = (
+      parsed.newForeshadowing ?? []
+    ).map((f) => ({
+      id: f.id || `fs_v${input.targetVolume.volumeNumber}_${randomUUID().slice(0, 6)}`,
+      title: f.title,
+      type: f.type ?? "mystery",
+      plantedChapter: startCh,
+      plantedSummary: f.plantedSummary,
+      involvedEntityIds: f.involvedEntityIds ?? [],
+      ...(f.expectedPayoffMinChapter !== undefined
+        ? { expectedPayoffMinChapter: f.expectedPayoffMinChapter }
+        : {}),
+      ...(f.expectedPayoffMaxChapter !== undefined
+        ? { expectedPayoffMaxChapter: f.expectedPayoffMaxChapter }
+        : {}),
+      status: "open",
+      priority: f.priority ?? "arc",
+      revealStage: "seeded",
+      updates: [],
+    }));
+
+    return { arcPlan, newEntities, newStages, newForeshadowing };
+  }
+
+  // ==========================================================================
+  // 1.9 NextVolumeLayerExpander (v8 Plan A: Dedicated Inter-Volume Fractal Expander)
+  // ==========================================================================
+
+  async runNextVolumeLayerExpander(input: {
+    balanceSheet: VolumeBalanceSheet;
+    planningSnapshot: PlanningCanonSnapshot;
+    selectedPitch: GenesisPitchOption;
+    template: GenreBeatTemplate;
+    facetRegistry: FacetDefinition[];
+    targetVolumeNumber: number;
+    targetChapterRange: [number, number];
+    authorDirection?: string;
+    truthBible?: TruthBibleRecord;
+    skillGuidance?: string;
+    repairFeedback?: string[];
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<{
+    volumePlan: VolumePlan;
+    arcPlans: ArcPlan[];
+    newStageCatalog: StageLocationSpec[];
+    newCharacterCards: CharacterDeepCard[];
+    newEntities: EntityRecord[];
+    newForeshadowing: ForeshadowingRecord[];
+    awakenedVaultIds: string[];
+    constitutionPatch?: ConstitutionPatch;
+  }> {
+    const [volStart, volEnd] = input.targetChapterRange;
+    const prevEndDay =
+      input.planningSnapshot.currentStoryTime?.day ??
+      input.planningSnapshot.currentVolumePlan?.timeSpanBudget?.expectedEndDay ??
+      1;
+
+    const facetEnumSummary = input.facetRegistry
+      .filter((f) => f.valueType === "ordered_enum" && f.orderedValues?.length)
+      .map((f) => `- facetKey="${f.facetKey}": [${f.orderedValues!.join(" -> ")}]`)
+      .join("\n");
+
+    const parsed = await this.invoker.runIsolatedStructuredJson<{
+      volumePlan: {
+        volumeNumber: number;
+        title: string;
+        chapterRange: [number, number];
+        coreConflict: string;
+        climaxTarget: string;
+        facetCaps?: Record<string, string | number>;
+        relationshipExitGoal?: string;
+        phaseIndex?: number;
+        milestoneDeltas: StateDeltaSpec[];
+        entryPredicates?: VolumePlan["entryPredicates"];
+        exitPredicates?: VolumePlan["exitPredicates"];
+        timeSpanBudget: NonNullable<VolumePlan["timeSpanBudget"]>;
+      };
+      arcPlans: Array<Omit<ArcPlan, "effectiveFromChapter" | "revisionVersion">>;
+      newStageCatalog: Array<{
+        entityId: string;
+        name: string;
+        category: string;
+        sensoryDetails: string[];
+        dramaticAffordance: string;
+      }>;
+      newCharacterCards?: CharacterDeepCard[];
+      newEntities: Array<Partial<EntityRecord>>;
+      newForeshadowing?: Array<Partial<ForeshadowingRecord>>;
+      awakenedVaultIds?: string[];
+      constitutionPatch?: ConstitutionPatch;
+    }>({
+      role: "crystallizer",
+      validate: (raw) => validateNextVolumeOutput(raw),
+      baseSystemPrompt: [
+        `你是超长篇小说分形跨卷架构师（Inter-Volume Layer Expander）。现在正在承接第 ${input.balanceSheet.completedVolumeNumber} 卷的《资产负债表》，专门规划**第 ${input.targetVolumeNumber} 卷**（严格覆盖第 ${volStart}..${volEnd} 章），只输出单行紧凑合法 JSON。`,
+        "【跨卷铁律（绝不可违反！）】",
+        `1. 严禁修改历史卷与宪法：仅规划 volumeNumber=${input.targetVolumeNumber}、chapterRange=[${volStart}, ${volEnd}] 的新卷与新卷**前 2 幕**（**arcPlans 严格只输出 2 幕**，不要一次性输出 3~5 幕，后续幕由卷内 ArcPlanner 滚动生成！每幕 7~10 章，从第 ${volStart} 章连续起排，arcId 用 arc_v${input.targetVolumeNumber}_01 / arc_v${input.targetVolumeNumber}_02；**每幕 \`requiredDeltas\` 条数必须 >= 该幕章数**，例如 8 章的幕至少给 8 条 \`requiredDeltas\`！）。每条 \`requiredDeltas[].dimension\` 与 \`milestoneDeltas[].dimension\` **仅限 [relationship | knowledge | belief | location | possession | standing | vitality | facet] 之一**（严禁自造 debt / cost / status / power 等非标准枚举，题材专属维度一律填 \`"facet"\` 并配 \`facetKey\`！）。严禁覆写全书铁律；若新卷引入新的局部机制，仅可放进可选 \`constitutionPatch\`。`,
+        `2. 严禁复活亡者：\`deceasedEntityIds\` 中的角色绝不得出现在新卷阵容、Delta 或伏笔中。`,
+        "3. 强制承接跨卷资产：必须延续存活核心角色（`survivingCoreEntities`），并从 `longArcVaultToAwaken` 中至少挑选 1 条主线长伏笔放入 `awakenedVaultIds` 与新卷前 2 幕的回收/推进计划中。",
+        "4. 跨卷结构防同构：严禁重复 `recentVolumeArchetypeBlacklist` 中近 3 卷已用过的冲突引擎、反派手法与爽点模式，必须在 `volumePlan.archetypePlan` 中切换新结构原型。",
+        `5. 时间预算连续衔接：\`volumePlan.timeSpanBudget.expectedStartDay\` 必须 >= ${prevEndDay}，且前两幕的 \`timeSpanBudget\` 连续递进。`,
+        "6. 新地图与本卷限定配角：在 `newStageCatalog` 中提供至少 3~6 个本卷新舞台（带 >=2 个感官细节），在 `newEntities` 中提供至少 3~5 名本卷新配角/新势力（统一由系统打标 `scopeVolume = " +
+          input.targetVolumeNumber +
+          "`，避免与旧卷串味）。",
+        facetEnumSummary
+          ? `7. Facet 合法枚举红线：\n${facetEnumSummary}`
+          : "",
+        input.skillGuidance || input.planningSnapshot.planningSkillGuidance
+          ? `\n${input.skillGuidance || input.planningSnapshot.planningSkillGuidance}`
+          : "",
+        input.repairFeedback?.length
+          ? `\n【上一轮跨卷门禁未通过项（必须全部修复！）】\n${input.repairFeedback.map((s) => `- ${s}`).join("\n")}`
+          : "",
+        "输出紧凑单行合法 JSON，**必须严格按以下精确字段名输出**（volumePlan + 至少 2 幕 arcPlans + 至少 2 个 newStageCatalog + 至少 2 个 newEntities）：",
+        JSON.stringify({
+          volumePlan: {
+            volumeNumber: input.targetVolumeNumber,
+            title: `第${input.targetVolumeNumber}卷 新卷标题`,
+            chapterRange: [volStart, volEnd],
+            coreConflict: "本卷核心主矛盾",
+            climaxTarget: "本卷终局高潮目标",
+            facetCaps: {},
+            relationshipExitGoal: "本卷末核心关系目标",
+            phaseIndex: input.planningSnapshot.activePhase?.phaseIndex ?? input.targetVolumeNumber,
+            milestoneDeltas: [
+              {
+                id: "NEW_VOL_M1",
+                dimension: "knowledge",
+                subjectId:
+                  input.balanceSheet.survivingCoreEntities[0]?.id ?? "char_lead_a",
+                fromState: "入卷前状态",
+                toState: "本卷里程碑状态",
+                irreversibility: "irreversible",
+                costOrTrigger: "核心转折代价",
+              },
+              {
+                id: "NEW_VOL_M2",
+                dimension: "standing",
+                subjectId:
+                  input.balanceSheet.survivingCoreEntities[0]?.id ?? "char_lead_a",
+                fromState: "旧格局",
+                toState: "新格局",
+                irreversibility: "irreversible",
+                costOrTrigger: "卷末高潮代价",
+              },
+            ],
+            entryPredicates: [
+              {
+                id: "vpred_in_1",
+                subjectId:
+                  input.balanceSheet.survivingCoreEntities[0]?.id ?? "char_lead_a",
+                predicate: "lifecycle",
+                op: "eq",
+                expectedValue: "active",
+                label: "主角存活进入新卷",
+              },
+            ],
+            exitPredicates: [
+              {
+                id: "vpred_out_1",
+                subjectId:
+                  input.balanceSheet.survivingCoreEntities[0]?.id ?? "char_lead_a",
+                predicate: "lifecycle",
+                op: "eq",
+                expectedValue: "active",
+                label: "主角完成本卷清算存活",
+              },
+            ],
+            timeSpanBudget: {
+              expectedStartDay: prevEndDay,
+              expectedEndDay: prevEndDay + 120,
+              startCalendarLabel: `第${prevEndDay}天`,
+              endCalendarLabel: `第${prevEndDay + 120}天`,
+              rationale: "无缝衔接上卷终点并覆盖本卷跨度",
+            },
+            archetypePlan: {
+              structureArchetype: "与近3卷不同的新结构原型",
+              conflictEngine: "新冲突引擎",
+              antagonistTactic: "新反派博弈手法",
+              payoffStyle: "新爽点兑现方式",
+            },
+          },
+          arcPlans: [
+            {
+              arcId: formatCanonicalArcId(input.targetVolumeNumber, 1),
+              volumeNumber: input.targetVolumeNumber,
+              title: "新卷第1幕",
+              chapterRange: [volStart, volStart + 8],
+              coreProblem: "本幕核心任务",
+              expectedPayoffForeshadowingIds: input.balanceSheet.longArcVaultToAwaken
+                .slice(0, 1)
+                .map((f) => f.id),
+              expectedPlantForeshadowingTitles: ["本卷新伏笔"],
+              exitGoal: "出幕局面",
+              requiredDeltas: [
+                {
+                  id: "NEW_A1_D1",
+                  dimension: "location",
+                  subjectId:
+                    input.balanceSheet.survivingCoreEntities[0]?.id ?? "char_lead_a",
+                  fromState: "旧舞台",
+                  toState: "新卷首舞台",
+                  irreversibility: "irreversible",
+                  costOrTrigger: "开卷进入新局",
+                },
+              ],
+              emotionCurve: [
+                {
+                  chapterNumber: volStart,
+                  primaryEmotion: "新局压迫",
+                  intensity: 3,
+                  readerPayoff: "新世界规则展开",
+                },
+              ],
+              stageRotation: {
+                allowedStageIds: [`loc_v${input.targetVolumeNumber}_1`, `loc_v${input.targetVolumeNumber}_2`],
+                maxConsecutiveSameStage: 2,
+              },
+              timeSpanBudget: {
+                expectedStartDay: prevEndDay,
+                expectedEndDay: prevEndDay + 15,
+                startCalendarLabel: `第${prevEndDay}天`,
+                endCalendarLabel: `第${prevEndDay + 15}天`,
+              },
+            },
+          ],
+          newStageCatalog: [
+            {
+              entityId: `loc_v${input.targetVolumeNumber}_1`,
+              name: "新舞台1",
+              category: "核心区域",
+              sensoryDetails: ["感官细节1", "感官细节2"],
+              dramaticAffordance: "适合冲突与潜入",
+            },
+            {
+              entityId: `loc_v${input.targetVolumeNumber}_2`,
+              name: "新舞台2",
+              category: "外围区域",
+              sensoryDetails: ["感官细节1", "感官细节2"],
+              dramaticAffordance: "适合博弈与撤离",
+            },
+          ],
+          newEntities: [
+            {
+              id: `char_v${input.targetVolumeNumber}_1`,
+              type: "character",
+              canonicalName: "新卷关键配角1",
+              tier: "supporting",
+              briefCard: "新卷阵营定位与核心筹码",
+            },
+            {
+              id: `char_v${input.targetVolumeNumber}_2`,
+              type: "character",
+              canonicalName: "新卷关键对手1",
+              tier: "supporting",
+              briefCard: "新卷反派定位与反制手段",
+            },
+          ],
+          newForeshadowing: [],
+          awakenedVaultIds: input.balanceSheet.longArcVaultToAwaken
+            .slice(0, 1)
+            .map((f) => f.id),
+        }),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      userPrompt: JSON.stringify({
+        targetVolumeNumber: input.targetVolumeNumber,
+        targetChapterRange: input.targetChapterRange,
+        selectedPitch: input.selectedPitch,
+        balanceSheet: input.balanceSheet,
+        planningSnapshot: input.planningSnapshot,
+        template: {
+          templateId: input.template.templateId,
+          genreLabel: input.template.genreLabel,
+          structuralRules: input.template.structuralRules,
+        },
+        ...(input.authorDirection ? { authorDirection: input.authorDirection } : {}),
+        ...(input.truthBible ? { truthBible: input.truthBible } : {}),
+      }),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+
+    const volumePlan: VolumePlan = {
+      volumeNumber: input.targetVolumeNumber,
+      title: parsed.volumePlan.title,
+      chapterRange: [volStart, volEnd],
+      coreConflict: parsed.volumePlan.coreConflict,
+      climaxTarget: parsed.volumePlan.climaxTarget,
+      facetCaps: parsed.volumePlan.facetCaps ?? {},
+      effectiveFromChapter: volStart,
+      revisionVersion: 1,
+      relationshipExitGoal: parsed.volumePlan.relationshipExitGoal,
+      phaseIndex:
+        parsed.volumePlan.phaseIndex ??
+        input.planningSnapshot.activePhase?.phaseIndex,
+      milestoneDeltas: parsed.volumePlan.milestoneDeltas,
+      entryPredicates: parsed.volumePlan.entryPredicates,
+      exitPredicates: parsed.volumePlan.exitPredicates,
+      timeSpanBudget: parsed.volumePlan.timeSpanBudget,
+      status: "active",
+    };
+
+    const arcPlans: ArcPlan[] = parsed.arcPlans.map((a, idx) => ({
+      ...a,
+      arcId: formatCanonicalArcId(input.targetVolumeNumber, idx + 1),
+      volumeNumber: input.targetVolumeNumber,
+      expectedPayoffForeshadowingIds: a.expectedPayoffForeshadowingIds ?? [],
+      expectedPlantForeshadowingTitles: a.expectedPlantForeshadowingTitles ?? [],
+      effectiveFromChapter: volStart,
+      revisionVersion: 1,
+      reconciliationStatus: "pending",
+      emotionCurve: (a.emotionCurve ?? []).map((e, eIdx) => ({
+        ...e,
+        chapterNumber: e.chapterNumber ?? a.chapterRange[0] + eIdx,
+        intensity: e.intensity as 1 | 2 | 3 | 4 | 5,
+      })),
+    }));
+
+    const newStageCatalog: StageLocationSpec[] = parsed.newStageCatalog.map(
+      (s) => ({
+        ...s,
+        source: "agent_proposed",
+      }),
+    );
+
+    const newEntities: EntityRecord[] = (parsed.newEntities ?? [])
+      .filter((e): e is Partial<EntityRecord> & { id: string } => Boolean(e?.id))
+      .map((e) => ({
+        id: e.id,
+        type: inferCanonicalEntityType(
+          e.id,
+          e.canonicalName ?? e.id,
+          e.type ?? "character",
+        ),
+        canonicalName: e.canonicalName ?? e.id,
+        aliases: Array.isArray(e.aliases) ? e.aliases : [],
+        ...(e.gender ? { gender: e.gender } : {}),
+        tier: e.tier ?? "supporting",
+        lifecycle: "active",
+        scopeVolume: input.targetVolumeNumber,
+        firstSeenChapter: volStart,
+        lastSeenChapter: volStart,
+        briefCard: e.briefCard ?? e.canonicalName ?? e.id,
+      }));
+
+    const newForeshadowing: ForeshadowingRecord[] = (
+      parsed.newForeshadowing ?? []
+    )
+      .filter((f) => Boolean(f?.title))
+      .map((f) => ({
+        id:
+          f.id ||
+          `fs_v${input.targetVolumeNumber}_${randomUUID().slice(0, 6)}`,
+        title: String(f.title),
+        type: f.type ?? "mystery",
+        plantedChapter: volStart,
+        plantedSummary: f.plantedSummary ?? String(f.title),
+        involvedEntityIds: Array.isArray(f.involvedEntityIds)
+          ? f.involvedEntityIds
+          : [],
+        ...(f.expectedPayoffMinChapter !== undefined
+          ? { expectedPayoffMinChapter: f.expectedPayoffMinChapter }
+          : {}),
+        ...(f.expectedPayoffMaxChapter !== undefined
+          ? { expectedPayoffMaxChapter: f.expectedPayoffMaxChapter }
+          : {}),
+        status: "open",
+        priority: f.priority ?? "arc",
+        revealStage: "seeded",
+        updates: [],
+      }));
+
+    return {
+      volumePlan,
+      arcPlans,
+      newStageCatalog,
+      newCharacterCards: parsed.newCharacterCards ?? [],
+      newEntities,
+      newForeshadowing,
+      awakenedVaultIds: parsed.awakenedVaultIds ?? [],
+      constitutionPatch: parsed.constitutionPatch,
+    };
   }
 
 

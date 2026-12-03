@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
   ArcPlan,
+  ArcReconciliationReport,
   ArcSummaryRecord,
   AuthorProfile,
   BlueprintRunRecord,
@@ -17,6 +18,7 @@ import type {
   ChapterOutlineCard,
   ChapterRecord,
   ChapterRunRecord,
+  ConstitutionPatch,
   ConstitutionRecord,
   CrystallizedBlueprintDraft,
   DomainJsonValue,
@@ -32,6 +34,7 @@ import type {
   ForeshadowingUpdateProposal,
   NextArcSteeringPatch,
   NarrativeObligation,
+  OutlineRegistry,
   QualityEcgPoint,
   TemporalFactRecord,
   TimelineEventRecord,
@@ -565,6 +568,76 @@ export class NovelSqliteStore {
     this.setSingleton("outline_chapter_cards", merged, asOfChapter);
   }
 
+  deleteFutureOutlineCards(fromChapter: number, asOfChapter?: number): number {
+    const existing = this.getOutlineChapterCards();
+    const kept = existing.filter((c) => c.chapterNumber < fromChapter);
+    const removed = existing.length - kept.length;
+    if (removed > 0) {
+      this.setSingleton(
+        "outline_chapter_cards",
+        kept,
+        asOfChapter ?? Math.max(0, fromChapter - 1),
+      );
+    }
+    return removed;
+  }
+
+  deleteFutureArcPlans(fromChapter: number): number {
+    const all = this.getArcPlans();
+    const toDelete = all.filter((a) => a.chapterRange[0] >= fromChapter);
+    if (toDelete.length === 0) return 0;
+    const stmt = this.db.prepare("DELETE FROM arc_plans WHERE arc_id = ?");
+    for (const arc of toDelete) {
+      stmt.run(arc.arcId);
+    }
+    return toDelete.length;
+  }
+
+  getOutlineRegistry(): OutlineRegistry | undefined {
+    return this.getSingleton<OutlineRegistry>("outline_registry");
+  }
+
+  saveOutlineRegistry(registry: OutlineRegistry, asOfChapter?: number): void {
+    this.setSingleton(
+      "outline_registry",
+      registry,
+      asOfChapter ?? registry.updatedAtChapter,
+    );
+  }
+
+  getArcReconciliations(): ArcReconciliationReport[] {
+    return (
+      this.getSingleton<ArcReconciliationReport[]>("arc_reconciliations") ?? []
+    );
+  }
+
+  upsertArcReconciliation(report: ArcReconciliationReport): void {
+    const list = this.getArcReconciliations().filter(
+      (r) => r.arcId !== report.arcId,
+    );
+    list.push(report);
+    list.sort((a, b) => a.chapterRange[0] - b.chapterRange[0]);
+    this.setSingleton(
+      "arc_reconciliations",
+      list,
+      report.reconciledAtChapter,
+    );
+  }
+
+  getTimeDriftTriggeredArcs(): string[] {
+    return this.getSingleton<string[]>("time_drift_triggered_arcs") ?? [];
+  }
+
+  markTimeDriftTriggeredArc(arcId: string, asOfChapter: number): void {
+    const existing = new Set(this.getTimeDriftTriggeredArcs());
+    existing.add(arcId);
+    this.setSingleton(
+      "time_drift_triggered_arcs",
+      Array.from(existing),
+      asOfChapter,
+    );
+  }
+
   saveArcPlans(arcs: ArcPlan[]): void {
     this.withTransaction(() => {
       for (const ap of arcs) {
@@ -607,14 +680,24 @@ export class NovelSqliteStore {
     const rows =
       volumeNumber !== undefined
         ? (this.db
-            .prepare(
-              "SELECT plan_json FROM arc_plans WHERE volume_number = ? ORDER BY arc_id ASC",
-            )
+            .prepare("SELECT plan_json FROM arc_plans WHERE volume_number = ?")
             .all(volumeNumber) as Array<{ plan_json: string }>)
         : (this.db
-            .prepare("SELECT plan_json FROM arc_plans ORDER BY volume_number ASC, arc_id ASC")
+            .prepare("SELECT plan_json FROM arc_plans")
             .all() as Array<{ plan_json: string }>);
-    return rows.map((r) => JSON.parse(r.plan_json) as ArcPlan);
+    return rows
+      .map((r) => JSON.parse(r.plan_json) as ArcPlan)
+      .sort((a, b) => {
+        if (a.volumeNumber !== b.volumeNumber) {
+          return a.volumeNumber - b.volumeNumber;
+        }
+        const startDiff = (a.chapterRange?.[0] ?? 0) - (b.chapterRange?.[0] ?? 0);
+        if (startDiff !== 0) return startDiff;
+        if (a.arcOrder !== undefined && b.arcOrder !== undefined) {
+          return a.arcOrder - b.arcOrder;
+        }
+        return a.arcId.localeCompare(b.arcId, undefined, { numeric: true });
+      });
   }
 
   // ==========================================================================
@@ -780,14 +863,25 @@ export class NovelSqliteStore {
   // ==========================================================================
 
   private mapEntityRow(row: Record<string, unknown>): EntityRecord {
+    const scopeVol =
+      row.scope_volume === null || row.scope_volume === undefined
+        ? undefined
+        : Number(row.scope_volume);
+    const gender = row.gender
+      ? (String(row.gender) as EntityRecord["gender"])
+      : undefined;
     return {
       id: String(row.id),
       type: row.type as EntityRecord["type"],
       canonicalName: String(row.canonical_name),
       aliases: JSON.parse(String(row.aliases_json)) as string[],
+      ...(gender ? { gender } : {}),
       tier: row.tier as EntityRecord["tier"],
       lifecycle: row.lifecycle as EntityRecord["lifecycle"],
       homeRegionId: row.home_region_id ? String(row.home_region_id) : undefined,
+      ...(scopeVol !== undefined && Number.isFinite(scopeVol)
+        ? { scopeVolume: scopeVol }
+        : {}),
       firstSeenChapter: Number(row.first_seen_chapter),
       lastSeenChapter: Number(row.last_seen_chapter),
       briefCard: String(row.brief_card),
@@ -1228,6 +1322,8 @@ export class NovelSqliteStore {
       rewindToChapter?: number;
       rewindReason?: string;
       pendingDiegeticBridge?: string;
+      constitutionPatch?: ConstitutionPatch;
+      outlineRegistry?: OutlineRegistry;
     },
   ): BlueprintRunRecord {
     return this.commitCoordinator.commitBlueprintRun(runId, draft, options);
