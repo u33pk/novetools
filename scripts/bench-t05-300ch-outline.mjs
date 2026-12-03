@@ -2,6 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   createNovelEngineHost,
+  extractVolumeMechanicTerms,
   loadOrInitNoveConfig,
   reconcileArcOutcome,
   registerRevealTopic,
@@ -136,6 +137,122 @@ function commitSimulatedChapterFromCard(card, volumeNumber) {
       evidenceQuote: `[模拟兑现 Ch.${chNum}] ${d.costOrTrigger}`,
     }));
 
+  // Materialize lightweight Canon factTransitions & lifecycleUpdates so temporal_facts, deceasedEntityIds & exitPredicates are genuinely exercised
+  const entitiesById = new Map(host.store.listEntities().map((e) => [e.id, e]));
+  const factTransitions = [];
+  const lifecycleUpdates = [];
+  const DEATH_SIGNAL_RE =
+    /(死亡|阵亡|身亡|被杀|处决|抹杀|毙命|咽气|淘汰出局|彻底陨落|尸骨无存|\bdead\b|\bkilled\b|\bdeceased\b)/i;
+
+  for (const d of observedDeltas) {
+    const subj = entitiesById.get(d.subjectId);
+    if (d.dimension === "location") {
+      factTransitions.push({
+        action: "upsert_and_close_previous",
+        subjectId: d.subjectId,
+        predicate: "located_at",
+        objectEntityId: card.stageId,
+        value: d.toState,
+        evidenceQuote: d.evidenceQuote,
+      });
+    } else if (d.dimension === "possession") {
+      factTransitions.push({
+        action: "upsert_and_close_previous",
+        subjectId: d.subjectId,
+        predicate: "controls_or_holds",
+        ...(d.objectId ? { objectEntityId: d.objectId } : {}),
+        value: d.toState,
+        evidenceQuote: d.evidenceQuote,
+      });
+    } else if (d.dimension === "standing") {
+      factTransitions.push({
+        action: "upsert_and_close_previous",
+        subjectId: d.subjectId,
+        predicate: "belongs_to",
+        ...(d.objectId ? { objectEntityId: d.objectId } : {}),
+        value: d.toState,
+        evidenceQuote: d.evidenceQuote,
+      });
+    } else if (d.dimension === "knowledge") {
+      factTransitions.push({
+        action: "upsert_and_close_previous",
+        subjectId: d.subjectId,
+        predicate: "knows",
+        value: d.toState,
+        evidenceQuote: d.evidenceQuote,
+      });
+    } else if (d.dimension === "vitality") {
+      const isFatal =
+        DEATH_SIGNAL_RE.test(`${d.toState} ${d.evidenceQuote}`) &&
+        subj?.tier !== "protagonist";
+      factTransitions.push({
+        action: "upsert_and_close_previous",
+        subjectId: d.subjectId,
+        predicate: "exists_status",
+        value: isFatal ? "dead" : d.toState,
+        evidenceQuote: d.evidenceQuote,
+      });
+      if (isFatal && subj && subj.lifecycle !== "deceased") {
+        lifecycleUpdates.push({
+          entityId: d.subjectId,
+          lifecycle: "deceased",
+          reason: `Ch.${chNum} 模拟生命体征终结：${d.toState}`,
+        });
+      }
+    } else if (d.dimension === "facet" && d.facetKey) {
+      factTransitions.push({
+        action: "upsert_and_close_previous",
+        subjectId: d.subjectId,
+        predicate: `custom_facet:${d.facetKey}`,
+        ...(d.objectId ? { objectEntityId: d.objectId } : {}),
+        value: d.toState,
+        evidenceQuote: d.evidenceQuote,
+      });
+    }
+  }
+
+  // Materialize lightweight foreshadowingUpdates so LongArcVault & payoff tracking see real state transitions
+  const foreshadowingUpdates = [];
+  const matchedArcForFs = host.store
+    .getArcPlans(volumeNumber)
+    .find((a) => a.arcId === card.arcId);
+  const allFs = host.store.listForeshadowing();
+  const fsById = new Map(allFs.map((f) => [f.id, f]));
+  if (matchedArcForFs && chNum === matchedArcForFs.chapterRange[1]) {
+    for (const fsId of matchedArcForFs.expectedPayoffForeshadowingIds ?? []) {
+      const rec = fsById.get(fsId);
+      if (rec && (rec.status === "open" || rec.status === "hinted")) {
+        foreshadowingUpdates.push({
+          action: "pay_off",
+          foreshadowingId: rec.id,
+          title: rec.title,
+          note: `Ch.${chNum} 随幕《${matchedArcForFs.title}》收尾兑现回收`,
+          evidenceQuote: `[模拟伏笔回收 Ch.${chNum}] ${card.summary}`,
+          revealStageAfter: "confirmed",
+        });
+      }
+    }
+  } else if (card.revealTopicKey) {
+    const participants = new Set(card.participantIds ?? []);
+    const candidate = allFs.find(
+      (f) =>
+        f.status === "open" &&
+        f.plantedChapter < chNum &&
+        (f.involvedEntityIds.some((id) => participants.has(id)) ||
+          f.priority === "main_plot"),
+    );
+    if (candidate) {
+      foreshadowingUpdates.push({
+        action: "hint",
+        foreshadowingId: candidate.id,
+        title: candidate.title,
+        note: `Ch.${chNum} 揭示议题 ${card.revealTopicKey} 呼应推进`,
+        evidenceQuote: `[模拟伏笔呼应 Ch.${chNum}] ${card.summary}`,
+        revealStageAfter: "noticed",
+      });
+    }
+  }
+
   const runId = `sim_ch_${chNum}_${now}`;
   const runRecord = {
     runId,
@@ -180,7 +297,7 @@ function commitSimulatedChapterFromCard(card, volumeNumber) {
     },
     exitAnchor,
     newEntities: [],
-    lifecycleUpdates: [],
+    lifecycleUpdates,
     timelineEvents: [
       {
         id: `evt_sim_${chNum}`,
@@ -193,8 +310,8 @@ function commitSimulatedChapterFromCard(card, volumeNumber) {
         weight: card.emotionTarget?.intensity >= 4 ? 3 : 2,
       },
     ],
-    factTransitions: [],
-    foreshadowingUpdates: [],
+    factTransitions,
+    foreshadowingUpdates,
     wikiNotes: [],
     observedDeltas,
     detectedActionTags: card.signatureActionTags ?? [],
@@ -281,32 +398,68 @@ function finalizeArcSummaryAndReconciliation(arc, lastCard) {
 function finalizeVolumeAndRetireLocalCast(volPlan) {
   const volNum = volPlan.volumeNumber;
   const volArcs = host.store.getArcPlans(volNum);
-  // Retire volume-local supporting/minor entities & ALL volume-scoped non-hub locations to dormant (T-05 world-switch isolation!)
-  const toDormant = host.store
-    .listEntities({ lifecycle: "active" })
+  const volCards = host.store
+    .getOutlineChapterCards()
     .filter(
-      (e) =>
-        e.scopeVolume === volNum &&
-        (e.type === "location" ||
-          (e.tier !== "protagonist" && e.tier !== "major")),
+      (c) =>
+        c.chapterNumber >= volPlan.chapterRange[0] &&
+        c.chapterNumber <= volPlan.chapterRange[1],
     );
+  const allEntities = host.store.listEntities();
+  const entityNames = allEntities.map((e) => e.canonicalName);
+
+  // Sync actualEndDay back into volume_plans so next volume smoothly redistributes remaining book days
+  const lastVolChapter = host.store.getChapter(volPlan.chapterRange[1]);
+  const actualEndDay =
+    lastVolChapter?.storyTime?.day ??
+    volCards[volCards.length - 1]?.targetStoryTime?.day ??
+    volPlan.timeSpanBudget?.expectedEndDay;
+  if (typeof actualEndDay === "number" && actualEndDay > 0) {
+    host.store.syncVolumeActualEndDay(volNum, actualEndDay);
+  }
+
+  // Extract data-driven high-frequency mechanic terms from this volume's cards (open blacklist)
+  const extractedTerms = extractVolumeMechanicTerms(volCards, {
+    excludeNames: entityNames,
+    maxTerms: 12,
+  });
+
+  // Retire ALL volume-scoped locations, factions, artifacts, and supporting/minor characters to dormant (hub entities have scopeVolume=undefined and remain global!)
+  const toDormant = allEntities.filter(
+    (e) =>
+      e.lifecycle === "active" &&
+      e.scopeVolume === volNum &&
+      (e.type === "location" ||
+        e.type === "faction" ||
+        e.type === "artifact" ||
+        (e.tier !== "protagonist" && e.tier !== "major")),
+  );
   host.store.withTransaction(() => {
     for (const ent of toDormant) {
       host.store.db
         .prepare("UPDATE entities SET lifecycle = 'dormant' WHERE id = ?")
         .run(ent.id);
     }
+    const planArch = volPlan.archetypePlan;
     const volSummary = {
       volumeNumber: volNum,
       title: volPlan.title,
       chapterRange: volPlan.chapterRange,
-      summary: `第${volNum}卷《${volPlan.title}》[Ch.${volPlan.chapterRange[0]}..${volPlan.chapterRange[1]}] 历经 ${volArcs.length} 幕，完成核心冲突「${volPlan.coreConflict}」与高潮「${volPlan.climaxTarget}」。休眠本卷局部实体 ${toDormant.length} 个。`,
+      summary: `第${volNum}卷《${volPlan.title}》[Ch.${volPlan.chapterRange[0]}..${volPlan.chapterRange[1]}] 历经 ${volArcs.length} 幕，实测收官 Day ${actualEndDay ?? "?"}，完成核心冲突「${volPlan.coreConflict}」与高潮「${volPlan.climaxTarget}」。休眠本卷局部实体 ${toDormant.length} 个。`,
       majorTurningPoints: volArcs.map((a) => `${a.arcId}:${a.title}`),
       archetypeSignature: {
-        structureArchetype: `vol${volNum}_${volPlan.title.slice(0, 12)}`,
-        conflictEngine: volPlan.coreConflict.slice(0, 28),
-        antagonistTactic: volPlan.climaxTarget.slice(0, 28),
-        payoffStyle: volPlan.relationshipExitGoal?.slice(0, 24) ?? "搜打撤高潮破局",
+        environmentArchetype:
+          planArch?.environmentArchetype ?? `vol${volNum}_${volPlan.title.slice(0, 12)}`,
+        antagonistArchetype:
+          planArch?.antagonistArchetype ?? volPlan.coreConflict.slice(0, 28),
+        coreResolutionPattern:
+          planArch?.coreResolutionPattern ?? volPlan.climaxTarget.slice(0, 48),
+        highFreqMechanicTerms: extractedTerms,
+        climaxMechanism:
+          planArch?.climaxMechanism ?? volPlan.climaxTarget.slice(0, 40),
+        ...(planArch?.differentiationNote
+          ? { differentiationNote: planArch.differentiationNote }
+          : {}),
       },
       createdAtChapter: volPlan.chapterRange[1],
     };
@@ -319,7 +472,7 @@ function finalizeVolumeAndRetireLocalCast(volPlan) {
       .run(volNum, JSON.stringify(volSummary), volPlan.chapterRange[1]);
   });
   log(
-    `[Volume ${volNum} 结算] 已写入 VolumeSummary(archetypeSignature)，并将 ${toDormant.length} 个本卷局部实体归档为 dormant`,
+    `[Volume ${volNum} 结算] 已回写 actualEndDay=${actualEndDay ?? "?"}，提取高频机制词=[${extractedTerms.slice(0, 6).join("、")}]，并将 ${toDormant.length} 个本卷局部实体归档为 dormant`,
   );
 }
 
@@ -568,6 +721,9 @@ async function main() {
   }
 
   const totalDurationMs = Date.now() - t0;
+  const persistentLlmUsage = host.store.getLlmUsageSummary();
+  const allFacts = host.store.listTemporalFacts();
+  const allForeshadowing = host.store.listForeshadowing();
   const summary = {
     finishedAt: new Date().toISOString(),
     totalDurationSec: Number((totalDurationMs / 1000).toFixed(1)),
@@ -585,6 +741,14 @@ async function main() {
     totalEntities: entities.length,
     activeEntitiesAtEnd: entities.filter((e) => e.lifecycle === "active").length,
     dormantEntitiesAtEnd: entities.filter((e) => e.lifecycle === "dormant").length,
+    deceasedEntitiesAtEnd: entities.filter((e) => e.lifecycle === "deceased").length,
+    temporalFactsCount: allFacts.length,
+    foreshadowingStats: {
+      total: allForeshadowing.length,
+      open: allForeshadowing.filter((f) => f.status === "open").length,
+      hinted: allForeshadowing.filter((f) => f.status === "hinted").length,
+      paidOff: allForeshadowing.filter((f) => f.status === "paid_off").length,
+    },
     outlineRegistryStats: registry
       ? {
           deltaSeq: registry.counters.deltaSeq,
@@ -596,11 +760,15 @@ async function main() {
     reconciliationsCount: reconciliations.length,
     planningSnapshotTokenCurve: telemetry.planningSnapshotTokens,
     tokenStats,
+    persistentLlmUsage,
     volumes: allVolumes.map((v) => ({
       volumeNumber: v.volumeNumber,
       title: v.title,
       range: v.chapterRange,
       timeBudget: v.timeSpanBudget,
+      actualEndDay: v.actualEndDay,
+      plannedExpectedEndDay: v.plannedExpectedEndDay,
+      archetypePlan: v.archetypePlan,
       coreConflict: v.coreConflict,
     })),
     arcs: allArcs.map((a) => ({
@@ -624,11 +792,12 @@ async function main() {
     `# T-05《搜打撤·高速多世界快穿》300 章分形大纲压测报告`,
     ``,
     `- **测试模型**：\`${telemetry.model}\`（纯规划零正文）`,
-    `- **总耗时**：${summary.totalDurationSec}s | **LLM 调用**：${tokenStats.totalCalls} 次 | **总 Token**：${tokenStats.totalTokens.toLocaleString()}`,
+    `- **本次进程耗时/调用**：${summary.totalDurationSec}s | ${tokenStats.totalCalls} 次 | ${tokenStats.totalTokens.toLocaleString()} tokens`,
+    `- **全书累计 SQLite 成本账本**：${(persistentLlmUsage.totalDurationMs / 1000).toFixed(1)}s | ${persistentLlmUsage.totalCalls} 次 | ${persistentLlmUsage.totalTokens.toLocaleString()} tokens（input=${persistentLlmUsage.inputTokens.toLocaleString()}, output=${persistentLlmUsage.outputTokens.toLocaleString()}）`,
     `- **覆盖完整性**：${summary.plannedCardsCount} / ${TARGET_CHAPTERS} 章（缺失 ${summary.missingChaptersCount} 章）`,
     `- **分形层级**：${summary.roadmapPhasesCount} 阶段灯塔 → ${summary.volumesCount} 卷 → ${summary.arcsCount} 幕（幕序错乱=${summary.arcOrderBroken}）`,
-    `- **一致性硬指标**：时间倒退=${summary.timeRegressions} | 亡者复活=${summary.deceasedAppearances} | 总跨度=Day ${summary.totalStoryDaysCovered}`,
-    `- **实体隔离（防串味）**：总实体 ${summary.totalEntities}（末章活跃 ${summary.activeEntitiesAtEnd} / 历史小世界休眠 ${summary.dormantEntitiesAtEnd}）`,
+    `- **一致性硬指标**：时间倒退=${summary.timeRegressions} | 亡者复活=${summary.deceasedAppearances} | 总跨度=Day ${summary.totalStoryDaysCovered} | 时序事实=${summary.temporalFactsCount} 条`,
+    `- **实体与伏笔隔离**：总实体 ${summary.totalEntities}（末章活跃 ${summary.activeEntitiesAtEnd} / 历史休眠 ${summary.dormantEntitiesAtEnd} / 已亡 ${summary.deceasedEntitiesAtEnd}）| 伏笔 ${summary.foreshadowingStats.total}（已回收 ${summary.foreshadowingStats.paidOff} / 已呼应 ${summary.foreshadowingStats.hinted} / 开放 ${summary.foreshadowingStats.open}）`,
     `- **受控注册表**：签发 Delta=${registry?.counters.deltaSeq ?? 0} | 幕序号=${registry?.counters.arcOrderSeq ?? 0} | 受控揭示=${registry?.revealTopics.length ?? 0} | 受控大场面=${registry?.setpieces.length ?? 0}`,
     ``,
     `## 一、各卷骨架`,

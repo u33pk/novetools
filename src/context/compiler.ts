@@ -1253,6 +1253,15 @@ export class ContextCompiler {
         conflictEngine: vs.archetypeSignature!.conflictEngine,
         antagonistTactic: vs.archetypeSignature!.antagonistTactic,
         payoffStyle: vs.archetypeSignature!.payoffStyle,
+        ...(vs.archetypeSignature!.coreResolutionPattern
+          ? { coreResolutionPattern: vs.archetypeSignature!.coreResolutionPattern }
+          : {}),
+        ...(vs.archetypeSignature!.highFreqMechanicTerms?.length
+          ? { highFreqMechanicTerms: vs.archetypeSignature!.highFreqMechanicTerms }
+          : {}),
+        ...(vs.archetypeSignature!.climaxMechanism
+          ? { climaxMechanism: vs.archetypeSignature!.climaxMechanism }
+          : {}),
       }));
 
     const confirmedRevealKeys = outlineRegistry.revealTopics

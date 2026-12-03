@@ -316,23 +316,52 @@ export class MemoryService implements MemoryQueryFacade {
   getLongArcVaultCandidates(
     atChapter = this.store.getLatestCommittedChapterNumber(),
     lookaheadChapters = 30,
+    options?: {
+      recentlyAwakenedIds?: Set<string>;
+    },
   ): ForeshadowingRecord[] {
     const allOpen = this.store
       .listForeshadowing()
       .filter((f) => f.status === "open" || f.status === "hinted");
+    const recentlyAwakened = options?.recentlyAwakenedIds ?? new Set<string>();
+    const lastTouchOf = (f: ForeshadowingRecord): number =>
+      f.updates.length > 0
+        ? Math.max(...f.updates.map((u) => u.chapter))
+        : f.plantedChapter;
+
     return allOpen
       .filter((f) => {
         if (f.priority !== "main_plot") return false;
-        const lastTouch =
-          f.updates.length > 0
-            ? Math.max(...f.updates.map((u) => u.chapter))
-            : f.plantedChapter;
-        const untouchedLong = atChapter - lastTouch >= 50;
+        const lastTouch = lastTouchOf(f);
+        const untouchedLong = atChapter - lastTouch >= 40;
         const approachingWindow =
           f.expectedPayoffMinChapter !== undefined &&
           f.expectedPayoffMinChapter <= atChapter + lookaheadChapters;
         return untouchedLong || approachingWindow;
       })
-      .sort((a, b) => a.plantedChapter - b.plantedChapter);
+      .sort((a, b) => {
+        // 1. Fair rotation: deprioritize hooks already awakened in the immediately preceding volume
+        const aRecent = recentlyAwakened.has(a.id) ? 1 : 0;
+        const bRecent = recentlyAwakened.has(b.id) ? 1 : 0;
+        if (aRecent !== bRecent) return aRecent - bRecent;
+
+        // 2. Prioritize hooks approaching their expected payoff window
+        const aDue =
+          a.expectedPayoffMinChapter !== undefined &&
+          a.expectedPayoffMinChapter <= atChapter + lookaheadChapters
+            ? 0
+            : 1;
+        const bDue =
+          b.expectedPayoffMinChapter !== undefined &&
+          b.expectedPayoffMinChapter <= atChapter + lookaheadChapters
+            ? 0
+            : 1;
+        if (aDue !== bDue) return aDue - bDue;
+
+        // 3. Oldest lastTouch first (fairly rotates through later-planted hooks too)
+        const touchDiff = lastTouchOf(a) - lastTouchOf(b);
+        if (touchDiff !== 0) return touchDiff;
+        return a.plantedChapter - b.plantedChapter;
+      });
   }
 }

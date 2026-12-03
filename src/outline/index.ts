@@ -3,6 +3,7 @@ export * from "./complexity-triage.js";
 export * from "./cooldown-tracker.js";
 export * from "./dry-run-checker.js";
 export * from "./outline-schemas.js";
+export * from "./pattern-blacklist.js";
 export * from "./reconciler.js";
 export * from "./registry.js";
 export * from "./slot-gate.js";

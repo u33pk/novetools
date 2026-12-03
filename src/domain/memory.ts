@@ -594,6 +594,9 @@ export interface PlanningCanonSnapshot {
     conflictEngine: string;
     antagonistTactic: string;
     payoffStyle: string;
+    coreResolutionPattern?: string;
+    highFreqMechanicTerms?: string[];
+    climaxMechanism?: string;
   }>;
   pendingAftershockDebts: AftershockDebt[];
   confirmedRevealKeys: string[];
@@ -733,6 +736,12 @@ export interface VolumePlan {
   targetArcCountRange?: [number, number];
   /** Optional volume-scoped Genre Craft Skill IDs (e.g., per-world flavor skill in fast-travel books) */
   volumeSkillIds?: string[];
+  /** Open-ended structural differentiation plan for this volume vs previous volumes */
+  archetypePlan?: MacroArchetypeSignature;
+  /** Actual committed end story day recorded on volume settlement (preserves original planned budget in timeSpanBudget) */
+  actualEndDay?: number;
+  /** Original planned end day preserved when timeSpanBudget.expectedEndDay is synced to actualEndDay on settlement */
+  plannedExpectedEndDay?: number;
   status?: "planned" | "active" | "completed";
 }
 
@@ -1000,6 +1009,45 @@ export interface MacroArchetypeSignature {
   antagonistTactic: string;
   /** Dominant reader payoff mode */
   payoffStyle: string;
+  /** Open-ended natural-language summary of how this volume's protagonist solved the core crisis */
+  coreResolutionPattern?: string;
+  /** Data-driven high-frequency mechanic/tactic terms observed in this volume (used to block reskinned repeats) */
+  highFreqMechanicTerms?: string[];
+  /** Open-ended description of the climax twist/reversal mechanism */
+  climaxMechanism?: string;
+  /** Explicit statement explaining how this volume departs from the previous volumes' patterns */
+  differentiationNote?: string;
+}
+
+export interface LlmUsageLedgerEntry {
+  id?: number;
+  runId?: string;
+  role: string;
+  provider: string;
+  modelId: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  durationMs: number;
+  createdAt: number;
+}
+
+export interface LlmUsageSummary {
+  totalCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  totalDurationMs: number;
+  byRole: Record<
+    string,
+    {
+      calls: number;
+      inputTokens: number;
+      outputTokens: number;
+      totalTokens: number;
+      durationMs: number;
+    }
+  >;
 }
 
 export interface ArcSummaryRecord {

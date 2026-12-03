@@ -33,11 +33,27 @@ export interface RoleExecutionOverrides {
  * transient retry, JSON self-repair, and full AbortSignal propagation.
  */
 export class AgentRuntimeInvoker {
-  private readonly usageListeners = new Set<(event: { role: AgentRoleName; modelId: string; usage: Usage }) => void>();
+  private readonly usageListeners = new Set<
+    (event: {
+      role: AgentRoleName;
+      provider: string;
+      modelId: string;
+      durationMs: number;
+      usage: Usage;
+    }) => void
+  >();
 
   constructor(readonly runtime: NovelModelRuntime) {}
 
-  onUsage(listener: (event: { role: AgentRoleName; modelId: string; usage: Usage }) => void): () => void {
+  onUsage(
+    listener: (event: {
+      role: AgentRoleName;
+      provider: string;
+      modelId: string;
+      durationMs: number;
+      usage: Usage;
+    }) => void,
+  ): () => void {
     this.usageListeners.add(listener);
     return () => this.usageListeners.delete(listener);
   }
@@ -145,6 +161,7 @@ export class AgentRuntimeInvoker {
         }
       });
 
+      const callStartedAt = Date.now();
       try {
         await agent.prompt(options.userPrompt);
         await agent.waitForIdle();
@@ -152,6 +169,7 @@ export class AgentRuntimeInvoker {
         unsubscribe();
         options.signal?.removeEventListener("abort", onAbort);
       }
+      const callDurationMs = Math.max(0, Date.now() - callStartedAt);
 
       options.signal?.throwIfAborted();
 
@@ -184,7 +202,13 @@ export class AgentRuntimeInvoker {
         if (!assistant.usage) continue;
         options.onUsage?.(assistant.usage);
         for (const listener of this.usageListeners) {
-          listener({ role: options.role, modelId: execCfg.model.id, usage: assistant.usage });
+          listener({
+            role: options.role,
+            provider: String(execCfg.model.provider ?? "unknown"),
+            modelId: execCfg.model.id,
+            durationMs: callDurationMs,
+            usage: assistant.usage,
+          });
         }
       }
       const lastAssistant = assistantMessages[assistantMessages.length - 1];

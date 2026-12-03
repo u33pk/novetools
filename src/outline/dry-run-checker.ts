@@ -493,6 +493,78 @@ export function checkOutlineDryRun(
       // action hook (`unresolved_action` or overnight `dramatic_hook` without aftermath_cut handover).
       if (prevCard && prevTargetDay !== undefined && !isParallel) {
         const dayGap = tDay - prevTargetDay;
+
+        // P0-3a. Scale-agnostic semantic consistency for `continuous_cluster`:
+        // Regardless of whether a book spans 12 hours or 350 years, a continuous action cluster
+        // ("紧接上一章的连续场景动作") cannot jump > 2 days. Larger skips must use routine_skip or time_jump_montage.
+        if (card.timeFlowMode === "continuous_cluster" && dayGap > 2) {
+          violations.push({
+            ruleId: "CONTINUOUS_CLUSTER_DAY_GAP",
+            chapterNumber: card.chapterNumber,
+            arcId: card.arcId,
+            severity: "blocker",
+            message: `第 ${card.chapterNumber} 章标注为 continuous_cluster（连续即时动作簇），但距第 ${prevCard.chapterNumber} 章跨度达 +${dayGap} 天（连续簇上限 2 天），请改为 routine_skip 或 time_jump_montage 并规范前章收口`,
+          });
+        }
+
+        // P0-3b. Same-day periodOrder regression guard (e.g. Ch.173 深夜 -> Ch.174 凌晨)
+        if (dayGap === 0) {
+          const prevP = prevCard.targetStoryTime?.periodOrder;
+          const currP = card.targetStoryTime?.periodOrder;
+          if (
+            typeof prevP === "number" &&
+            typeof currP === "number" &&
+            prevP >= 1 &&
+            currP >= 1 &&
+            currP < prevP
+          ) {
+            violations.push({
+              ruleId: "SAME_DAY_PERIOD_REGRESSION",
+              chapterNumber: card.chapterNumber,
+              arcId: card.arcId,
+              severity: "blocker",
+              message: `第 ${card.chapterNumber} 章与第 ${prevCard.chapterNumber} 章同为 Day ${tDay}，但时段顺序倒退 (${prevCard.targetStoryTime?.period ?? prevP} -> ${card.targetStoryTime?.period ?? currP})`,
+            });
+          }
+        }
+
+        // P0-3c. Scale-adaptive `routine_skip` anomaly guard:
+        // NEVER caps `time_jump_montage` (so 15-year xianxia or multi-decade sci-fi leaps are 100% legal!).
+        // Only flags when a `routine_skip` chapter spikes wildly above THIS arc's own average pace.
+        if (card.timeFlowMode === "routine_skip" && dayGap > 14) {
+          const cardArc = arcs.find((a) => a.arcId === card.arcId);
+          const arcSpan = cardArc
+            ? Math.max(1, cardArc.chapterRange[1] - cardArc.chapterRange[0] + 1)
+            : 8;
+          const arcBudgetDays = cardArc?.timeSpanBudget
+            ? Math.max(
+                1,
+                cardArc.timeSpanBudget.expectedEndDay -
+                  cardArc.timeSpanBudget.expectedStartDay +
+                  1,
+              )
+            : undefined;
+          if (arcBudgetDays !== undefined) {
+            const arcAvgDaysPerCh = arcBudgetDays / arcSpan;
+            const adaptiveRoutineMax = Math.max(
+              14,
+              Math.ceil(arcAvgDaysPerCh * 5),
+            );
+            if (
+              dayGap > adaptiveRoutineMax &&
+              dayGap > Math.ceil(arcBudgetDays * 0.6)
+            ) {
+              violations.push({
+                ruleId: "ROUTINE_SKIP_SCALE_ANOMALY",
+                chapterNumber: card.chapterNumber,
+                arcId: card.arcId,
+                severity: "blocker",
+                message: `第 ${card.chapterNumber} 章以普通 routine_skip 单章突跳 +${dayGap} 天，远超本幕自身均速 (${arcAvgDaysPerCh.toFixed(1)} 天/章，本幕总预算 ${arcBudgetDays} 天)；若确需大跨度跳时请显式改用 time_jump_montage（并确保前章收口），否则请把时间均匀分摊到各章`,
+              });
+            }
+          }
+        }
+
         const isJumpChapter =
           card.timeFlowMode === "routine_skip" ||
           card.timeFlowMode === "time_jump_montage" ||
@@ -1007,6 +1079,17 @@ export function checkOutlineDryRun(
       ...(card.focusCastIds ?? []),
     ]);
     const currZone = stageZoneMap?.get(card.stageId);
+    // P0-1. Once a book activates multi-zone isolation (>=2 declared zoneGroups),
+    // EVERY active chapter stage must declare its zoneGroup so missing tags can never bypass teleport checks.
+    if (enforceZoneIsolation && card.stageId && !currZone) {
+      violations.push({
+        ruleId: "MISSING_STAGE_ZONE_GROUP",
+        chapterNumber: card.chapterNumber,
+        arcId: card.arcId,
+        severity: "blocker",
+        message: `本书已启用多隔离域空间保护（已声明域：[${Array.from(distinctZones).join(", ")}]），但第 ${card.chapterNumber} 章使用的舞台 "${card.stageId}" 缺失 zoneGroup 标注，严禁漏标绕过跨区防瞬移校验`,
+      });
+    }
     if (
       isParallel &&
       protagonistId &&

@@ -2060,9 +2060,10 @@ export class GenesisBlueprintRoles {
             {
               id: `char_v${input.targetVolume.volumeNumber}_a${input.nextArcOrderInVolume}_1`,
               type: "character",
-              canonicalName: "本幕新登场配角名（若无新增可留空数组[]；type仅限 character|faction|location|item|concept|event）",
+              canonicalName: "本幕新登场配角名（若无新增可留空数组[]；type仅限 character|faction|location|artifact|concept；严禁复用已有实体或已死亡角色重名）",
+              gender: "female",
               tier: "supporting",
-              briefCard: "一句话定位与筹码",
+              briefCard: "一句话定位与筹码（character 必须明确 gender: male|female|other）",
             },
           ],
           newStages: [
@@ -2070,8 +2071,9 @@ export class GenesisBlueprintRoles {
               entityId: `loc_v${input.targetVolume.volumeNumber}_a${input.nextArcOrderInVolume}_1`,
               name: "本幕新舞台名（若复用现有舞台可留空数组[]；有新增时必填 entityId 且 sensoryDetails 至少2条）",
               category: "任务现场",
+              zoneGroup: `world_v${input.targetVolume.volumeNumber}`,
               sensoryDetails: ["具象感官细节1", "具象感官细节2"],
-              dramaticAffordance: "适合潜入/交锋/撤离的戏剧功能",
+              dramaticAffordance: "适合潜入/交锋/撤离的戏剧功能（多区/多世界题材必填 zoneGroup 区分主空间与位面）",
             },
           ],
           newForeshadowing: [
@@ -2253,11 +2255,13 @@ export class GenesisBlueprintRoles {
         `1. 严禁修改历史卷与宪法：仅规划 volumeNumber=${input.targetVolumeNumber}、chapterRange=[${volStart}, ${volEnd}] 的新卷与新卷**前 2 幕**（**arcPlans 严格只输出 2 幕**，不要一次性输出 3~5 幕，后续幕由卷内 ArcPlanner 滚动生成！每幕 7~10 章，从第 ${volStart} 章连续起排，arcId 用 arc_v${input.targetVolumeNumber}_01 / arc_v${input.targetVolumeNumber}_02；**每幕 \`requiredDeltas\` 条数必须 >= 该幕章数**，例如 8 章的幕至少给 8 条 \`requiredDeltas\`！）。每条 \`requiredDeltas[].dimension\` 与 \`milestoneDeltas[].dimension\` **仅限 [relationship | knowledge | belief | location | possession | standing | vitality | facet] 之一**（严禁自造 debt / cost / status / power 等非标准枚举，题材专属维度一律填 \`"facet"\` 并配 \`facetKey\`！）。严禁覆写全书铁律；若新卷引入新的局部机制，仅可放进可选 \`constitutionPatch\`。`,
         `2. 严禁复活亡者：\`deceasedEntityIds\` 中的角色绝不得出现在新卷阵容、Delta 或伏笔中。`,
         "3. 强制承接跨卷资产：必须延续存活核心角色（`survivingCoreEntities`），并从 `longArcVaultToAwaken` 中至少挑选 1 条主线长伏笔放入 `awakenedVaultIds` 与新卷前 2 幕的回收/推进计划中。",
-        "4. 跨卷结构防同构：严禁重复 `recentVolumeArchetypeBlacklist` 中近 3 卷已用过的冲突引擎、反派手法与爽点模式，必须在 `volumePlan.archetypePlan` 中切换新结构原型。",
-        `5. 时间预算连续衔接：\`volumePlan.timeSpanBudget.expectedStartDay\` 必须 >= ${prevEndDay}，且前两幕的 \`timeSpanBudget\` 连续递进。`,
-        "6. 新地图与本卷限定配角：在 `newStageCatalog` 中提供至少 3~6 个本卷新舞台（带 >=2 个感官细节），在 `newEntities` 中提供至少 3~5 名本卷新配角/新势力（统一由系统打标 `scopeVolume = " +
+        "4. 跨卷开放式反同构（绝不换皮复读！）：仔细对照 `recentVolumeArchetypeBlacklist` 中前卷已写过的 `coreResolutionPattern`（破局方式）与 `highFreqMechanicTerms`（高频手段词），**本卷必须彻底避开上一卷的高频手段词并换用全新博弈/破局维度**，并在 `volumePlan.archetypePlan` 中写清 `coreResolutionPattern`、`climaxMechanism` 与 `differentiationNote`（明确对比前卷弃用了什么、本卷新开了什么）。",
+        `5. 时间预算连续衔接：\`volumePlan.timeSpanBudget.expectedStartDay\` 必须 >= ${prevEndDay}，且前两幕的 \`timeSpanBudget\` 连续递进（若存在 \`recommendedTimeSpanDays\` 建议跨度则自然靠拢，允许弹性浮动，严禁末章突跳凑数）。`,
+        "6. 新地图与本卷限定配角：在 `newStageCatalog` 中提供至少 3~6 个本卷新舞台（带 >=2 个感官细节；**若本书已有隔离域划分，每个新舞台必须填写 `zoneGroup: \"world_v" +
           input.targetVolumeNumber +
-          "`，避免与旧卷串味）。",
+          "\"` 或 `\"hub\"`**），在 `newEntities` 中提供至少 3~5 名本卷新配角/新势力（**每个 `type=\"character\"` 角色必须填写明确 `gender: \"male\" | \"female\" | \"other\"`**，严禁与历史实体重名，统一由系统打标 `scopeVolume = " +
+          input.targetVolumeNumber +
+          "` 防串味）。",
         facetEnumSummary
           ? `7. Facet 合法枚举红线：\n${facetEnumSummary}`
           : "",
@@ -2334,6 +2338,9 @@ export class GenesisBlueprintRoles {
               conflictEngine: "新冲突引擎",
               antagonistTactic: "新反派博弈手法",
               payoffStyle: "新爽点兑现方式",
+              coreResolutionPattern: "一句话概括本卷主角如何破局（绝不复用上卷套路）",
+              climaxMechanism: "本卷高潮反转机制",
+              differentiationNote: "明确说明本卷彻底弃用了前卷哪些高频手段，改用什么全新维度破局",
             },
           },
           arcPlans: [
@@ -2385,6 +2392,7 @@ export class GenesisBlueprintRoles {
               entityId: `loc_v${input.targetVolumeNumber}_1`,
               name: "新舞台1",
               category: "核心区域",
+              zoneGroup: `world_v${input.targetVolumeNumber}`,
               sensoryDetails: ["感官细节1", "感官细节2"],
               dramaticAffordance: "适合冲突与潜入",
             },
@@ -2392,6 +2400,7 @@ export class GenesisBlueprintRoles {
               entityId: `loc_v${input.targetVolumeNumber}_2`,
               name: "新舞台2",
               category: "外围区域",
+              zoneGroup: `world_v${input.targetVolumeNumber}`,
               sensoryDetails: ["感官细节1", "感官细节2"],
               dramaticAffordance: "适合博弈与撤离",
             },
@@ -2401,6 +2410,7 @@ export class GenesisBlueprintRoles {
               id: `char_v${input.targetVolumeNumber}_1`,
               type: "character",
               canonicalName: "新卷关键配角1",
+              gender: "female",
               tier: "supporting",
               briefCard: "新卷阵营定位与核心筹码",
             },
@@ -2408,6 +2418,7 @@ export class GenesisBlueprintRoles {
               id: `char_v${input.targetVolumeNumber}_2`,
               type: "character",
               canonicalName: "新卷关键对手1",
+              gender: "male",
               tier: "supporting",
               briefCard: "新卷反派定位与反制手段",
             },

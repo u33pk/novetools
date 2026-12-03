@@ -111,6 +111,22 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
     );
     this.modelRuntime = new NovelModelRuntime(this.config);
     this.roleRunner = new IsolatedRoleAgentRunner(this.modelRuntime);
+    this.roleRunner.invoker.onUsage(({ role, provider, modelId, durationMs, usage }) => {
+      try {
+        this.store.recordLlmUsage({
+          role,
+          provider,
+          modelId,
+          inputTokens: usage.input,
+          outputTokens: usage.output,
+          totalTokens: usage.totalTokens,
+          durationMs,
+          createdAt: Date.now(),
+        });
+      } catch {
+        // Telemetry write must never fail a creative pipeline call
+      }
+    });
     this.eventBus = new EngineEventBus();
 
     this.blueprintMachine = new BlueprintStateMachine(

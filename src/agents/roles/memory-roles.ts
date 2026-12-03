@@ -593,6 +593,13 @@ export class MemoryConsolidationRoles {
               milestoneEventIds: [],
               tokenEstimate: 250,
               createdAtChapter: input.chapterRange[1],
+              archetypeSignature: {
+                environmentArchetype: "核心环境/舞台类型（简短概括）",
+                antagonistArchetype: "核心对手原型",
+                coreResolutionPattern: "本幕真正破局的核心手段（开放描述，15-40字，供后续反同构避重）",
+                highFreqMechanicTerms: ["本幕高频出现的战术词或核心道具词1", "高频词2"],
+                climaxMechanism: "终局兑现方式简述",
+              },
             },
           },
           null,

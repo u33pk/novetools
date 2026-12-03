@@ -258,6 +258,20 @@ export function initializeSqliteSchema(db: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_embedding_vectors_status
       ON embedding_vectors(tier, embedding_status, model_signature);
+
+    CREATE TABLE IF NOT EXISTS llm_usage_ledger (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      run_id TEXT,
+      role TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      input_tokens INTEGER NOT NULL,
+      output_tokens INTEGER NOT NULL,
+      total_tokens INTEGER NOT NULL,
+      duration_ms INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage_ledger(created_at);
   `);
 
   // Backward-compatible column migrations for existing databases

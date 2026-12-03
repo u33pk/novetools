@@ -870,13 +870,22 @@ export class CanonCommitCoordinator {
           .filter((s) => Boolean(s.zoneGroup))
           .map((s) => [s.entityId, s.zoneGroup!.trim().toLowerCase()]),
       );
-      const existingActiveNameToId = new Map<string, string>();
+      const hubStageIds = new Set<string>();
+      const hubStageNames: string[] = [];
+      for (const s of effectiveProfile.stageCatalog ?? []) {
+        const z = s.zoneGroup?.trim().toLowerCase();
+        if (z === "hub" || z === "outer_hub") {
+          hubStageIds.add(s.entityId);
+          if (s.name?.trim()) {
+            hubStageNames.push(s.name.trim());
+          }
+        }
+      }
+      // Full-lifecycle name index (active + dormant + deceased) prevents cross-volume ghost clones
+      const existingAnyByName = new Map<string, EntityRecord>();
       for (const ex of this.store.listEntities()) {
-        if (ex.lifecycle === "active" && ex.canonicalName.trim()) {
-          existingActiveNameToId.set(
-            `${ex.type}::${ex.canonicalName.trim()}`,
-            ex.id,
-          );
+        if (ex.canonicalName.trim()) {
+          existingAnyByName.set(`${ex.type}::${ex.canonicalName.trim()}`, ex);
         }
       }
       const effectiveVolNum =
@@ -895,10 +904,22 @@ export class CanonCommitCoordinator {
           if (existingEnt?.lifecycle === "deceased") {
             continue;
           }
-          // Deduplicate newly spawned entities that collide on canonicalName with an already-active entity
+          // Full-lifecycle canonicalName deduplication (covers active, dormant, and deceased)
           const dupKey = `${entity.type}::${entity.canonicalName.trim()}`;
-          const existingByName = existingActiveNameToId.get(dupKey);
-          if (existingByName && existingByName !== entity.id) {
+          const existingByName = existingAnyByName.get(dupKey);
+          if (existingByName && existingByName.id !== entity.id) {
+            if (existingByName.lifecycle === "deceased") {
+              // Never resurrect a dead character under a new ID
+              continue;
+            }
+            if (existingByName.lifecycle === "dormant") {
+              // Reactivate existing dormant entity under its canonical ID instead of spawning a split clone
+              this.db
+                .prepare(
+                  "UPDATE entities SET lifecycle = 'active', last_seen_chapter = MAX(last_seen_chapter, ?) WHERE id = ?",
+                )
+                .run(effCh, existingByName.id);
+            }
             continue;
           }
         }
@@ -916,13 +937,31 @@ export class CanonCommitCoordinator {
             entity.gender = "female";
           }
         }
-        // Stamp volume scope on supporting/minor local entities & ALL non-hub locations so volume-end retirement works cleanly
+        // Hub-safe volume scoping:
+        // - Hub stages & entities explicitly anchored to hub stages stay global (`scopeVolume = undefined`)
+        // - Non-hub local locations, factions, artifacts, and supporting/minor characters get `scopeVolume = effectiveVolNum`
         if (entity.scopeVolume === undefined) {
           const zone = stageZoneById.get(entity.id);
-          const isExplicitHub = zone === "hub" || zone === "outer_hub";
+          const isExplicitHubStage = zone === "hub" || zone === "outer_hub";
+          const isHubAnchored =
+            isExplicitHubStage ||
+            (entity.homeRegionId !== undefined &&
+              hubStageIds.has(entity.homeRegionId)) ||
+            (hubStageNames.length > 0 &&
+              entity.type !== "location" &&
+              hubStageNames.some((hName) => {
+                const shortName = hName.split(/[·・\-—]/)[0]?.trim();
+                return Boolean(
+                  shortName &&
+                    shortName.length >= 2 &&
+                    entity.briefCard.includes(shortName),
+                );
+              }));
           if (
-            !isExplicitHub &&
+            !isHubAnchored &&
             (entity.type === "location" ||
+              entity.type === "faction" ||
+              entity.type === "artifact" ||
               entity.tier === "supporting" ||
               entity.tier === "minor")
           ) {
@@ -945,10 +984,10 @@ export class CanonCommitCoordinator {
         }
         this.upsertEntityInTx(entity);
         seededIds.add(entity.id);
-        if (entity.lifecycle === "active" && entity.canonicalName.trim()) {
-          existingActiveNameToId.set(
+        if (entity.canonicalName.trim()) {
+          existingAnyByName.set(
             `${entity.type}::${entity.canonicalName.trim()}`,
-            entity.id,
+            entity,
           );
         }
       }

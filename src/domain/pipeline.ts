@@ -89,7 +89,12 @@ export interface VolumeBalanceSheet {
     conflictEngine: string;
     antagonistTactic: string;
     payoffStyle: string;
+    coreResolutionPattern?: string;
+    highFreqMechanicTerms?: string[];
+    climaxMechanism?: string;
   }>;
+  /** Suggested smoothed story-day span for next volume based on remaining book TimeHorizon */
+  recommendedTimeSpanDays?: number;
   scaleAlerts: string[];
   previousVolumeSummary?: string;
 }

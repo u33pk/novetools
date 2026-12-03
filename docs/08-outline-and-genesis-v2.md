@@ -649,7 +649,8 @@ export interface ConstitutionPatch {
 | **`CONTROLLED_KEY_CROSS_ARC_DEDUP`** | `revealTopicKey` 不得命中 `OutlineRegistry.revealTopics` 中已 `confirmed / metabolized` 的议题；`setpieceKey` 不得命中本卷已用大场面 | 跨幕防重播公审与大场面复读 |
 | **`VOLUME_HORIZON_AND_MILESTONE_BOUND`** | 末章 `targetStoryTime.day` 不得越界当前卷 `timeSpanBudget` 硬上限；到期 `NarrativeObligation` 与近窗 `LongArcVault` 伏笔必须被排入或显式登记延期理由 | 防止局部排片拖垮全卷时间与主线节奏 |
 | **`DUPLICATE_WORKING_TITLE`** | 校验本批与前文已提交/已预演所有章卡的 `workingTitle` 唯一性 | 杜绝跨幕/跨卷章节重名 |
-| **`PARALLEL_CUTAWAY_PROTAGONIST_LEAK` & `ISOLATED_ZONE_TELEPORT`** | 当舞台声明了 `>=2` 个可选通用 `zoneGroup`（如 `hub` vs `world_vN`）时，跨隔离域的 `parallel_cutaway` 严禁塞入主角；非平行视角跨区切换必须在前一章（出发章）或本章（到达章）存在主角 `location` 迁移 Delta（单域题材零误伤） | 根治封闭副本/孤岛/快穿双向空间瞬移穿帮 |
+| **`PARALLEL_CUTAWAY_PROTAGONIST_LEAK` & `ISOLATED_ZONE_TELEPORT` & `MISSING_STAGE_ZONE_GROUP`** | 当本书声明了 `>=2` 个可选通用 `zoneGroup`（如 `hub` vs `world_vN`）时，任何活跃/新增舞台缺失 `zoneGroup` 直接硬拦截；跨隔离域的 `parallel_cutaway` 严禁塞入主角；非平行视角跨区切换必须在前一章（出发章）或本章（到达章）存在主角 `location` 迁移 Delta（单域题材零误伤） | 根治漏标隔离域绕过防线及封闭副本/孤岛双向空间瞬移穿帮 |
+| **`CONTINUOUS_CLUSTER_DAY_GAP` / `SAME_DAY_PERIOD_REGRESSION` / `ROUTINE_SKIP_SCALE_ANOMALY`** | **尺度自适应时间语义校验（无硬编码天数上限）**：`time_jump_montage` 永不封顶（全面兼容修仙/跨世代数十年大跳步）；`continuous_cluster` 跨天上限 `<= 2` 天且同日 `periodOrder` 单调不倒退；`routine_skip` 仅相对**本幕自身平均日步速**（`arcBudgetDays / arcSpan`）拦截伪装成日常过渡的异常时间黑洞 | 杜绝连续动作硬跨半月、同日夜→晨倒流与卷末非蒙太奇跳步拉爆预算，同时绝不误伤长跨度题材 |
 
 ---
 
@@ -738,5 +739,28 @@ export interface ConstitutionPatch {
 - **覆盖与结构**：`300 / 300` 章（缺章 `0`、重名 `0`）、`7 卷 34 幕`（6 个 45 章异质小世界 + 第 7 卷 30 章残响港总清算，幕序错乱 `0`）、故事时间 `Day 1 -> Day 900`（时间倒退 `0`）。
 - **抗腐烂 O(1) 曲线**：`PlanningCanonSnapshot` 从 Ch.37 `9476 tokens` → Ch.153 `9334 tokens` → Ch.199 `9313 tokens` → Ch.289 `9362 tokens` → Ch.295 `9746 tokens` 保持水平恒定；全书 152 实体中 119 个历史小世界实体已归档 `dormant`，末章常驻活跃仅 33 个；受控注册表签发 Delta `453`、受控揭示 `61`、受控大场面 `60`。
 - **实测耗时与成本基线（`deepseek-v4.1-flash` `high`）**：有效落库耗时约 `5.93 小时`（21,364s，约 `71.2s/章`），估算有效消耗约 `4.0M ~ 4.56M tokens`（最后完整连续段 Ch.181..300 共 120 章精确落盘：`9735.7s`、`73` 次调用、`2,078,620 tokens`，约 `17.3k tokens/章`）。
+
+---
+
+### 12.10 三路交叉审计后的 P0 + P1 工业级加固（v8.1）
+
+针对 300 章 T-05 实跑后的三路独立交叉审计（硬逻辑、叙事质量、红队证伪），在保持核心引擎严格题材无关的前提下落地五项结构性加固：
+
+1. **多隔离域完备性门禁（P0-1）**：一旦某书激活多区域隔离（`stageCatalog` 含 `>=2` 个不同 `zoneGroup`），在 `inter_volume_genesis`、`arc_planning` 的 `SLOT_GATING` 以及 `DryRunChecker v2`（`MISSING_STAGE_ZONE_GROUP`）三级联防拦截缺失 `zoneGroup` 的新增/出场舞台，彻底堵死跨卷漏标绕过瞬移防线的漏洞（单域作品零影响）。
+2. **全生命周期实体治理与枢纽安全归档（P0-2）**：
+   - `commitBlueprintRun` 与 `planNextArcInVolume` 升级为覆盖 `active + dormant + deceased` 全生命周期的 `canonicalName` 同名去重（命中 `dormant` 复用既有 ID 激活，命中 `deceased` 直接拦截复活）；
+   - `SLOT_GATING` 强制校验新增 `character` 的 `gender` 非空（同时修复 `arcPlanOutputSchema` 中 `artifact` 枚举与角色模板示例）；
+   - `scopeVolume` 改为**枢纽安全策略**：`hub/outer_hub` 舞台及锚定枢纽的实体保持全局跨卷常驻，非枢纽 `location / faction / artifact / supporting / minor` 统一打上当前卷 `scopeVolume` 并在卷末完整归档休眠。
+3. **尺度自适应时间语义与实测天数回写（P0-3）**：
+   - 严禁对单章写死固定天数上限——`time_jump_montage` 永不封顶以原生支持修仙/跨世代数十年跨越；
+   - `continuous_cluster` 强约束 `<= 2` 天且同日 `periodOrder` 单调不倒退；`routine_skip` 仅相对当前幕自身预算步速（`arcBudgetDays / arcSpan`）拦截异常跳步；
+   - 新增 `syncVolumeActualEndDay(volumeNumber, actualEndDay)`，在卷末回写 `actualEndDay`（保留原始 `plannedExpectedEndDay`），并在 `buildVolumeBalanceSheet` 中按剩余总天数对剩余卷做平滑重分配（`recommendedTimeSpanDays`），杜绝单卷尾爆表后把尾卷压成畸形长跨度。
+4. **开放式数据驱动跨卷反同构黑名单（P1-1，无固定枚举）**：
+   - 废除封闭枚举限制，改为纯代码模块 `src/outline/pattern-blacklist.ts`：每卷结束后自动从该卷全部章卡中提取高频机制/战术词（`highFreqMechanicTerms`，过滤停用词与实体专名），与本卷开放描述的 `coreResolutionPattern` / `climaxMechanism` 合并写入 `VolumeSummary.archetypeSignature`；
+   - 下一卷立项时将前 3 卷“已写黑名单”注入 `NextVolumeLayerExpander`，并由 `SLOT_GATING`（`evaluateVolumePatternOverlap`）校验新卷必须声明实质 `differentiationNote` 且不得与上一卷高频机制词重叠 `>= 2` 项。
+5. **`LongArcVault` 公平轮转与 `llm_usage_ledger` 持久账本（P1-2）**：
+   - `getLongArcVaultCandidates` 结合近期卷已唤醒伏笔集合（`recentlyAwakenedIds`）、回收窗逼近度与最久未推进时间做公平轮转，杜绝跨卷反复抽中同一批早年伏笔；
+   - SQLite 新增 `llm_usage_ledger` 表（经 `engine-host.ts` 监听 `AgentRuntimeInvoker.onUsage` 自动落盘单次 `role / provider / model_id / duration_ms / input / output / total_tokens`），支持跨断点/重启精确统计全书规划与创作总成本。
+
 
 

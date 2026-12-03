@@ -34,7 +34,9 @@ import {
   createInitialOutlineRegistry,
   evaluateBlueprintComplexity,
   evaluateGenesisSlotGate,
+  evaluateVolumePatternOverlap,
   extractRequestedMinCast,
+  extractVolumeMechanicTerms,
   getGenreBeatTemplate,
   inferTemplateIdFromSeed,
   normalizeDraftWithOutlineRegistry,
@@ -559,8 +561,64 @@ export class BlueprintStateMachine {
             run.constitutionPatch = expanded.constitutionPatch;
           }
 
+          // Hydrate character genders from newCharacterCards / `[男]`/`[女]` markers before SlotGate
+          const newCardGenderById = new Map(
+            expanded.newCharacterCards
+              .filter((c) => c.gender && c.gender !== "unspecified")
+              .map((c) => [c.entityId, c.gender!]),
+          );
+          for (const ent of draft.seedEntities) {
+            if (
+              ent.type === "character" &&
+              (!ent.gender || ent.gender === "unspecified")
+            ) {
+              const fromCard = newCardGenderById.get(ent.id);
+              if (fromCard) {
+                ent.gender = fromCard;
+              } else if (/^\s*[【\[]\s*男\s*[】\]]/.test(ent.briefCard)) {
+                ent.gender = "male";
+              } else if (/^\s*[【\[]\s*女\s*[】\]]/.test(ent.briefCard)) {
+                ent.gender = "female";
+              }
+            }
+          }
+
           // Incremental inter-volume SlotGate checks
           this.transitionStage(run, "SLOT_GATING");
+          const existingZones = new Set(
+            (existingProfile.stageCatalog ?? [])
+              .map((s) => s.zoneGroup?.trim().toLowerCase())
+              .filter((z): z is string => Boolean(z)),
+          );
+          const requiresZoneGroups = existingZones.size >= 2;
+          const stagesMissingZone = requiresZoneGroups
+            ? expanded.newStageCatalog.filter((s) => !s.zoneGroup?.trim())
+            : [];
+          const charsMissingGender = draft.seedEntities.filter(
+            (e) =>
+              e.type === "character" &&
+              (!e.gender || e.gender === "unspecified"),
+          );
+          const proposedVolText = [
+            expanded.volumePlan.title,
+            expanded.volumePlan.coreConflict,
+            expanded.volumePlan.climaxTarget,
+            expanded.volumePlan.archetypePlan?.coreResolutionPattern ?? "",
+            expanded.volumePlan.archetypePlan?.climaxMechanism ?? "",
+            ...draft.arcPlans.map((a) => `${a.title} ${a.coreProblem} ${a.exitGoal}`),
+          ].join(" ");
+          const bookwideNames = this.store
+            .listEntities()
+            .filter((e) => e.tier === "protagonist" || e.tier === "major")
+            .map((e) => e.canonicalName);
+          const patternOverlap = evaluateVolumePatternOverlap({
+            proposedText: proposedVolText,
+            differentiationNote:
+              expanded.volumePlan.archetypePlan?.differentiationNote,
+            previousVolumes: balanceSheet.recentVolumeArchetypeBlacklist,
+            allowedBookwideTerms: bookwideNames,
+          });
+
           const arcRangeIssues: string[] = [];
           if (draft.arcPlans.length < 2) {
             arcRangeIssues.push(`仅规划了 ${draft.arcPlans.length} 幕（至少 2 幕）`);
@@ -626,6 +684,34 @@ export class BlueprintStateMachine {
                 balanceSheet.longArcVaultToAwaken.length === 0
                   ? "无待唤醒跨卷伏笔"
                   : `已唤醒 ${expanded.awakenedVaultIds.length} 条 LongArcVault 伏笔`,
+            },
+            ...(requiresZoneGroups
+              ? [
+                  {
+                    slotId: "stage_zone_group",
+                    label: "多隔离域舞台 zoneGroup 完整性",
+                    passed: stagesMissingZone.length === 0,
+                    detail:
+                      stagesMissingZone.length === 0
+                        ? `全部 ${expanded.newStageCatalog.length} 个新舞台均已标注 zoneGroup`
+                        : `以下新舞台缺失 zoneGroup（必须标 "world_v${targetVolNum}" 或 "hub"）：${stagesMissingZone.map((s) => `${s.name}(${s.entityId})`).join("、")}`,
+                  },
+                ]
+              : []),
+            {
+              slotId: "character_gender",
+              label: "新角色性别锚定 (gender)",
+              passed: charsMissingGender.length === 0,
+              detail:
+                charsMissingGender.length === 0
+                  ? "所有新增角色均已明确标注 gender"
+                  : `以下新增角色缺失 gender（必须填 male | female | other）：${charsMissingGender.map((c) => `${c.canonicalName}(${c.id})`).join("、")}`,
+            },
+            {
+              slotId: "open_pattern_differentiation",
+              label: "跨卷破局手段反同构校验（开放式已写黑名单）",
+              passed: patternOverlap.passed,
+              detail: patternOverlap.detail,
             },
           ];
           const missingSlotIds = checks.filter((c) => !c.passed).map((c) => c.slotId);
@@ -2272,8 +2358,13 @@ export class BlueprintStateMachine {
       .filter((e) => e.lifecycle === "deceased")
       .map((e) => e.id);
 
+    // Fair LongArcVault rotation: deprioritize hooks already awakened/planned in the completed volume
+    const completedVolArcs = this.store.getArcPlans(completedVolumeNumber);
+    const recentlyAwakenedIds = new Set<string>(
+      completedVolArcs.flatMap((a) => a.expectedPayoffForeshadowingIds ?? []),
+    );
     const longArcVaultToAwaken = this.memory
-      .getLongArcVaultCandidates(latestCh, 60)
+      .getLongArcVaultCandidates(latestCh, 60, { recentlyAwakenedIds })
       .slice(0, 5)
       .map((f) => ({
         id: f.id,
@@ -2284,17 +2375,62 @@ export class BlueprintStateMachine {
         expectedPayoffMaxChapter: f.expectedPayoffMaxChapter,
       }));
 
+    // Auto-extract data-driven high-frequency mechanic terms from completed volumes if not already stored
+    const allNamesForStop = allEntities.map((e) => e.canonicalName);
+    const allCards = this.store.getOutlineChapterCards();
     const volumeSummaries = this.store.listVolumeSummaries();
     const recentVolumeArchetypeBlacklist = volumeSummaries
       .slice(-3)
       .filter((vs) => Boolean(vs.archetypeSignature))
-      .map((vs) => ({
-        volumeNumber: vs.volumeNumber,
-        structureArchetype: vs.archetypeSignature!.structureArchetype,
-        conflictEngine: vs.archetypeSignature!.conflictEngine,
-        antagonistTactic: vs.archetypeSignature!.antagonistTactic,
-        payoffStyle: vs.archetypeSignature!.payoffStyle,
-      }));
+      .map((vs) => {
+        const sig = vs.archetypeSignature!;
+        let terms = sig.highFreqMechanicTerms;
+        if (!terms || terms.length === 0) {
+          const volCards = allCards.filter(
+            (c) =>
+              c.chapterNumber >= vs.chapterRange[0] &&
+              c.chapterNumber <= vs.chapterRange[1],
+          );
+          terms = extractVolumeMechanicTerms(volCards, {
+            excludeNames: allNamesForStop,
+            maxTerms: 5,
+          });
+        }
+        return {
+          volumeNumber: vs.volumeNumber,
+          structureArchetype: sig.structureArchetype,
+          conflictEngine: sig.conflictEngine,
+          antagonistTactic: sig.antagonistTactic,
+          payoffStyle: sig.payoffStyle,
+          ...(sig.coreResolutionPattern
+            ? { coreResolutionPattern: sig.coreResolutionPattern }
+            : {}),
+          ...(terms.length > 0 ? { highFreqMechanicTerms: terms } : {}),
+          ...(sig.climaxMechanism ? { climaxMechanism: sig.climaxMechanism } : {}),
+        };
+      });
+
+    // Smoothly redistribute remaining book TimeHorizon days across remaining volumes (prevents artificial end-of-book padding)
+    const profile = this.store.getAuthorProfile();
+    const roadmap = this.store.getBookRoadmap();
+    const horizon = profile?.timeHorizon ?? roadmap?.timeHorizon;
+    const lastChapter = latestCh > 0 ? this.store.getChapter(latestCh) : undefined;
+    const currentActualDay =
+      lastChapter?.storyTime?.day ?? volPlan?.actualEndDay ?? volPlan?.timeSpanBudget?.expectedEndDay ?? 1;
+    let recommendedTimeSpanDays: number | undefined;
+    if (horizon?.estimatedTotalDays && horizon.estimatedTotalDays > currentActualDay) {
+      const totalTargetCh = profile?.targetTotalChapters || 300;
+      const remainingCh = Math.max(1, totalTargetCh - latestCh);
+      const avgVolSpan = Math.max(
+        25,
+        volPlan ? volPlan.chapterRange[1] - volPlan.chapterRange[0] + 1 : 45,
+      );
+      const estRemainingVols = Math.max(1, Math.round(remainingCh / avgVolSpan));
+      recommendedTimeSpanDays = Math.max(
+        7,
+        Math.round((horizon.estimatedTotalDays - currentActualDay) / estRemainingVols),
+      );
+    }
 
     const prevSummary = volumeSummaries.find(
       (vs) => vs.volumeNumber === completedVolumeNumber,
@@ -2308,6 +2444,7 @@ export class BlueprintStateMachine {
       deceasedEntityIds,
       longArcVaultToAwaken,
       recentVolumeArchetypeBlacklist,
+      ...(recommendedTimeSpanDays !== undefined ? { recommendedTimeSpanDays } : {}),
       scaleAlerts: this.store.getScaleAlerts(),
       ...(prevSummary ? { previousVolumeSummary: prevSummary } : {}),
     };
@@ -2485,13 +2622,13 @@ export class BlueprintStateMachine {
         );
         stampedArc = stamped.arc;
         nextRegistry = workingRegistry;
-        // Deduplicate newly spawned entities colliding on canonicalName with existing active entities
-        const activeNameToId = new Map<string, string>();
-        for (const existingEnt of this.store.listEntities({ lifecycle: "active" })) {
+        // Full-lifecycle canonicalName dedup (active + dormant + deceased) prevents cross-volume ghost clones
+        const anyNameToEntity = new Map<string, { id: string; lifecycle: string }>();
+        for (const existingEnt of this.store.listEntities()) {
           if (existingEnt.canonicalName.trim()) {
-            activeNameToId.set(
+            anyNameToEntity.set(
               `${existingEnt.type}::${existingEnt.canonicalName.trim()}`,
-              existingEnt.id,
+              { id: existingEnt.id, lifecycle: existingEnt.lifecycle },
             );
           }
         }
@@ -2499,14 +2636,26 @@ export class BlueprintStateMachine {
         newEntities = [];
         for (const ent of generated.newEntities) {
           const dupKey = `${ent.type}::${ent.canonicalName.trim()}`;
-          const existingId = activeNameToId.get(dupKey);
-          if (existingId && existingId !== ent.id) {
-            dupIdRemap.set(ent.id, existingId);
+          const existing = anyNameToEntity.get(dupKey);
+          if (existing && existing.id !== ent.id) {
+            if (existing.lifecycle !== "deceased") {
+              dupIdRemap.set(ent.id, existing.id);
+            }
             continue;
+          }
+          if (
+            ent.type === "character" &&
+            (!ent.gender || ent.gender === "unspecified")
+          ) {
+            if (/^\s*[【\[]\s*男\s*[】\]]/.test(ent.briefCard)) {
+              ent.gender = "male";
+            } else if (/^\s*[【\[]\s*女\s*[】\]]/.test(ent.briefCard)) {
+              ent.gender = "female";
+            }
           }
           newEntities.push(ent);
           if (ent.canonicalName.trim()) {
-            activeNameToId.set(dupKey, ent.id);
+            anyNameToEntity.set(dupKey, { id: ent.id, lifecycle: ent.lifecycle });
           }
         }
         if (dupIdRemap.size > 0 && stampedArc.requiredDeltas) {
@@ -2524,6 +2673,20 @@ export class BlueprintStateMachine {
 
         // Incremental SlotGate for rolling arc
         this.transitionStage(run, "SLOT_GATING");
+        const existingArcZones = new Set(
+          (authorProfile.stageCatalog ?? [])
+            .map((s) => s.zoneGroup?.trim().toLowerCase())
+            .filter((z): z is string => Boolean(z)),
+        );
+        const arcRequiresZone = existingArcZones.size >= 2;
+        const arcStagesMissingZone = arcRequiresZone
+          ? newStages.filter((s) => !s.zoneGroup?.trim())
+          : [];
+        const arcCharsMissingGender = newEntities.filter(
+          (e) =>
+            e.type === "character" &&
+            (!e.gender || e.gender === "unspecified"),
+        );
         const span = stampedArc.chapterRange[1] - stampedArc.chapterRange[0] + 1;
         const hardDeltas = (stampedArc.requiredDeltas ?? []).filter(
           (d) => d.irreversibility !== "elastic",
@@ -2578,6 +2741,28 @@ export class BlueprintStateMachine {
                 ),
               ),
             detail: `待结转 ${planningSnapshot.carryoverDeltas.length} 条`,
+          },
+          ...(arcRequiresZone
+            ? [
+                {
+                  slotId: "arc_stage_zone_group",
+                  label: "多区舞台 zoneGroup 完备性",
+                  passed: arcStagesMissingZone.length === 0,
+                  detail:
+                    arcStagesMissingZone.length === 0
+                      ? `本幕新增 ${newStages.length} 处舞台均已声明 zoneGroup`
+                      : `以下新增舞台缺少 zoneGroup：${arcStagesMissingZone.map((s) => `${s.name}(${s.entityId})`).join("、")}`,
+                },
+              ]
+            : []),
+          {
+            slotId: "arc_character_gender",
+            label: "新登场角色性别锚定",
+            passed: arcCharsMissingGender.length === 0,
+            detail:
+              arcCharsMissingGender.length === 0
+                ? "新增角色均已明确 gender"
+                : `以下新增角色缺少 gender（请填 male|female|other）：${arcCharsMissingGender.map((e) => `${e.canonicalName}(${e.id})`).join("、")}`,
           },
         ];
         const missingSlotIds = checks
@@ -2797,9 +2982,19 @@ export class BlueprintStateMachine {
             `需在本卷优先呼应或回收的跨卷主线伏笔（来自 LongArcVault）：${balanceSheet.longArcVaultToAwaken.map((f) => `[${f.id}] ${f.title}(埋于Ch.${f.plantedChapter})`).join("；")}`,
           ]
         : []),
+      ...(balanceSheet.recommendedTimeSpanDays !== undefined
+        ? [
+            `【平滑时间跨度建议】：按剩余全书时间盘子与剩余卷数平滑均摊，本卷建议跨度约 ${balanceSheet.recommendedTimeSpanDays} 天（允许按真实剧情弹性浮动 ±20%，严禁为凑整天数而在卷末单章突跳注水）。`,
+          ]
+        : []),
       ...(balanceSheet.recentVolumeArchetypeBlacklist.length > 0
         ? [
-            `【跨卷结构防同构黑名单 —— 本卷严禁重复以下前卷桥段原型！】：${balanceSheet.recentVolumeArchetypeBlacklist.map((b) => `第${b.volumeNumber}卷=${b.structureArchetype}(${b.conflictEngine} / ${b.antagonistTactic})`).join("；")}`,
+            `【跨卷开放式“已写黑名单” —— 以下为前卷实际已用过的破局方式与高频手段，本卷严禁换皮雷同，必须明写差异化路径！】：${balanceSheet.recentVolumeArchetypeBlacklist
+              .map(
+                (b) =>
+                  `第${b.volumeNumber}卷=${b.structureArchetype}（破局方式：${b.coreResolutionPattern ?? b.conflictEngine}；反派手法：${b.antagonistTactic}${b.highFreqMechanicTerms?.length ? `；已用高频手段禁区：[${b.highFreqMechanicTerms.join("、")}]` : ""}）`,
+              )
+              .join("；")}`,
           ]
         : []),
       ...(balanceSheet.scaleAlerts.length > 0

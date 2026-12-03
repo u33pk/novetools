@@ -32,6 +32,8 @@ import type {
   FactTransitionProposal,
   ForeshadowingRecord,
   ForeshadowingUpdateProposal,
+  LlmUsageLedgerEntry,
+  LlmUsageSummary,
   NextArcSteeringPatch,
   NarrativeObligation,
   OutlineRegistry,
@@ -1632,6 +1634,114 @@ export class NovelSqliteStore {
         )
         .run(newHash, now, targetType, targetKey);
     });
+  }
+
+  recordLlmUsage(entry: LlmUsageLedgerEntry): void {
+    this.db
+      .prepare(
+        `INSERT INTO llm_usage_ledger
+          (run_id, role, provider, model_id, input_tokens, output_tokens, total_tokens, duration_ms, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        entry.runId ?? null,
+        entry.role,
+        entry.provider,
+        entry.modelId,
+        Math.max(0, Math.round(entry.inputTokens || 0)),
+        Math.max(0, Math.round(entry.outputTokens || 0)),
+        Math.max(0, Math.round(entry.totalTokens || 0)),
+        Math.max(0, Math.round(entry.durationMs || 0)),
+        entry.createdAt || Date.now(),
+      );
+  }
+
+  getLlmUsageSummary(options?: { sinceTimestamp?: number }): LlmUsageSummary {
+    const rows = (
+      options?.sinceTimestamp !== undefined
+        ? this.db
+            .prepare(
+              `SELECT role, COUNT(*) AS calls, SUM(input_tokens) AS inp, SUM(output_tokens) AS outp, SUM(total_tokens) AS tot, SUM(duration_ms) AS dur
+               FROM llm_usage_ledger WHERE created_at >= ? GROUP BY role`,
+            )
+            .all(options.sinceTimestamp)
+        : this.db
+            .prepare(
+              `SELECT role, COUNT(*) AS calls, SUM(input_tokens) AS inp, SUM(output_tokens) AS outp, SUM(total_tokens) AS tot, SUM(duration_ms) AS dur
+               FROM llm_usage_ledger GROUP BY role`,
+            )
+            .all()
+    ) as Array<{
+      role: string;
+      calls: number;
+      inp: number;
+      outp: number;
+      tot: number;
+      dur: number;
+    }>;
+
+    const summary: LlmUsageSummary = {
+      totalCalls: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      totalDurationMs: 0,
+      byRole: {},
+    };
+    for (const r of rows) {
+      const calls = Number(r.calls) || 0;
+      const inp = Number(r.inp) || 0;
+      const outp = Number(r.outp) || 0;
+      const tot = Number(r.tot) || 0;
+      const dur = Number(r.dur) || 0;
+      summary.totalCalls += calls;
+      summary.inputTokens += inp;
+      summary.outputTokens += outp;
+      summary.totalTokens += tot;
+      summary.totalDurationMs += dur;
+      summary.byRole[r.role] = {
+        calls,
+        inputTokens: inp,
+        outputTokens: outp,
+        totalTokens: tot,
+        durationMs: dur,
+      };
+    }
+    return summary;
+  }
+
+  /**
+   * Syncs a completed volume's `timeSpanBudget.expectedEndDay` to its actual committed end day
+   * (preserving original planned end day in `plannedExpectedEndDay`) so cross-volume budgets never overlap.
+   */
+  syncVolumeActualEndDay(volumeNumber: number, actualEndDay: number): VolumePlan | undefined {
+    const row = this.db
+      .prepare("SELECT plan_json FROM volume_plans WHERE volume_number = ?")
+      .get(volumeNumber) as { plan_json: string } | undefined;
+    if (!row) return undefined;
+    const plan = JSON.parse(row.plan_json) as VolumePlan;
+    const updated: VolumePlan = {
+      ...plan,
+      actualEndDay,
+      status: "completed",
+      ...(plan.timeSpanBudget
+        ? {
+            plannedExpectedEndDay:
+              plan.plannedExpectedEndDay ?? plan.timeSpanBudget.expectedEndDay,
+            timeSpanBudget: {
+              ...plan.timeSpanBudget,
+              expectedEndDay: Math.max(
+                plan.timeSpanBudget.expectedStartDay,
+                actualEndDay,
+              ),
+            },
+          }
+        : {}),
+    };
+    this.db
+      .prepare("UPDATE volume_plans SET plan_json = ? WHERE volume_number = ?")
+      .run(JSON.stringify(updated), volumeNumber);
+    return updated;
   }
 
   renderConstitutionMarkdown(
