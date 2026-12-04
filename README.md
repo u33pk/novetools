@@ -119,3 +119,4 @@ src/
 - [`docs/12-benchmark-test-prompts.md`](docs/12-benchmark-test-prompts.md) — 全系十题多线复杂压测考题库（涵盖 `T-01 ~ T-10`，含科幻 28 星系峰会、APT 赛博朋克、搜打撤快穿、规则怪谈、论道修仙、洪荒封神同人、双时钟世代飞船与空气系轻小说）
 - [`docs/13-director-brief-gate-validation.md`](docs/13-director-brief-gate-validation.md) — DirectorBriefGate 实测复核、误报修复、三模型两章对照与 Director 保留/换型依据
 - [`docs/14-director-challenge.md`](docs/14-director-challenge.md) — 高风险章“主 Director + 挑战者”机制、字段验真、有限预算，以及六章 A/B 实测成本与默认关闭结论
+- [`docs/15-showrunner-selection.md`](docs/15-showrunner-selection.md) — Showrunner / TruthBible 单变量选型协议、T-03 三模型实测与后续 ArcPlan 选型边界
