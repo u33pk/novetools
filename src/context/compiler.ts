@@ -1061,9 +1061,18 @@ export class ContextCompiler {
           targetStartCh <= p.estimatedChapterSpan[1]),
     );
 
-    // Collect genuinely verified observed delta IDs across committed chapters in this volume
+    // Collect genuinely verified observed delta IDs and their independent milestone lineage.
     const volStart = currentVolumePlan?.chapterRange[0] ?? 1;
+    const milestoneIdsByDeltaId = new Map<string, string[]>();
+    for (const arc of store.getArcPlans(targetVolumeNumber)) {
+      for (const delta of arc.requiredDeltas ?? []) {
+        if (delta.fulfillsMilestoneIds?.length) {
+          milestoneIdsByDeltaId.set(delta.id, delta.fulfillsMilestoneIds);
+        }
+      }
+    }
     const completedDeltaIds = new Set<string>();
+    const fulfilledMilestoneIds = new Set<string>();
     for (let ch = volStart; ch <= asOfChapter; ch++) {
       const committedRun = store
         .listChapterRuns(ch)
@@ -1071,6 +1080,12 @@ export class ContextCompiler {
       for (const obs of committedRun?.memoryProposal?.observedDeltas ?? []) {
         if (obs.plannedDeltaId) {
           completedDeltaIds.add(obs.plannedDeltaId);
+          for (const milestoneId of milestoneIdsByDeltaId.get(obs.plannedDeltaId) ?? []) {
+            fulfilledMilestoneIds.add(milestoneId);
+          }
+        }
+        for (const milestoneId of obs.fulfillsMilestoneIds ?? []) {
+          fulfilledMilestoneIds.add(milestoneId);
         }
       }
     }
@@ -1081,15 +1096,15 @@ export class ContextCompiler {
     const remainingVolumeMilestones = (
       currentVolumePlan?.milestoneDeltas ?? []
     )
-      .filter((m) => !completedDeltaIds.has(m.id))
+      .filter((m) => !fulfilledMilestoneIds.has(m.id))
       .map((m) => sanitizeDeltaAgainstFacets(m, registeredFacetKeys));
 
     const reconciliations = store.getArcReconciliations();
     const lastArcReconciliationRaw = reconciliations[reconciliations.length - 1];
-    const carryoverDeltas = (lastArcReconciliationRaw?.carryoverDeltas ?? [])
+    const allCarryoverDeltas = (lastArcReconciliationRaw?.carryoverDeltas ?? [])
       .filter((d) => !completedDeltaIds.has(d.id))
-      .map((d) => sanitizeDeltaAgainstFacets(d, registeredFacetKeys))
-      .slice(0, 3);
+      .map((d) => sanitizeDeltaAgainstFacets(d, registeredFacetKeys));
+    const carryoverDeltas = allCarryoverDeltas.slice(0, 3);
     // Avoid duplicating carryoverDeltas inside lastArcReconciliation (keeps snapshot O(1) constant!)
     const lastArcReconciliation = lastArcReconciliationRaw
       ? {
@@ -1098,7 +1113,18 @@ export class ContextCompiler {
         }
       : undefined;
 
-    const recentArcSummaries = this.memory.listArcSummaries().slice(-2);
+    const recentArcSummaries = this.memory
+      .listArcSummaries()
+      .slice(-2)
+      .map((summary) => ({
+        arcId: summary.arcId,
+        volumeNumber: summary.volumeNumber,
+        chapterRange: summary.chapterRange,
+        summary: summary.summary.slice(0, 120),
+        milestoneEventIds: (summary.milestoneEventIds ?? []).slice(0, 6),
+        tokenEstimate: summary.tokenEstimate,
+        createdAtChapter: summary.createdAtChapter,
+      }));
     const recentDigests =
       asOfChapter > 0
         ? this.memory
@@ -1112,7 +1138,8 @@ export class ContextCompiler {
     );
     const deceasedEntityIds = allEntities
       .filter((e) => e.lifecycle === "deceased")
-      .map((e) => e.id);
+      .map((e) => e.id)
+      .slice(-24);
 
     const scopedActiveEntities = allEntities
       .filter(
@@ -1162,9 +1189,29 @@ export class ContextCompiler {
       });
 
     const activeEntityIdSet = new Set(scopedActiveEntities.map((e) => e.id));
-    const deceasedSet = new Set(deceasedEntityIds);
+    const entityById = new Map(allEntities.map((entity) => [entity.id, entity]));
+    const rolePriority = {
+      protagonist: 0,
+      love_interest: 1,
+      antagonist: 2,
+      ally_or_foil: 3,
+    } as const;
     const activeCharacterCards = (authorProfile?.characterCards ?? [])
-      .filter((c) => !deceasedSet.has(c.entityId))
+      .filter((card) => {
+        const entity = entityById.get(card.entityId);
+        return (
+          entity?.lifecycle === "active" &&
+          (entity.scopeVolume === undefined || entity.scopeVolume === targetVolumeNumber)
+        );
+      })
+      .sort((a, b) => {
+        const roleDiff = rolePriority[a.roleType] - rolePriority[b.roleType];
+        if (roleDiff !== 0) return roleDiff;
+        return (
+          (entityById.get(b.entityId)?.lastSeenChapter ?? 0) -
+          (entityById.get(a.entityId)?.lastSeenChapter ?? 0)
+        );
+      })
       .map((c) => {
         const wiki = wikiByEntity.get(c.entityId);
         const lastPhase =
@@ -1174,39 +1221,70 @@ export class ContextCompiler {
               ...c,
               evolvingMisbelief: `${c.evolvingMisbelief ?? c.misbelief}（最新演进@Ch.${lastPhase.fromChapter}：${lastPhase.traitSummary.slice(0, 60)}）`,
             }
-          : c;
+          : { ...c };
       })
       .slice(0, 12);
 
-    const activeStages = (authorProfile?.stageCatalog ?? []).filter((s) => {
-      const ent = store.getEntityById(s.entityId);
-      if (!ent) return true;
-      return (
-        ent.lifecycle === "active" &&
-        (ent.scopeVolume === undefined || ent.scopeVolume === targetVolumeNumber)
-      );
-    });
+    const activeStages = (authorProfile?.stageCatalog ?? [])
+      .filter((s) => {
+        const ent = store.getEntityById(s.entityId);
+        if (!ent) return true;
+        return (
+          ent.lifecycle === "active" &&
+          (ent.scopeVolume === undefined || ent.scopeVolume === targetVolumeNumber)
+        );
+      })
+      .sort((a, b) => {
+        const aCurrent = entityById.get(a.entityId)?.scopeVolume === targetVolumeNumber ? 0 : 1;
+        const bCurrent = entityById.get(b.entityId)?.scopeVolume === targetVolumeNumber ? 0 : 1;
+        if (aCurrent !== bCurrent) return aCurrent - bCurrent;
+        return (
+          (entityById.get(b.entityId)?.lastSeenChapter ?? 0) -
+          (entityById.get(a.entityId)?.lastSeenChapter ?? 0)
+        );
+      })
+      .map((stage) => ({
+        ...stage,
+        sensoryDetails: [...stage.sensoryDetails],
+      }));
 
     // All-path foreshadowing (NEVER gated on truthBible!)
     const allOpenFs = store
       .listForeshadowing()
       .filter((f) => f.status === "open" || f.status === "hinted");
-    const activeForeshadowing = allOpenFs.slice(0, 14).map((f) => ({
-      id: f.id,
-      title: f.title,
-      priority: f.priority,
-      status: f.status,
-      revealStage: f.revealStage,
-      plantedChapter: f.plantedChapter,
-      plantedSummary: f.plantedSummary,
-      ...(f.expectedPayoffMinChapter !== undefined
-        ? { expectedPayoffMinChapter: f.expectedPayoffMinChapter }
-        : {}),
-      ...(f.expectedPayoffMaxChapter !== undefined
-        ? { expectedPayoffMaxChapter: f.expectedPayoffMaxChapter }
-        : {}),
-      ...(f.isMisdirection ? { isMisdirection: true } : {}),
-    }));
+    const foreshadowingPriority = { main_plot: 0, arc: 1, flavor: 2 } as const;
+    const lastForeshadowingTouch = (f: (typeof allOpenFs)[number]): number =>
+      f.updates.length > 0
+        ? Math.max(...f.updates.map((update) => update.chapter))
+        : f.plantedChapter;
+    const activeForeshadowing = allOpenFs
+      .sort((a, b) => {
+        const priorityDiff = foreshadowingPriority[a.priority] - foreshadowingPriority[b.priority];
+        if (priorityDiff !== 0) return priorityDiff;
+        const aDue = a.expectedPayoffMinChapter ?? Number.MAX_SAFE_INTEGER;
+        const bDue = b.expectedPayoffMinChapter ?? Number.MAX_SAFE_INTEGER;
+        if (aDue !== bDue) return aDue - bDue;
+        const touchDiff = lastForeshadowingTouch(b) - lastForeshadowingTouch(a);
+        if (touchDiff !== 0) return touchDiff;
+        return b.plantedChapter - a.plantedChapter;
+      })
+      .slice(0, 14)
+      .map((f) => ({
+        id: f.id,
+        title: f.title,
+        priority: f.priority,
+        status: f.status,
+        revealStage: f.revealStage,
+        plantedChapter: f.plantedChapter,
+        plantedSummary: f.plantedSummary,
+        ...(f.expectedPayoffMinChapter !== undefined
+          ? { expectedPayoffMinChapter: f.expectedPayoffMinChapter }
+          : {}),
+        ...(f.expectedPayoffMaxChapter !== undefined
+          ? { expectedPayoffMaxChapter: f.expectedPayoffMaxChapter }
+          : {}),
+        ...(f.isMisdirection ? { isMisdirection: true } : {}),
+      }));
 
     const awakenedVaultHooks = this.memory
       .getLongArcVaultCandidates(asOfChapter, 25)
@@ -1224,6 +1302,9 @@ export class ContextCompiler {
           : {}),
       }));
 
+    const factEntityPriority = new Map(
+      scopedActiveEntities.map((entity, index) => [entity.id, index] as const),
+    );
     const currentFactSnapshots = store
       .listTemporalFacts({ atChapter: asOfChapter })
       .filter(
@@ -1231,12 +1312,39 @@ export class ContextCompiler {
           activeEntityIdSet.has(f.subjectId) &&
           f.predicate !== "custom_facet:character_loadout",
       )
+      .sort((a, b) => {
+        const entityDiff =
+          (factEntityPriority.get(a.subjectId) ?? Number.MAX_SAFE_INTEGER) -
+          (factEntityPriority.get(b.subjectId) ?? Number.MAX_SAFE_INTEGER);
+        if (entityDiff !== 0) return entityDiff;
+        const predicatePriority = (predicate: string): number =>
+          predicate === "located_at"
+            ? 0
+            : predicate.startsWith("custom_facet:")
+              ? 1
+              : predicate === "exists_status"
+                ? 2
+                : predicate === "relation"
+                  ? 3
+                  : predicate === "knows" || predicate === "belief"
+                    ? 4
+                    : predicate === "controls_or_holds"
+                      ? 5
+                      : 6;
+        const predicateDiff =
+          predicatePriority(a.predicate) - predicatePriority(b.predicate);
+        if (predicateDiff !== 0) return predicateDiff;
+        const freshnessDiff = b.validFromChapter - a.validFromChapter;
+        if (freshnessDiff !== 0) return freshnessDiff;
+        return a.predicate.localeCompare(b.predicate);
+      })
       .slice(0, 32)
       .map((f) => ({
         subjectId: f.subjectId,
         predicate: f.predicate,
         ...(f.objectEntityId ? { objectEntityId: f.objectEntityId } : {}),
         value: f.value,
+        validFromChapter: f.validFromChapter,
       }));
 
     const outlineRegistry =
@@ -1266,11 +1374,12 @@ export class ContextCompiler {
 
     const confirmedRevealKeys = outlineRegistry.revealTopics
       .filter((t) => t.status === "confirmed" || t.status === "metabolized")
-      .map((t) => t.topicKey);
+      .map((t) => t.topicKey)
+      .slice(-24);
 
     const planningSkillSlice = this.compileGenreSkillSlice("planning", {
       volumeNumber: targetVolumeNumber,
-      maxTotalTokens: 580,
+      maxTotalTokens: 300,
     });
 
     const snapshot: PlanningCanonSnapshot = {
@@ -1281,13 +1390,33 @@ export class ContextCompiler {
         : {}),
       timeHorizon: authorProfile?.timeHorizon ?? bookRoadmap?.timeHorizon,
       currentStoryTime: lastChapter?.storyTime ?? activeIndex.storyTime,
-      ...(activePhase ? { activePhase } : {}),
+      ...(activePhase
+        ? {
+            activePhase: {
+              ...activePhase,
+              milestoneDeltas: activePhase.milestoneDeltas?.map((delta) => ({
+                ...delta,
+                costOrTrigger: (delta.costOrTrigger ?? "").slice(0, 60),
+              })),
+            },
+          }
+        : {}),
       endgameVision: bookRoadmap?.endgameVision,
       coreTheme: bookRoadmap?.coreTheme,
-      ...(currentVolumePlan ? { currentVolumePlan } : {}),
+      ...(currentVolumePlan
+        ? {
+            currentVolumePlan: {
+              ...currentVolumePlan,
+              ...(currentVolumePlan.timeSpanBudget
+                ? { timeSpanBudget: { ...currentVolumePlan.timeSpanBudget } }
+                : {}),
+            },
+          }
+        : {}),
       remainingVolumeMilestones,
-      completedDeltaIds: Array.from(completedDeltaIds),
+      completedDeltaIds: Array.from(completedDeltaIds).slice(-40),
       carryoverDeltas,
+      carryoverTotalCount: allCarryoverDeltas.length,
       recentArcSummaries,
       recentDigests,
       ...(lastArcReconciliation ? { lastArcReconciliation } : {}),
@@ -1295,6 +1424,9 @@ export class ContextCompiler {
       deceasedEntityIds,
       activeCharacterCards,
       activeStages,
+      ...(authorProfile?.keyEventPolicies?.length
+        ? { keyEventPolicies: authorProfile.keyEventPolicies }
+        : {}),
       activeForeshadowing,
       awakenedVaultHooks,
       currentFactSnapshots,
@@ -1314,22 +1446,22 @@ export class ContextCompiler {
     // Enforce hard O(1) constant budget (default <= 4500 tokens even at Ch.500+)
     const maxTokens = options?.maxTokens ?? 4500;
     let steps = 0;
-    while (estimateTokens(JSON.stringify(snapshot)) > maxTokens && steps < 45) {
+    while (estimateTokens(JSON.stringify(snapshot)) > maxTokens && steps < 120) {
       steps += 1;
       if (snapshot.currentFactSnapshots.length > 10) {
-        snapshot.currentFactSnapshots.pop();
+        snapshot.currentFactSnapshots = snapshot.currentFactSnapshots.slice(0, 10);
       } else if (snapshot.recentDigests.length > 2) {
-        snapshot.recentDigests.shift();
+        snapshot.recentDigests = snapshot.recentDigests.slice(-2);
       } else if (snapshot.activeEntities.length > 12) {
-        snapshot.activeEntities.pop();
+        snapshot.activeEntities = snapshot.activeEntities.slice(0, 12);
       } else if (snapshot.activeForeshadowing.length > 8) {
-        snapshot.activeForeshadowing.pop();
+        snapshot.activeForeshadowing = snapshot.activeForeshadowing.slice(0, 8);
       } else if (snapshot.recentArcSummaries.length > 1) {
-        snapshot.recentArcSummaries.shift();
+        snapshot.recentArcSummaries = snapshot.recentArcSummaries.slice(-1);
       } else if (snapshot.activeCharacterCards.length > 5) {
-        snapshot.activeCharacterCards.pop();
+        snapshot.activeCharacterCards = snapshot.activeCharacterCards.slice(0, 5);
       } else if (snapshot.activeStages.length > 8) {
-        snapshot.activeStages.pop();
+        snapshot.activeStages = snapshot.activeStages.slice(0, 8);
       } else if (snapshot.outlineRegistry.revealTopics.length > 12) {
         snapshot.outlineRegistry.revealTopics =
           snapshot.outlineRegistry.revealTopics.slice(-12);
@@ -1338,11 +1470,11 @@ export class ContextCompiler {
           snapshot.outlineRegistry.setpieces.slice(-12);
       } else if (snapshot.activeCharacterCards.some((c) => (c.voiceSample?.length ?? 0) > 24)) {
         for (const c of snapshot.activeCharacterCards) {
-          c.voiceSample = (c.voiceSample ?? "").slice(0, 20);
-          c.quirkOrSubtext = (c.quirkOrSubtext ?? "").slice(0, 24);
-          c.want = (c.want ?? "").slice(0, 36);
-          c.fear = (c.fear ?? "").slice(0, 36);
-          c.misbelief = (c.misbelief ?? "").slice(0, 36);
+          c.voiceSample = (c.voiceSample ?? "").slice(0, 16);
+          c.quirkOrSubtext = (c.quirkOrSubtext ?? "").slice(0, 20);
+          c.want = (c.want ?? "").slice(0, 24);
+          c.fear = (c.fear ?? "").slice(0, 24);
+          c.misbelief = (c.misbelief ?? "").slice(0, 24);
         }
       } else if (snapshot.activeEntities.some((e) => e.briefCard.length > 44)) {
         for (const e of snapshot.activeEntities) {
@@ -1355,15 +1487,156 @@ export class ContextCompiler {
           s.sensoryDetails = s.sensoryDetails.slice(0, 1);
           s.dramaticAffordance = s.dramaticAffordance.slice(0, 32);
         }
-      } else if (snapshot.activeCharacterCards.length > 3) {
-        snapshot.activeCharacterCards.pop();
-      } else if (snapshot.activeForeshadowing.length > 5) {
-        snapshot.activeForeshadowing.pop();
+      } else if (snapshot.currentVolumePlan?.archetypePlan) {
+        delete snapshot.currentVolumePlan.archetypePlan;
+      } else if (snapshot.currentVolumePlan?.milestoneDeltas) {
+        delete snapshot.currentVolumePlan.milestoneDeltas;
+      } else if (snapshot.completedDeltaIds.length > 6) {
+        snapshot.completedDeltaIds = snapshot.completedDeltaIds.slice(-6);
+      } else if (snapshot.confirmedRevealKeys.length > 12) {
+        snapshot.confirmedRevealKeys = snapshot.confirmedRevealKeys.slice(-12);
+      } else if (snapshot.recentVolumeArchetypeBlacklist.length > 2) {
+        snapshot.recentVolumeArchetypeBlacklist =
+          snapshot.recentVolumeArchetypeBlacklist.slice(-2);
+      } else if (snapshot.awakenedVaultHooks.length > 2) {
+        snapshot.awakenedVaultHooks = snapshot.awakenedVaultHooks.slice(0, 2);
+      } else if (snapshot.pendingAftershockDebts.length > 1) {
+        snapshot.pendingAftershockDebts = snapshot.pendingAftershockDebts.slice(0, 1);
+      } else if (snapshot.recentArcSummaries.some((summary) => summary.summary.length > 240)) {
+        snapshot.recentArcSummaries = snapshot.recentArcSummaries.map((summary) => ({
+          ...summary,
+          summary: summary.summary.slice(0, 240),
+          milestoneEventIds: (summary.milestoneEventIds ?? []).slice(0, 6),
+        }));
+      } else if (snapshot.recentDigests.some((digest) => digest.sceneBreakdown.length > 1)) {
+        snapshot.recentDigests = snapshot.recentDigests.map((digest) => ({
+          ...digest,
+          sceneBreakdown: digest.sceneBreakdown
+            .slice(0, 1)
+            .map((scene) => scene.slice(0, 80)),
+          oneLineHook: digest.oneLineHook.slice(0, 60),
+          resolvedProblems: digest.resolvedProblems
+            .slice(0, 2)
+            .map((problem) => problem.slice(0, 60)),
+          foreshadowingTouchedIds: (digest.foreshadowingTouchedIds ?? []).slice(0, 2),
+          tropeTags: (digest.tropeTags ?? []).slice(0, 2),
+        }));
+      } else if (
+        (snapshot.lastArcReconciliation?.completedDeltaIds.length ?? 0) > 4 ||
+        (snapshot.lastArcReconciliation?.missedDeltaIds.length ?? 0) > 4
+      ) {
+        snapshot.lastArcReconciliation!.completedDeltaIds =
+          snapshot.lastArcReconciliation!.completedDeltaIds.slice(0, 4);
+        snapshot.lastArcReconciliation!.missedDeltaIds =
+          snapshot.lastArcReconciliation!.missedDeltaIds.slice(0, 4);
+      } else if (snapshot.activeEntities.length > 8) {
+        snapshot.activeEntities = snapshot.activeEntities.slice(0, 8);
+      } else if (snapshot.activeCharacterCards.length > 2) {
+        snapshot.activeCharacterCards = snapshot.activeCharacterCards.slice(0, 2);
+      } else if (snapshot.activeForeshadowing.length > 2) {
+        snapshot.activeForeshadowing = snapshot.activeForeshadowing.slice(0, 2);
+      } else if (snapshot.outlineRegistry.revealTopics.length > 6) {
+        snapshot.outlineRegistry.revealTopics =
+          snapshot.outlineRegistry.revealTopics.slice(-6);
+      } else if (snapshot.outlineRegistry.setpieces.length > 6) {
+        snapshot.outlineRegistry.setpieces =
+          snapshot.outlineRegistry.setpieces.slice(-6);
+      } else if (snapshot.activeEntities.some((entity) => entity.briefCard.length > 28)) {
+        for (const entity of snapshot.activeEntities) {
+          if (entity.briefCard.length > 28) {
+            entity.briefCard = `${entity.briefCard.slice(0, 25)}…`;
+          }
+        }
+      } else if (snapshot.activeForeshadowing.some((item) => item.plantedSummary.length > 32)) {
+        for (const item of snapshot.activeForeshadowing) {
+          item.plantedSummary = item.plantedSummary.slice(0, 32);
+        }
+      } else if (snapshot.recentVolumeArchetypeBlacklist.length > 1) {
+        snapshot.recentVolumeArchetypeBlacklist =
+          snapshot.recentVolumeArchetypeBlacklist.slice(-1);
+      } else if (snapshot.recentArcSummaries.some((summary) => summary.archetypeSignature)) {
+        for (const summary of snapshot.recentArcSummaries) {
+          delete summary.archetypeSignature;
+        }
+      } else if (snapshot.recentDigests.length > 1) {
+        snapshot.recentDigests = snapshot.recentDigests.slice(-1);
+      } else if (snapshot.currentVolumePlan &&
+        ((snapshot.currentVolumePlan.coreConflict?.length ?? 0) > 72 ||
+          (snapshot.currentVolumePlan.climaxTarget?.length ?? 0) > 72)) {
+        snapshot.currentVolumePlan.title = snapshot.currentVolumePlan.title.slice(0, 32);
+        snapshot.currentVolumePlan.coreConflict =
+          snapshot.currentVolumePlan.coreConflict.slice(0, 72);
+        snapshot.currentVolumePlan.climaxTarget =
+          snapshot.currentVolumePlan.climaxTarget.slice(0, 72);
+        snapshot.currentVolumePlan.relationshipExitGoal =
+          snapshot.currentVolumePlan.relationshipExitGoal?.slice(0, 60);
+        if (snapshot.currentVolumePlan.timeSpanBudget) {
+          snapshot.currentVolumePlan.timeSpanBudget.rationale =
+            snapshot.currentVolumePlan.timeSpanBudget.rationale?.slice(0, 72);
+        }
+        snapshot.currentVolumePlan.milestoneDeltas =
+          snapshot.currentVolumePlan.milestoneDeltas?.map((delta) => ({
+            ...delta,
+            costOrTrigger: (delta.costOrTrigger ?? "").slice(0, 60),
+          }));
+        snapshot.currentVolumePlan.entryPredicates =
+          snapshot.currentVolumePlan.entryPredicates?.map((assertion) => ({
+            ...assertion,
+            label: assertion.label.slice(0, 72),
+          }));
+        snapshot.currentVolumePlan.exitPredicates =
+          snapshot.currentVolumePlan.exitPredicates?.map((assertion) => ({
+            ...assertion,
+            label: assertion.label.slice(0, 72),
+          }));
+      } else if (snapshot.activeCharacterCards.some((card) =>
+        [card.stakes, card.hardBoundary, card.habitualDefense, card.evolvingMisbelief]
+          .some((value) => (value?.length ?? 0) > 28),
+      )) {
+        for (const card of snapshot.activeCharacterCards) {
+          card.stakes = card.stakes.slice(0, 20);
+          card.hardBoundary = card.hardBoundary?.slice(0, 20);
+          card.habitualDefense = card.habitualDefense?.slice(0, 20);
+          card.evolvingMisbelief = card.evolvingMisbelief?.slice(0, 20);
+        }
+      } else if (snapshot.activeCharacterCards.some((card) =>
+        card.diegeticNicknamePlan || card.source,
+      )) {
+        for (const card of snapshot.activeCharacterCards) {
+          delete card.diegeticNicknamePlan;
+          delete card.source;
+        }
+      } else if (snapshot.activePhase &&
+        ((snapshot.activePhase.thematicGoal?.length ?? 0) > 100 ||
+          (snapshot.activePhase.scaleLimitNote?.length ?? 0) > 100)) {
+        snapshot.activePhase.title = snapshot.activePhase.title.slice(0, 40);
+        snapshot.activePhase.thematicGoal = snapshot.activePhase.thematicGoal.slice(0, 100);
+        snapshot.activePhase.scaleLimitNote = snapshot.activePhase.scaleLimitNote.slice(0, 100);
+      } else if (snapshot.activeStages.length > 2) {
+        snapshot.activeStages = snapshot.activeStages.slice(0, 2);
+      } else if (snapshot.activeEntities.length > 4) {
+        snapshot.activeEntities = snapshot.activeEntities.slice(0, 4);
+      } else if ((snapshot.lastArcReconciliation?.predicateResults.length ?? 0) > 2) {
+        snapshot.lastArcReconciliation!.predicateResults =
+          snapshot.lastArcReconciliation!.predicateResults.slice(0, 2);
+      } else if (snapshot.confirmedRevealKeys.length > 2) {
+        snapshot.confirmedRevealKeys = snapshot.confirmedRevealKeys.slice(-2);
+      } else if (snapshot.outlineRegistry.revealTopics.length > 2) {
+        snapshot.outlineRegistry.revealTopics =
+          snapshot.outlineRegistry.revealTopics.slice(-2);
+      } else if (snapshot.outlineRegistry.setpieces.length > 2) {
+        snapshot.outlineRegistry.setpieces =
+          snapshot.outlineRegistry.setpieces.slice(-2);
       } else {
         break;
       }
     }
     snapshot.tokenEstimate = estimateTokens(JSON.stringify(snapshot));
+    if (snapshot.tokenEstimate > maxTokens) {
+      throw new Error(
+        `PlanningCanonSnapshot 超出硬预算：${snapshot.tokenEstimate} > ${maxTokens} tokens；强制保留内容过多，必须先压缩书级里程碑/债务或调整显式预算，禁止带病规划。`,
+      );
+    }
     return snapshot;
   }
 }

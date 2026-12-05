@@ -130,7 +130,8 @@
 1. **强制失效陈旧单章缓存、跨卷宏观锚定与断点直续**：
    - `amendment` 必须走增量 `SLOT_GATING` 与受影响未来幕的 `DRY_RUNNING_OUTLINE`，禁止跳过门禁直接落库。
    - `inter_volume_genesis` 启动时强制读取并注入 `BookRoadmap.phases` 对应阶段的标题、目标、尺度上限与后续远期卷预留禁区（防跨卷偏题或提前撞车远期卷），展开时实时对齐当前阶段章数/天数预算；若在 `REAUDITING_CANON` 触发 `revise_proposal`，`autopilot_test` 闭环重展并带防死锁兜底；编剧室第 2 轮盲测未收敛时强制补跑终稿盲测复验。
-   - `BlueprintStateMachine.resumeFromDryRun(runId)` 统一支持 `genesis`、`inter_volume_genesis`、`arc_planning` 三类流程从已过 `SLOT_GATING` 的检查点直接续跑 `DRY_RUNNING_OUTLINE`，避免中断重试浪费上游展开与编剧室成本；调用方显式指定 `blueprintDepth: "light" | "writers_room"` 时严格锁定档位不被静默覆盖。
+   - `BlueprintStateMachine.resumeFromDryRun(runId)` 统一支持 `genesis`、`inter_volume_genesis`、`arc_planning` 三类流程从检查点续跑 `DRY_RUNNING_OUTLINE`：先规范化旧字段别名并重验槽位，通过后才继续，避免中断重试浪费上游展开与编剧室成本，也避免旧草案绕过门禁；调用方显式指定 `blueprintDepth: "light" | "writers_room"` 时严格锁定档位不被静默覆盖。
+   - `inter_volume_genesis` 必须先取得上卷 `VolumeReconciliationReport(status="reconciled")`，确认全卷 Delta、里程碑、退出谓词和时间预算通过；缺报告、carryover 或 drift 均禁止换卷。Roadmap Phase 优先按新卷起始章范围匹配，不默认 Phase 序号等于卷号。
    - `COMMITTING_BLUEPRINT` 在同一 ACID 事务内，将所有未提交的历史 `chapter_runs`（`status IN ('PLANNING_BEAT', 'COMPILING_CONTEXT', 'DRAFTING', 'AUDITING', 'REVISING', 'PAUSED', 'NEEDS_HUMAN')`）强制标记为 `SUPERSEDED_BY_AMENDMENT`；**同时删除 `chapterNumber >= effectiveFromChapter` 的旧 `outline_chapter_cards` 与 `chapterRange[0] >= effectiveFromChapter` 的旧未来 `arc_plans`**（历史已写完幕只读保护，绝不篡改）。
    - **铁律显式 Diff 保护**：`amendment` 与 `inter_volume_genesis` 严禁整对象静默覆写 `constitution`，仅允许通过经作者/模拟作者批准的 `ConstitutionPatch` 增量合入。
    - 若采用了 `diegetic_bridge`（剧情圆谎方案），必须把“圆谎指令”强制注入第 `N+1` 章的 `ChapterBrief` 必达节拍，并同步重算后续未写幕的 `timeSpanBudget`。

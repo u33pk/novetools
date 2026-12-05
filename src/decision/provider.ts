@@ -1,4 +1,8 @@
-import type { DecisionConfig, OffendingSpan } from "../domain/index.js";
+import type {
+  DecisionConfig,
+  GenesisWorkstreamAssessment,
+  OffendingSpan,
+} from "../domain/index.js";
 import { resolveEffectiveApiKey } from "../embedding/index.js";
 
 export type SystemOneQuestionSpec =
@@ -40,18 +44,7 @@ export interface SystemOneResponse {
   answers: Record<string, SystemOneAnswer>;
 }
 
-export interface SemanticSeedTriageResult {
-  archetype:
-    | "romance_dual_lead"
-    | "ensemble_intrigue_action"
-    | "dialectic_arena_summit"
-    | "solo_progression";
-  archetypeConfidence: number;
-  needsWritersRoomProb: number;
-  requiresPerCharLoadoutProb: number;
-  timeHorizonScale: "hours" | "days" | "months_or_years";
-  timeHorizonConfidence: number;
-}
+export type SemanticSeedTriageResult = GenesisWorkstreamAssessment;
 
 export type ScenePacingLabel =
   | "stagnant_bickering"
@@ -74,6 +67,13 @@ export interface SemanticProseScanResult {
   punchlineChunkCount?: number;
   /** Chunks where selective detail or deliberate omission is doing effective narrative work. */
   effectiveEllipsisChunkCount?: number;
+}
+
+export interface PlanningSemanticSignals {
+  keyEventMismatchProb: number;
+  discoveryInsufficientProb: number;
+  narrativeFocusDriftProb: number;
+  actorDecisionRiskProb: number;
 }
 
 export interface SemanticConsistencyCheckResult {
@@ -104,6 +104,10 @@ export interface TypedDecisionProvider {
     seedInput: string,
     signal?: AbortSignal,
   ): Promise<SemanticSeedTriageResult | null>;
+  scanPlanningSemantics(
+    planningText: string,
+    signal?: AbortSignal,
+  ): Promise<PlanningSemanticSignals | null>;
   shouldTriggerCharacterChoiceSim(
     chapterContext: string,
     signal?: AbortSignal,
@@ -255,6 +259,39 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
               "Single-protagonist adventure/progression without complex multi-faction intrigue",
           },
         },
+        narrative_focus: {
+          type: "choice",
+          instructions:
+            "What narrative focus did the author explicitly request, including negations such as 'not an ensemble'? Large supporting casts alone do not imply ensemble storytelling.",
+          criteria: {
+            single_protagonist:
+              "One continuous protagonist remains the dominant POV and action spine, even with two leads or many supporting characters",
+            dual_lead:
+              "Two co-protagonists share the primary dramatic weight and viewpoint",
+            ensemble:
+              "Multiple independent character lines and viewpoints share substantial dramatic weight",
+          },
+        },
+        needs_rule_bible: {
+          type: "noul",
+          instructions:
+            "Does this premise require an upfront structured bible for strict world mechanics, progression rules, topology, or other load-bearing constraints?",
+        },
+        needs_fair_play_audit: {
+          type: "noul",
+          instructions:
+            "Does this premise require fair-play misdirection, clue-chain verification, or blind deduction testing?",
+        },
+        needs_long_range_progression_audit: {
+          type: "noul",
+          instructions:
+            "Does this premise require long-range ordered progression, milestone lineage, map unlock, or cross-volume consistency auditing?",
+        },
+        needs_multi_faction_red_team: {
+          type: "noul",
+          instructions:
+            "Does this premise require independent faction red-team reviews of multi-side conspiracies, political bargaining, or faction strategies?",
+        },
         needs_writers_room: {
           type: "noul",
           instructions:
@@ -280,8 +317,13 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
     if (!res) return null;
 
     const arch = res.answers.archetype;
+    const focus = res.answers.narrative_focus;
     const wr = res.answers.needs_writers_room;
     const loadout = res.answers.requires_per_char_loadout;
+    const ruleBible = res.answers.needs_rule_bible;
+    const fairPlay = res.answers.needs_fair_play_audit;
+    const longRange = res.answers.needs_long_range_progression_audit;
+    const factionRedTeam = res.answers.needs_multi_faction_red_team;
     const horizon = res.answers.time_horizon_scale;
 
     const archetype =
@@ -301,13 +343,74 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
         ? horizon.choice
         : "months_or_years";
 
+    const narrativeFocus =
+      focus?.type === "choice" &&
+      (focus.choice === "single_protagonist" ||
+        focus.choice === "dual_lead" ||
+        focus.choice === "ensemble")
+        ? focus.choice
+        : archetype === "romance_dual_lead"
+          ? "dual_lead"
+          : archetype === "solo_progression"
+            ? "single_protagonist"
+            : "ensemble";
+
     return {
       archetype,
       archetypeConfidence: arch?.type === "choice" ? arch.confidence : 0.5,
+      narrativeFocus,
+      narrativeFocusConfidence: focus?.type === "choice" ? focus.confidence : 0.5,
       needsWritersRoomProb: wr?.type === "noul" ? wr.noul : 0.5,
       requiresPerCharLoadoutProb: loadout?.type === "noul" ? loadout.noul : 0.5,
+      needsRuleBibleProb: ruleBible?.type === "noul" ? ruleBible.noul : 0.5,
+      needsFairPlayAuditProb: fairPlay?.type === "noul" ? fairPlay.noul : 0.5,
+      needsLongRangeProgressionAuditProb:
+        longRange?.type === "noul" ? longRange.noul : 0.5,
+      needsMultiFactionRedTeamProb:
+        factionRedTeam?.type === "noul" ? factionRedTeam.noul : 0.5,
       timeHorizonScale,
       timeHorizonConfidence: horizon?.type === "choice" ? horizon.confidence : 0.5,
+    };
+  }
+
+  async scanPlanningSemantics(
+    planningText: string,
+    signal?: AbortSignal,
+  ): Promise<PlanningSemanticSignals | null> {
+    const res = await this.decide(
+      planningText,
+      {
+        key_event_mismatch: {
+          type: "noul",
+          instructions:
+            "Does any scene claim a book-defined key event without actually performing its required narrative function or linked state change?",
+        },
+        discovery_insufficient: {
+          type: "noul",
+          instructions:
+            "Is a location, faction, or restricted resource used without sufficient prior discovery, reliable information, unlock, or access?",
+        },
+        narrative_focus_drift: {
+          type: "noul",
+          instructions:
+            "Does the planned narrative drift away from the book's declared protagonist focus, such as becoming an ensemble despite an explicit single-protagonist constraint?",
+        },
+        actor_decision_risk: {
+          type: "noul",
+          instructions:
+            "Does an important actor ignore an obvious known winning move, act on information they could not know, or make a choice inconsistent with their goals and constraints?",
+        },
+      },
+      signal,
+    );
+    if (!res) return null;
+    const probability = (answer: SystemOneAnswer | undefined): number =>
+      answer?.type === "noul" ? answer.noul : 0.5;
+    return {
+      keyEventMismatchProb: probability(res.answers.key_event_mismatch),
+      discoveryInsufficientProb: probability(res.answers.discovery_insufficient),
+      narrativeFocusDriftProb: probability(res.answers.narrative_focus_drift),
+      actorDecisionRiskProb: probability(res.answers.actor_decision_risk),
     };
   }
 

@@ -6,9 +6,14 @@ import type {
   FacetDefinition,
   GenreBeatTemplate,
   MotifBudgetItem,
+  NarrativeFocus,
+  NarrativeKeyEventPolicy,
   OutlineRegistry,
+  StageLocationSpec,
   StageRotationPolicy,
   StateDeltaSpec,
+  StatePredicateAssertion,
+  TemporalFactRecord,
   VolumePlan,
 } from "../domain/index.js";
 
@@ -84,6 +89,11 @@ export function checkOutlineDryRun(
     protagonistEntityId?: string;
     /** Optional starting zoneGroup of protagonist before sortedCards[0] */
     initialProtagonistZone?: string;
+    keyEventPolicies?: NarrativeKeyEventPolicy[];
+    narrativeFocus?: NarrativeFocus;
+    characterEntityIds?: Set<string>;
+    stageCatalog?: StageLocationSpec[];
+    currentFacts?: TemporalFactRecord[];
   },
 ): DryRunOutlineReport {
   const violations: DryRunViolation[] = [];
@@ -189,9 +199,8 @@ export function checkOutlineDryRun(
   const minDistinctStages =
     stagePolicy === "anchored_arena"
       ? Math.min(2, sortedCards.length)
-      : sortedCards.length >= 8
-        ? 4
-        : Math.min(3, sortedCards.length);
+      : (template.structuralRules.minDistinctStagesPerArc ??
+        (sortedCards.length >= 8 ? 4 : Math.min(3, sortedCards.length)));
   if (distinctStages.size < minDistinctStages) {
     violations.push({
       ruleId: "INSUFFICIENT_STAGE_DIVERSITY",
@@ -919,8 +928,60 @@ export function checkOutlineDryRun(
                 ruleId: "DELTA_STATE_CHAIN_AND_FACET_ENUM",
                 chapterNumber: card.chapterNumber,
                 arcId: card.arcId,
-                severity: "warning",
+                severity: "blocker",
                 message: `第 ${card.chapterNumber} 章 Facet "${delta.facetKey}" (${delta.subjectId}) fromState="${delta.fromState}" 与第 ${prev.chapter} 章终点 "${prev.state}" 不衔接`,
+              });
+            }
+            const fromIndex = facet.orderedValues.indexOf(delta.fromState);
+            const toIndex = facet.orderedValues.indexOf(delta.toState);
+            const previousIndex = prev
+              ? facet.orderedValues.indexOf(prev.state)
+              : fromIndex;
+            const maxStepJump =
+              facet.transitionRule?.maxStepJump ?? facet.scaleGovernance?.maxDeltaPerArc;
+            if (
+              maxStepJump !== undefined &&
+              toIndex - previousIndex > maxStepJump
+            ) {
+              violations.push({
+                ruleId: "FACET_STEP_OVERFLOW",
+                chapterNumber: card.chapterNumber,
+                arcId: card.arcId,
+                severity: "blocker",
+                message: `第 ${card.chapterNumber} 章 Facet "${delta.facetKey}" 跨级 ${toIndex - previousIndex}，超过允许上限 ${maxStepJump}`,
+              });
+            }
+            const minChaptersPerStep = facet.scaleGovernance?.minChaptersPerStep;
+            if (
+              prev &&
+              minChaptersPerStep !== undefined &&
+              toIndex > previousIndex &&
+              card.chapterNumber - prev.chapter < minChaptersPerStep
+            ) {
+              violations.push({
+                ruleId: "FACET_STEP_TOO_SOON",
+                chapterNumber: card.chapterNumber,
+                arcId: card.arcId,
+                severity: "blocker",
+                message: `第 ${card.chapterNumber} 章 Facet "${delta.facetKey}" 距第 ${prev.chapter} 章提升仅 ${card.chapterNumber - prev.chapter} 章，低于最小间隔 ${minChaptersPerStep} 章`,
+              });
+            }
+            const volumeNumber = options?.volumePlan?.volumeNumber;
+            const volumeCap =
+              options?.volumePlan?.facetCaps?.[facet.facetKey] ??
+              (volumeNumber !== undefined
+                ? facet.scaleGovernance?.volumeCaps?.[volumeNumber]
+                : undefined);
+            const capIndex = volumeCap !== undefined
+              ? facet.orderedValues.indexOf(String(volumeCap))
+              : -1;
+            if (capIndex >= 0 && toIndex > capIndex) {
+              violations.push({
+                ruleId: "FACET_VOLUME_CAP_EXCEEDED",
+                chapterNumber: card.chapterNumber,
+                arcId: card.arcId,
+                severity: "blocker",
+                message: `第 ${card.chapterNumber} 章 Facet "${delta.facetKey}" 目标 "${delta.toState}" 超出本卷上限 "${String(volumeCap)}"`,
               });
             }
             lastFacetStateByKey.set(chainKey, {
@@ -933,16 +994,48 @@ export function checkOutlineDryRun(
     }
   }
 
+  const lastRelationalDeltaByChain = new Map<
+    string,
+    { toState: string; chapterNumber: number; deltaId: string }
+  >();
+  for (const card of sortedCards) {
+    for (const delta of card.plannedDeltas ?? []) {
+      if (
+        delta.dimension !== "relationship" &&
+        delta.dimension !== "belief" &&
+        delta.dimension !== "standing"
+      ) {
+        continue;
+      }
+      const chainKey = `${delta.subjectId}::${delta.dimension}::${delta.objectId ?? ""}`;
+      const previous = lastRelationalDeltaByChain.get(chainKey);
+      if (previous && previous.toState !== delta.fromState) {
+        violations.push({
+          ruleId: "DELTA_RELATIONAL_STATE_CHAIN_BREAK",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "warning",
+          message: `第 ${card.chapterNumber} 章 Delta "${delta.id}" 的 fromState="${delta.fromState}" 与第 ${previous.chapterNumber} 章 Delta "${previous.deltaId}" 的 toState="${previous.toState}" 不连续`,
+        });
+      }
+      lastRelationalDeltaByChain.set(chainKey, {
+        toState: delta.toState,
+        chapterNumber: card.chapterNumber,
+        deltaId: delta.id,
+      });
+    }
+  }
+
   // v8-4. Arc requiredDeltas + carryoverDeltas allocation check
   if (options?.enforceArcDeltaAllocation) {
     const allCardDeltaIds = new Set<string>(
       sortedCards.flatMap((c) => (c.plannedDeltas ?? []).map((d) => d.id)),
     );
+    const deltaAllocationSignature = (d: StateDeltaSpec): string =>
+      `${d.subjectId}::${d.dimension}::${d.facetKey ?? ""}::${d.objectId ?? ""}::${d.toState}`;
     const allCardDeltaSignatures = new Set<string>(
       sortedCards.flatMap((c) =>
-        (c.plannedDeltas ?? []).map(
-          (d) => `${d.subjectId}::${d.dimension}::${d.facetKey ?? ""}`,
-        ),
+        (c.plannedDeltas ?? []).map(deltaAllocationSignature),
       ),
     );
     for (const arc of arcs) {
@@ -952,9 +1045,7 @@ export function checkOutlineDryRun(
       const unallocated = hardReqs.filter(
         (d) =>
           !allCardDeltaIds.has(d.id) &&
-          !allCardDeltaSignatures.has(
-            `${d.subjectId}::${d.dimension}::${d.facetKey ?? ""}`,
-          ),
+          !allCardDeltaSignatures.has(deltaAllocationSignature(d)),
       );
       if (hardReqs.length > 0 && unallocated.length > Math.floor(hardReqs.length * 0.35)) {
         violations.push({
@@ -969,7 +1060,7 @@ export function checkOutlineDryRun(
       const covered =
         allCardDeltaIds.has(carry.id) ||
         allCardDeltaSignatures.has(
-          `${carry.subjectId}::${carry.dimension}::${carry.facetKey ?? ""}`,
+          deltaAllocationSignature(carry),
         );
       if (!covered) {
         violations.push({
@@ -1059,6 +1150,325 @@ export function checkOutlineDryRun(
       });
     } else {
       seenTitles.add(normTitle);
+    }
+  }
+
+  if (options?.keyEventPolicies) {
+    const policiesByKey = new Map(
+      options.keyEventPolicies.map((policy) => [policy.eventKey, policy]),
+    );
+    const historicalEvents = options.outlineRegistry?.keyEvents ?? [];
+    for (const card of sortedCards) {
+      const eventKey = card.keyEventKey?.trim();
+      if (!eventKey) continue;
+      const policy = policiesByKey.get(eventKey);
+      if (!policy) {
+        violations.push({
+          ruleId: "UNKNOWN_KEY_EVENT",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章使用未登记关键事件 "${eventKey}"`,
+        });
+        continue;
+      }
+      if (
+        !policy.allowedChapterRanges.some(
+          ([start, end]) => card.chapterNumber >= start && card.chapterNumber <= end,
+        )
+      ) {
+        violations.push({
+          ruleId: "KEY_EVENT_OUTSIDE_WINDOW",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章关键事件 "${eventKey}" 不在允许章窗内`,
+        });
+      }
+      const occurrenceCount =
+        historicalEvents.filter((event) => event.eventKey === eventKey).length +
+        sortedCards.filter(
+          (candidate) => candidate.keyEventKey === eventKey,
+        ).length;
+      if (occurrenceCount > policy.maxOccurrences) {
+        violations.push({
+          ruleId: "KEY_EVENT_OCCURRENCE_OVERFLOW",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `关键事件 "${eventKey}" 计划出现 ${occurrenceCount} 次，超过上限 ${policy.maxOccurrences}`,
+        });
+      }
+      if (
+        policy.requiredMilestoneId &&
+        !(card.plannedDeltas ?? []).some((delta) =>
+          delta.fulfillsMilestoneIds?.includes(policy.requiredMilestoneId!),
+        )
+      ) {
+        violations.push({
+          ruleId: "KEY_EVENT_MILESTONE_MISMATCH",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章关键事件 "${eventKey}" 未绑定必需里程碑 "${policy.requiredMilestoneId}"`,
+        });
+      }
+      if (
+        policy.requiredDeltaId &&
+        !(card.plannedDeltas ?? []).some(
+          (delta) => delta.id === policy.requiredDeltaId,
+        )
+      ) {
+        violations.push({
+          ruleId: "KEY_EVENT_DELTA_MISMATCH",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章关键事件 "${eventKey}" 未兑现必需 Delta "${policy.requiredDeltaId}"`,
+        });
+      }
+      if (
+        policy.requiredConflictTypes?.length &&
+        !policy.requiredConflictTypes.includes(card.conflictType)
+      ) {
+        violations.push({
+          ruleId: "KEY_EVENT_CONFLICT_TYPE_MISMATCH",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章关键事件 "${eventKey}" 的场景类型 "${card.conflictType}" 不在允许范围 [${policy.requiredConflictTypes.join("、")}]，事件声明功能未兑现`,
+        });
+      }
+      if (policy.requiredDeltaTarget) {
+        const target = policy.requiredDeltaTarget;
+        const matched = (card.plannedDeltas ?? []).some(
+          (delta) =>
+            delta.dimension === target.dimension &&
+            delta.subjectId === target.subjectId &&
+            delta.facetKey === target.facetKey &&
+            delta.objectId === target.objectId &&
+            delta.toState === target.toState,
+        );
+        if (!matched) {
+          violations.push({
+            ruleId: "KEY_EVENT_DELTA_TARGET_MISMATCH",
+            chapterNumber: card.chapterNumber,
+            arcId: card.arcId,
+            severity: "blocker",
+            message: `第 ${card.chapterNumber} 章关键事件 "${eventKey}" 未包含目标状态变化 "${target.subjectId} -> ${target.toState}"`,
+          });
+        }
+      }
+    }
+  }
+
+  if (options?.stageCatalog && options.stageCatalog.length > 0) {
+    const stageById = new Map(
+      options.stageCatalog.map((stage) => [stage.entityId, stage]),
+    );
+    const predicateMatchesDelta = (
+      assertion: StatePredicateAssertion,
+      delta: StateDeltaSpec,
+    ): boolean => {
+      if (assertion.subjectId !== delta.subjectId) return false;
+      if (assertion.objectEntityId) {
+        const stageName = stageById.get(assertion.objectEntityId)?.name;
+        const hasNameReference = (name: string | undefined): boolean => {
+          if (!name) return false;
+          if (delta.toState.includes(name)) return true;
+          const fragmentLength = Math.max(4, Math.ceil(name.length / 2));
+          for (let index = 0; index + fragmentLength <= name.length; index++) {
+            if (delta.toState.includes(name.slice(index, index + fragmentLength))) {
+              return true;
+            }
+          }
+          return false;
+        };
+        const referencesObject =
+          delta.objectId === assertion.objectEntityId ||
+          delta.toState.includes(assertion.objectEntityId) ||
+          hasNameReference(stageName);
+        if (!referencesObject) return false;
+      }
+      const expectedDimension =
+        assertion.predicate === "knows"
+          ? "knowledge"
+          : assertion.predicate === "located_at"
+            ? "location"
+            : assertion.predicate === "controls_or_holds"
+              ? "possession"
+              : assertion.predicate.startsWith("custom_facet:")
+                ? "facet"
+                : undefined;
+      if (!expectedDimension || delta.dimension !== expectedDimension) return false;
+      if (
+        assertion.predicate.startsWith("custom_facet:") &&
+        assertion.predicate.slice("custom_facet:".length) !== delta.facetKey
+      ) {
+        return false;
+      }
+      return (
+        assertion.op === "exists" ||
+        (assertion.op === "eq" && delta.toState === assertion.expectedValue)
+      );
+    };
+    const predicateSatisfied = (
+      assertion: StatePredicateAssertion,
+      priorDeltas: StateDeltaSpec[],
+    ): boolean => {
+      if (priorDeltas.some((delta) => predicateMatchesDelta(assertion, delta))) {
+        return true;
+      }
+      const matchingFacts = (options.currentFacts ?? []).filter(
+        (fact) =>
+          fact.subjectId === assertion.subjectId &&
+          fact.predicate === assertion.predicate &&
+          (!assertion.objectEntityId ||
+            fact.objectEntityId === assertion.objectEntityId),
+      );
+      if (assertion.op === "exists") return matchingFacts.length > 0;
+      const latest = matchingFacts.at(-1);
+      if (!latest) return assertion.op === "neq";
+      if (assertion.op === "eq") {
+        return JSON.stringify(latest.value) === JSON.stringify(assertion.expectedValue);
+      }
+      if (assertion.op === "neq") {
+        return JSON.stringify(latest.value) !== JSON.stringify(assertion.expectedValue);
+      }
+      if (assertion.op === "in") {
+        return (
+          Array.isArray(assertion.expectedValue) &&
+          assertion.expectedValue.some(
+            (value) => JSON.stringify(value) === JSON.stringify(latest.value),
+          )
+        );
+      }
+      return false;
+    };
+    const initiallyUnlocked = new Set<string>();
+    for (const stage of options.stageCatalog) {
+      if (
+        !stage.discoveryPredicates?.length ||
+        stage.discoveryPredicates.every((assertion) => predicateSatisfied(assertion, []))
+      ) {
+        initiallyUnlocked.add(stage.entityId);
+      }
+    }
+    const unlockedStageIds = new Set(initiallyUnlocked);
+    const processedDeltas: StateDeltaSpec[] = [];
+    let previousStageId: string | undefined;
+    let previousStoryMinutes: number | undefined;
+    for (const card of sortedCards) {
+      const stage = stageById.get(card.stageId);
+      if (stage?.discoveryPredicates?.length && !unlockedStageIds.has(card.stageId)) {
+        violations.push({
+          ruleId: "STAGE_USED_BEFORE_DISCOVERY",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章舞台 "${card.stageId}" 尚未满足发现/解锁谓词 ${JSON.stringify(stage.discoveryPredicates)}，禁止先使用后补设定；请先在前章安排匹配的 knowledge Delta`,
+        });
+      }
+      const currentStoryMinutes = card.targetStoryTime
+        ? card.targetStoryTime.day * 1440 + (card.targetStoryTime.elapsedMinutes ?? 0)
+        : undefined;
+      if (
+        previousStageId &&
+        previousStageId !== card.stageId &&
+        card.povConfig?.povMode !== "parallel_cutaway"
+      ) {
+        const previousStage = stageById.get(previousStageId);
+        const forwardConnection = previousStage?.connections?.find(
+          (candidate) => candidate.toStageId === card.stageId,
+        );
+        const reverseConnection = stage?.connections?.find(
+          (candidate) => candidate.toStageId === previousStageId,
+        );
+        const connection = forwardConnection ?? reverseConnection;
+        if (
+          (previousStage?.connections?.length || stage?.connections?.length) &&
+          !connection
+        ) {
+          violations.push({
+            ruleId: "UNCONNECTED_STAGE_TRAVEL",
+            chapterNumber: card.chapterNumber,
+            arcId: card.arcId,
+            severity: "blocker",
+            message: `第 ${card.chapterNumber} 章从 "${previousStageId}" 到 "${card.stageId}" 没有已登记可达连接`,
+          });
+        }
+        if (connection?.minTravelMinutes !== undefined) {
+          const elapsed =
+            currentStoryMinutes !== undefined && previousStoryMinutes !== undefined
+              ? currentStoryMinutes - previousStoryMinutes
+              : undefined;
+          if (elapsed === undefined || elapsed < connection.minTravelMinutes) {
+            violations.push({
+              ruleId: "STAGE_TRAVEL_TIME_TOO_SHORT",
+              chapterNumber: card.chapterNumber,
+              arcId: card.arcId,
+              severity: "blocker",
+              message: `第 ${card.chapterNumber} 章从 "${previousStageId}" 到 "${card.stageId}" 的旅程时间 ${elapsed ?? "未知"} 分钟，低于最低要求 ${connection.minTravelMinutes} 分钟`,
+            });
+          }
+        }
+      }
+      processedDeltas.push(...(card.plannedDeltas ?? []));
+      for (const candidate of options.stageCatalog) {
+        if (
+          !unlockedStageIds.has(candidate.entityId) &&
+          candidate.discoveryPredicates?.every((assertion) =>
+            predicateSatisfied(assertion, processedDeltas),
+          )
+        ) {
+          unlockedStageIds.add(candidate.entityId);
+        }
+      }
+      if (card.povConfig?.povMode !== "parallel_cutaway") {
+        previousStageId = card.stageId;
+        previousStoryMinutes = currentStoryMinutes;
+      }
+    }
+  }
+
+  if (options?.narrativeFocus === "single_protagonist") {
+    for (const card of sortedCards) {
+      const povId = card.povConfig?.povEntityId;
+      if (
+        (povId && povId !== options.protagonistEntityId) ||
+        card.povConfig?.povMode === "parallel_cutaway"
+      ) {
+        violations.push({
+          ruleId: "NARRATIVE_FOCUS_BREACH",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章 POV="${povId ?? "未指定"}" / mode="${card.povConfig?.povMode ?? "未指定"}" 偏离单主角约束，必须使用主角 "${options.protagonistEntityId}" 的主视角`,
+        });
+      }
+    }
+  }
+
+  if (options?.characterEntityIds) {
+    for (const card of sortedCards) {
+      const presentIds = new Set([
+        ...(card.participantIds ?? []),
+        ...(card.focusCastIds ?? []),
+      ]);
+      for (const delta of card.plannedDeltas ?? []) {
+        if (
+          options.characterEntityIds.has(delta.subjectId) &&
+          !presentIds.has(delta.subjectId)
+        ) {
+          violations.push({
+            ruleId: "DELTA_SUBJECT_NOT_PRESENT",
+            chapterNumber: card.chapterNumber,
+            arcId: card.arcId,
+            severity: "blocker",
+            message: `第 ${card.chapterNumber} 章 Delta "${delta.id}" 的行动者 "${delta.subjectId}" 未列入 participantIds/focusCastIds，关键状态变化不可由背景人物无场执行`,
+          });
+        }
+      }
     }
   }
 

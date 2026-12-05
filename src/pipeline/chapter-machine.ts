@@ -17,11 +17,15 @@ import type { DerivedEmbeddingIndexer } from "../embedding/index.js";
 import type { MemoryService } from "../memory/index.js";
 import {
   bindCardsToOutlineRegistry,
+  buildSpatialGateOptions,
   checkOutlineDryRun,
   createInitialOutlineRegistry,
   evaluateTimeBudgetDrift,
   getGenreBeatTemplate,
+  normalizeNarrativeFocus,
+  normalizeTimeTransitions,
   reconcileArcOutcome,
+  reconcileVolumeOutcome,
   registerRevealTopic,
 } from "../outline/index.js";
 import type {
@@ -439,6 +443,13 @@ export class ChapterStateMachine {
             const initialActiveSnap = this.memory.getActiveIndex(prevChNum);
 
             // v8 (Plan A): Enforce fractal volume/arc boundaries before single-chapter planning
+            if (initialActiveSnap.needsVolumeReconciliation) {
+              this.enterNeedsHumanGate(
+                run,
+                `第 ${run.chapterNumber} 章已跨出当前卷边界，但上卷 Delta、里程碑、退出谓词或时间预算尚未通过卷级对账；请先完成卷内收束或进入蓝图重审，禁止直接换卷。`,
+              );
+              return run;
+            }
             if (initialActiveSnap.needsNextVolumeGenesis) {
               this.enterNeedsHumanGate(
                 run,
@@ -1238,6 +1249,7 @@ export class ChapterStateMachine {
             // give Extractor up to 2 targeted self-repair attempts before ever touching the approved prose.
             const extractOnlyCodes = new Set([
               "FACET_STEP_OVERFLOW",
+              "FACET_STEP_TOO_SOON",
               "FACET_TYPE_INVALID",
               "FACET_MISSING_CAUSAL_EVENT",
               "MISSING_EVIDENCE_QUOTE",
@@ -1637,7 +1649,9 @@ export class ChapterStateMachine {
     if (this.store.getOutlineChapterCard(nextArc.chapterRange[0])) return;
     if (this.lookaheadOutlineTasks.has(nextArc.arcId)) return;
 
-    const task = this.ensureRollingOutlineCard(nextArc.chapterRange[0])
+    const task = this.ensureRollingOutlineCard(nextArc.chapterRange[0], undefined, undefined, {
+      lookahead: true,
+    })
       .catch(() => {
         // Non-fatal background lookahead failure; will retry cleanly on demand in PLANNING_BEAT
       })
@@ -1651,6 +1665,7 @@ export class ChapterStateMachine {
     chapterNumber: number,
     signal?: AbortSignal,
     runId?: string,
+    options?: { lookahead?: boolean },
   ): Promise<void> {
     if (this.store.getOutlineChapterCard(chapterNumber)) {
       return;
@@ -1661,6 +1676,36 @@ export class ChapterStateMachine {
         chapterNumber >= a.chapterRange[0] && chapterNumber <= a.chapterRange[1],
     );
     if (!targetArc) return;
+
+    if (!options?.lookahead) {
+      const candidate = this.store
+        .getOutlineLookaheadCandidates()
+        .find((item) => item.arcId === targetArc.arcId);
+      if (candidate) {
+        const sourceChapter = this.store.getChapter(candidate.sourceCommitChapter);
+        const reusable =
+          candidate.firstChapterNumber === chapterNumber &&
+          candidate.sourceCommitChapter === chapterNumber - 1 &&
+          candidate.sourceChapterHash === sourceChapter?.contentHash;
+        if (reusable) {
+          this.store.upsertOutlineChapterCards(candidate.cards, chapterNumber - 1);
+          this.store.saveOutlineRegistry(
+            candidate.outlineRegistry,
+            chapterNumber - 1,
+          );
+          this.store.deleteOutlineLookaheadCandidate(
+            targetArc.arcId,
+            chapterNumber - 1,
+          );
+          this.scheduleOutlineObligations(candidate.cards, chapterNumber - 1);
+          return;
+        }
+        this.store.deleteOutlineLookaheadCandidate(
+          targetArc.arcId,
+          chapterNumber - 1,
+        );
+      }
+    }
 
     // P-2: Reuse in-flight background lookahead promise if already running for this arc
     const inflight = this.lookaheadOutlineTasks.get(targetArc.arcId);
@@ -1781,10 +1826,31 @@ export class ChapterStateMachine {
         signal,
         onStream: runId ? (delta) => this.emitStreamDelta(runId, delta) : undefined,
       });
-      const cards = bindCardsToOutlineRegistry(
+      const boundCards = bindCardsToOutlineRegistry(
         rawCards,
         [targetArc],
         workingRegistry,
+      );
+      const spatialGateOptions = buildSpatialGateOptions({
+        characterCards: authorProfile.characterCards,
+        existingEntities: allEntities,
+        seedEntities: draftSnapshot.seedEntities,
+        stageCatalog: authorProfile.stageCatalog,
+        activeStages: planningSnapshot.activeStages,
+        previousCard:
+          chapterNumber > 1
+            ? this.store.getOutlineChapterCard(chapterNumber - 1)
+            : undefined,
+      });
+      const cards = normalizeNarrativeFocus(
+        normalizeTimeTransitions(
+          boundCards,
+          chapterNumber > 1
+            ? this.store.getOutlineChapterCard(chapterNumber - 1)
+            : undefined,
+        ),
+        authorProfile.narrativeFocus,
+        spatialGateOptions.protagonistEntityId,
       );
       const report = checkOutlineDryRun(cards, [targetArc], template, {
         maxConsecutiveSameStage:
@@ -1805,42 +1871,43 @@ export class ChapterStateMachine {
         carryoverDeltas: planningSnapshot.carryoverDeltas,
         volumePlan: targetVolumePlan,
         enforceArcDeltaAllocation: true,
+        ...spatialGateOptions,
+        keyEventPolicies: authorProfile.keyEventPolicies,
+        narrativeFocus: authorProfile.narrativeFocus,
+        characterEntityIds: new Set(
+          allEntities
+            .filter((entity) => entity.type === "character")
+            .map((entity) => entity.id),
+        ),
+        stageCatalog: authorProfile.stageCatalog,
+        currentFacts: this.store.listTemporalFacts({
+          atChapter: chapterNumber - 1,
+        }),
       });
 
       if (report.passed) {
-        this.store.upsertOutlineChapterCards(cards, chapterNumber - 1);
         workingRegistry.updatedAtChapter = chapterNumber - 1;
-        this.store.saveOutlineRegistry(workingRegistry, chapterNumber - 1);
-        const scheduled = this.store.getNarrativeObligations();
-        const scheduleUpdates = cards.flatMap((card) =>
-          (card.obligationIds ?? []).flatMap((id) => {
-            const existing = scheduled.find((o) => o.obligationId === id);
-            if (
-              !existing ||
-              existing.status === "resolved" ||
-              existing.status === "intentionally_abandoned"
-            ) {
-              return [];
-            }
-            return [
-              {
-                ...existing,
-                status: "scheduled" as const,
-                scheduledChapter: card.chapterNumber,
-                resolutionNote:
-                  card.obligationResolutionNotes?.join("；") ||
-                  existing.resolutionNote,
-                updatedAt: Date.now(),
-              },
-            ];
-          }),
-        );
-        if (scheduleUpdates.length > 0) {
-          this.store.upsertNarrativeObligations(
-            scheduleUpdates,
+        if (options?.lookahead) {
+          this.store.upsertOutlineLookaheadCandidate(
+            {
+              runId: runId ?? `lookahead_${targetArc.arcId}_${chapterNumber}`,
+              arcId: targetArc.arcId,
+              firstChapterNumber: chapterNumber,
+              sourceCommitChapter: chapterNumber - 1,
+              ...(prevChapter?.contentHash
+                ? { sourceChapterHash: prevChapter.contentHash }
+                : {}),
+              cards,
+              outlineRegistry: workingRegistry,
+              createdAt: Date.now(),
+            },
             chapterNumber - 1,
           );
+          return;
         }
+        this.store.upsertOutlineChapterCards(cards, chapterNumber - 1);
+        this.store.saveOutlineRegistry(workingRegistry, chapterNumber - 1);
+        this.scheduleOutlineObligations(cards, chapterNumber - 1);
         return;
       }
 
@@ -1857,6 +1924,38 @@ export class ChapterStateMachine {
           `幕 ${targetArc.arcId} 滚动章卡门禁连续 2 轮未通过：${repairViolations.map((v) => `[${v.ruleId}] ${v.message}`).join("；")}`,
         );
       }
+    }
+  }
+
+  private scheduleOutlineObligations(
+    cards: ChapterOutlineCard[],
+    asOfChapter: number,
+  ): void {
+    const scheduled = this.store.getNarrativeObligations();
+    const scheduleUpdates = cards.flatMap((card) =>
+      (card.obligationIds ?? []).flatMap((id) => {
+        const existing = scheduled.find((obligation) => obligation.obligationId === id);
+        if (
+          !existing ||
+          existing.status === "resolved" ||
+          existing.status === "intentionally_abandoned"
+        ) {
+          return [];
+        }
+        return [
+          {
+            ...existing,
+            status: "scheduled" as const,
+            scheduledChapter: card.chapterNumber,
+            resolutionNote:
+              card.obligationResolutionNotes?.join("；") || existing.resolutionNote,
+            updatedAt: Date.now(),
+          },
+        ];
+      }),
+    );
+    if (scheduleUpdates.length > 0) {
+      this.store.upsertNarrativeObligations(scheduleUpdates, asOfChapter);
     }
   }
 
@@ -1881,12 +1980,23 @@ export class ChapterStateMachine {
         observedDeltasInArc.push(d);
       }
     }
+    const timeDrift = evaluateTimeBudgetDrift({
+      currentChapter: chapterNumber,
+      storyTime,
+      timeHorizon: this.memory.getAuthorProfile()?.timeHorizon,
+      volumePlan: this.store
+        .getVolumePlans()
+        .find((v) => v.volumeNumber === volumeNumber),
+      arcPlan: arc,
+      isArcBoundary: true,
+    });
     const report = reconcileArcOutcome({
       arc,
       observedDeltasInArc,
       activeEntities: this.store.listEntities(),
       activeFacts: this.store.listTemporalFacts({ atChapter: chapterNumber }),
       latestStoryTime: storyTime,
+      timeBudgetHardDrift: timeDrift.severity === "hard_drift",
       reconciledAtChapter: chapterNumber,
     });
     this.store.upsertArcReconciliation(report);
@@ -1897,6 +2007,32 @@ export class ChapterStateMachine {
           ? "carryover"
           : "drifted";
     this.store.saveArcPlans([arc]);
+
+    const volume = this.store
+      .getVolumePlans()
+      .find((candidate) => candidate.volumeNumber === volumeNumber);
+    if (!volume || chapterNumber < volume.chapterRange[1]) return;
+
+    const observedDeltasInVolume = [];
+    for (let ch = volume.chapterRange[0]; ch <= volume.chapterRange[1]; ch++) {
+      const committedRun = this.store
+        .listChapterRuns(ch)
+        .find((candidate) => candidate.stage === "COMMITTED");
+      for (const delta of committedRun?.memoryProposal?.observedDeltas ?? []) {
+        observedDeltasInVolume.push(delta);
+      }
+    }
+    const volumeReport = reconcileVolumeOutcome({
+      volume,
+      arcs: this.store.getArcPlans(volumeNumber),
+      observedDeltasInVolume,
+      activeEntities: this.store.listEntities(),
+      activeFacts: this.store.listTemporalFacts({ atChapter: chapterNumber }),
+      latestStoryTime: storyTime,
+      timeBudgetHardDrift: timeDrift.severity === "hard_drift",
+      reconciledAtChapter: chapterNumber,
+    });
+    this.store.upsertVolumeReconciliation(volumeReport);
   }
 
   private async checkAndEscalateTimeDrift(

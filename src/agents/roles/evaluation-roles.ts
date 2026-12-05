@@ -1,13 +1,18 @@
 import type {
   CanonicalDetailLock,
   CanonicalDetailLockCategory,
+  ChapterOutlineCard,
   EvaluationEvidenceDimension,
   EvaluationJudgeConfig,
   EvaluationJudgeFocus,
   JudgeChunkAuditResult,
   JudgeEvidenceItem,
   JudgeSteeringRecommendations,
+  NarrativeFocus,
+  NarrativeKeyEventPolicy,
   NarrativeObligationUpdate,
+  PlanningSemanticAuditReport,
+  PlanningSemanticIssue,
   RepairCandidateItem,
   TropeFingerprint,
 } from "../../domain/index.js";
@@ -755,6 +760,76 @@ export class EvaluationRoles {
       steeringRecommendations,
       extractedDetailLocks: extractedDetailLocks.slice(0, 10),
       repairCandidates: repairCandidates.slice(0, 8),
+    };
+  }
+
+  async runPlanningSemanticAudit(input: {
+    cards: ChapterOutlineCard[];
+    narrativeFocus?: NarrativeFocus;
+    keyEventPolicies?: NarrativeKeyEventPolicy[];
+    canonFacts?: unknown[];
+    systemOneSignals?: Record<string, number>;
+    signal?: AbortSignal;
+    onStream?: RoleStreamObserver;
+  }): Promise<PlanningSemanticAuditReport> {
+    const parsed = await this.invoker.runIsolatedStructuredJson<{
+      issues?: PlanningSemanticIssue[];
+      summary?: string;
+    }>({
+      role: "auditor",
+      baseSystemPrompt: [
+        "你是独立的长程规划语义审计员，不参与原规划，也不得修改任何事实或宣告作品整体优秀。只审查四类问题：书级关键事件是否真正承担其声明功能、地点是否已有有效发现依据、叙事焦点是否偏离书级契约、重要行动者是否依据当时知识忽略明显胜机或越权知情。",
+        "System One 概率只作风险线索，不是证据。每个问题必须给出 chapterNumber、category、severity、message 和可核验的 evidence；没有证据不得猜测，也不得把模型未告警当成确定无矛盾。",
+        "只输出合法 JSON：",
+        JSON.stringify({
+          issues: [
+            {
+              chapterNumber: input.cards[0]?.chapterNumber ?? 1,
+              category: "actor_decision",
+              severity: "warning",
+              message: "具体问题",
+              evidence: "对应章卡摘要、行动或事实证据",
+            },
+          ],
+          summary: "审查范围与未决风险概述",
+        }),
+      ].join("\n"),
+      userPrompt: JSON.stringify({
+        cards: input.cards,
+        narrativeFocus: input.narrativeFocus,
+        keyEventPolicies: input.keyEventPolicies,
+        canonFacts: input.canonFacts,
+        systemOneSignals: input.systemOneSignals,
+      }),
+      signal: input.signal,
+      onStream: input.onStream,
+    });
+    const validCategories = new Set([
+      "key_event",
+      "discovery",
+      "narrative_focus",
+      "actor_decision",
+    ]);
+    const chapterNumbers = new Set(input.cards.map((card) => card.chapterNumber));
+    const issues = (Array.isArray(parsed.issues) ? parsed.issues : [])
+      .filter(
+        (issue) =>
+          chapterNumbers.has(issue.chapterNumber) &&
+          validCategories.has(issue.category) &&
+          String(issue.message ?? "").trim() &&
+          String(issue.evidence ?? "").trim(),
+      )
+      .map((issue) => ({
+        chapterNumber: issue.chapterNumber,
+        category: issue.category,
+        severity: issue.severity === "blocker" ? "blocker" as const : "warning" as const,
+        message: String(issue.message).trim().slice(0, 300),
+        evidence: String(issue.evidence).trim().slice(0, 500),
+      }));
+    return {
+      reviewedChapterCount: input.cards.length,
+      issues,
+      summary: String(parsed.summary ?? "").trim().slice(0, 500),
     };
   }
 }

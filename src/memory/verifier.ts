@@ -743,21 +743,12 @@ export class CanonVerifier {
 
         const baseMaxJump =
           facetDef.transitionRule?.maxStepJump ?? gov?.maxDeltaPerArc;
-        const isExplicitlyPlanned = Boolean(
-          brief?.plannedDeltas?.some(
-            (d) =>
-              d.facetKey === facetDef.facetKey &&
-              d.subjectId === subjectId &&
-              String(d.toState) === String(nextVal),
-          ),
-        );
         const isClimaxOrAftermath =
           brief?.chapterTarget.pacingRole === "climax_cluster" ||
           brief?.chapterTarget.pacingRole === "aftermath";
         const effectiveMaxJump =
           baseMaxJump !== undefined
             ? baseMaxJump +
-              (isExplicitlyPlanned ? 1 : 0) +
               (isCollectiveOrEpistemicFacet && isClimaxOrAftermath ? 1 : 0)
             : undefined;
         if (
@@ -773,6 +764,37 @@ export class CanonVerifier {
             subjectId,
             predicate,
           });
+        }
+        const minChaptersPerStep = gov?.minChaptersPerStep;
+        if (
+          minChaptersPerStep !== undefined &&
+          !isRecoveringPriorPeak &&
+          nextIdx > prevIdx
+        ) {
+          const currentChapter = proposal.chapterDigest.chapterNumber;
+          const previousFact = this.store
+            .listTemporalFacts({
+              subjectId,
+              predicate,
+              includeHistorical: true,
+            })
+            .filter(
+              (fact) =>
+                String(fact.value) === String(prevVal) &&
+                fact.validFromChapter < currentChapter,
+            )
+            .at(-1);
+          const elapsedChapters = previousFact
+            ? currentChapter - previousFact.validFromChapter
+            : Number.POSITIVE_INFINITY;
+          if (elapsedChapters < minChaptersPerStep) {
+            issues.push({
+              code: "FACET_STEP_TOO_SOON",
+              message: `属性 "${facetDef.label}" 距上次提升仅 ${elapsedChapters} 章，低于最小间隔 ${minChaptersPerStep} 章`,
+              subjectId,
+              predicate,
+            });
+          }
         }
       }
     } else if (facetDef.valueType === "number_range") {

@@ -65,6 +65,7 @@ import type {
 import { extractStoryMinutes, inferStoryPeriodOrder } from "../../memory/index.js";
 import {
   formatCanonicalArcId,
+  normalizeKeyEventPolicies,
   validateArcPlanOutput,
   validateNextVolumeOutput,
   validateOutlineCardsOutput,
@@ -266,7 +267,7 @@ export class GenesisBlueprintRoles {
         "【硬性门禁要求 —— 缺少任何一项都会被打回重填！】",
         "1. L0 ReaderContract：必须有 logline、coreEmotionalPayoff、highlightScenes、**worldMediumAnchor（世界观媒介与规则后果锚定：只用 1~2 句话钉死本世界的客观媒介、失败/死亡的真实后果以及生态分化原则！重要防同质化铁律：严禁把任何说话风格、战斗习惯或性格写成“全员统一模板”——例如 VR 网游武侠绝不能写“全员皆为职业高玩、全员报秒算CD/卡判定帧/死战不退”；必须明确写清“全团中真正算冷却盯数据的战术脑最多 1~2 人，其余玩家各有各的玩游戏方式与私心：有人凭手感莽、有人爱惜外观保装备、有人奉命送死当烟雾弹、有人借混乱公报私仇或摸鱼看乐子；战斗写武侠体感与自然玩家口语，严禁把判定帧/耐久百分比/负重98%/金融做空写进铁律！”）**、**namingCulture（贴合世界观媒介的命名文化：若是 VR 网游/游戏题材，必须明文规定“绝大多数玩家起名五花八门、充满现代梗/直白功能/恶趣味或反差感，例如‘不烧不专业’‘轻狂书生’‘池袋第一深情’‘别碰我披风’‘今晚打老虎’等，日常互相叫简称，仅允许极少数老派顶级高手起文雅古风 ID，严禁全员起清一色三字古言假名！”；若是其他题材，则按真实社会阶层与时代习惯分化命名，拒绝流水线撞字假名）**、tabooDirectivePairs（每条 taboo 配对正面替代写法，且禁止在 positiveDirective 中要求高频播报 GCD/判定帧/DKP）。",
         "2. L1 三层立体角色生态（>= 6 名具名角色，坚决防止 3 人孤岛，并拒绝冷面圣人主角）：authorProfile.characterCards 至少包含 4~6 名核心/高光角色并提供完整 **`gender` ('male'|'female')**、**`isSpotlight` (true 标记 4~6 名全书高光角色，强制其名字/ID 读音字形高度区隔、过目不忘)**、**`diegeticNicknamePlan`（可选，为高光角色规划戏内自然生长的外号：`{ nickname, origin: 'called_by_peers' | 'earned_in_scene', triggerOrCallerHint }`——外号只能由他人吐槽叫阵喊出或由现场高光/社死事件催生，严禁写进首次出场旁白！）**、want / fear / misbelief 以及三层心理内核（**`hardBoundary` 极少数底线、`habitualDefense` 高压下容易犯错/嘴硬/护短/冒进的惯性防御、`evolvingMisbelief` 可被现实拷打的可演化误区**）/ stakes / voiceSample——**主角与核心高手严禁写成“语气毫无波澜、从不违约的高冷圣人”，必须有活人脾气、私心、算计或可犯错空间**！同时在 seedEntities 中注册至少 3 名常驻配角（均须注明 `gender`，且严格遵守 `namingCulture`——VR 网游里请大量使用鲜活五花八门的玩家 ID！**所有开篇存活的 seedEntities 必须填 `lifecycle: 'active', firstSeenChapter: 0, lastSeenChapter: 0`，严禁把未来章的死亡/退场结局提前写进初始 `lifecycle: 'deceased'` 或把 `lastSeenChapter` 填成未来章号！**）与主要势力实体（type='faction'）。**【重要防截断分工】若作者要求大群像（如 20 人以上）及完整技能/物品清单，本步只需先建核心 6~8 名人物（含双绝高手与核心推手）+ 势力实体，其余扩员角色及全员详细技能/物品表将由下一阶段的专用批量扩员器自动补齐，严禁在本步塞入 20 人或长篇技能清单导致 JSON 截断！**",
-        "3. L2 多维物理舞台（>= 6 个不同场景）：seedEntities 中 type='location' 至少 6 个空间显著不同的地点，且 authorProfile.stageCatalog 至少 6 个，每项必须有 >=2 个非重复 sensoryDetails 与 dramaticAffordance。",
+        "3. L2 多维物理舞台（>= 6 个不同场景）：seedEntities 中 type='location' 至少 6 个空间显著不同的地点，且 authorProfile.stageCatalog 至少 6 个，每项必须有 >=2 个非重复 sensoryDetails 与 dramaticAffordance。若作者要求发现锁，discoveryPredicates 必须是结构化 StatePredicateAssertion 数组，开局已知普通舞台留空；connections 必须使用 {toStageId,minTravelMinutes} 双向可达边，禁止自然语言字符串。若作者显式要求关键事件，authorProfile.keyEventPolicies 必须逐项保留 eventKey、章窗、maxOccurrences 与 requiredDeltaTarget，禁止漏成空数组。",
         "4. 文风与意象严格隔离：authorProfile.styleDna（以及 constitution.styleGuide）中**绝不允许出现**任何具体道具或环境意象词（禁止出现：冰咖啡、万宝龙、钢笔、风衣、纽扣、玻璃幕墙、落地窗、暴雨、冷白光等具体名词），只能写句法、叙述距离、对白比例（如 [0.4, 0.55]）与潜台词法则！具体意象必须登记到 authorProfile.motifBudget（至少 3 项，含 maxAppearancesPer30Chapters、cooldownChapters、alternativePool）。",
         `5. L3/L4 节拍包、时间总盘子与 StateDelta 预算：必须绑定模板 "${input.template.templateId}"，确立 authorProfile.timeHorizon（沿用并细化 selectedPitch.timeHorizon，含 totalValue/unit/estimatedTotalDays/startCalendarLabel/rationale），并在 volumePlans 与每个 arcPlan 中分配明确的 timeSpanBudget（expectedStartDay/expectedEndDay/startCalendarLabel/endCalendarLabel）！**跨幕日历必须与天数严格连续**（例如第3幕结束于 Day 450 十一月，第4幕若从 Day 451 开始必须仍是十一月，严禁 1 天跳到次年三月）；同时在主角与核心配角的 seedEntities.briefCard 或 seedFacts 中钉死初始周期锚点（如初始年级/年龄、核心信物唯一来历），防止跨年跳步时身份错乱或信物出现多个互斥出处。facetRegistry 可留空数组 []（系统自动合入模板 Required Facets）。`,
         "6. 全书宏观灯塔 + 第 1 卷前两幕（远粗近细）：若作者指定总章数（如 300 章或 1000 章），`authorProfile.targetTotalChapters` 必须精确填写该章数，`bookRoadmap.phases` 必须覆盖 `1..targetTotalChapters` 的 4~6 个宏大阶段（每阶段带 `estimatedChapterSpan`、`thematicGoal`、`scaleLimitNote` 及 `milestoneDeltas`），`volumePlans` 至少规划第 1 卷（若总章数 >= 120 章，第 1 卷合理定为 50~80 章，后续卷由卷末分形立项动态展开；若总章数 <= 50 章，第 1 卷覆盖全书）。`arcPlans` 至少规划第 1 卷前两幕（如 `arc_v1_01 [1..8]` 与 `arc_v1_02 [9..16]`），每幕章数必须在 6~10 章之间（绝不超过 12 章），配备：`timeSpanBudget`、`requiredDeltas`（条数 >= 本幕章数，至少 60% 为 irreversible 或 info_shift）、`entryPredicates`/`exitPredicates`、逐章 `emotionCurve`（intensity 1..5 波浪起伏，至少 1 个峰值 >=4）、`stageRotation`（allowedStageIds 覆盖多个舞台）。",
@@ -579,6 +580,13 @@ export class GenesisBlueprintRoles {
         },
         updatedAtChapter: effectiveFromChapter,
         templateId: draft.authorProfile?.templateId ?? input.template.templateId,
+        narrativeFocus:
+          draft.authorProfile?.narrativeFocus ??
+          (input.template.templateId === "solo_progression_v1"
+            ? "single_protagonist"
+            : input.template.templateId === "romance_v1"
+              ? "dual_lead"
+              : "ensemble"),
         stagePolicy:
           draft.authorProfile?.stagePolicy ??
           input.template.structuralRules.stagePolicy,
@@ -597,6 +605,9 @@ export class GenesisBlueprintRoles {
         characterCards: draft.authorProfile?.characterCards,
         relationshipGraph: draft.authorProfile?.relationshipGraph,
         stageCatalog: draft.authorProfile?.stageCatalog,
+        keyEventPolicies: normalizeKeyEventPolicies(
+          draft.authorProfile?.keyEventPolicies,
+        ),
         motifBudget: draft.authorProfile?.motifBudget,
         detailBank: draft.authorProfile?.detailBank,
         narrativeSpine: draft.authorProfile?.narrativeSpine,
@@ -1698,6 +1709,7 @@ export class GenesisBlueprintRoles {
           ? `3. 【Facet 合法枚举红线】凡 dimension="facet" 时，\`fromState / toState\` 必须严格取自以下注册表枚举，严禁自造档位：\n${facetEnumSummary}`
           : "3. 若使用 dimension=\"facet\"，必须严格使用 FacetRegistry 中注册的 facetKey 与合法值类型。",
         "4. 【外键与亡者禁入】`stageId` 必须取自 `activeStages`；`participantIds / focusCastIds / povConfig.povEntityId / plannedDeltas[].subjectId` 必须全部取自 `characterEntities`，**严禁出现 `deceasedEntityIds` 中的已死亡/已退场角色**！",
+        "4.5 【发现锁与关键事件】若 stageCatalog 的舞台带 discoveryPredicates，首次使用该舞台前的章卡必须已用 knowledge Delta 满足对应主体、objectEntityId 与目标状态，且 knowledge Delta 的 objectId 必须直接填写地点实体ID（不允许只写地点简称），禁止先进入后补发现；公路/道路 connections 视为双向但旅程不得短于 minTravelMinutes。若 authorProfile.keyEventPolicies 存在，必须在允许章窗用 keyEventKey 精确引用事件，并在同章 plannedDeltas 兑现 requiredDeltaTarget/requiredMilestoneId，禁止额外加场或只改标题不兑现状态变化。",
         "5. 【时间流与结构化时钟】严格对齐每幕 `timeSpanBudget` 与 `timeHorizon`。小时级副本（`unit === 'hours'`）在 `targetStoryTime` 填严格递增 `elapsedMinutes`；跨天/跨月长周期题材填 `calendarMonth`（1..12）并显式交替安排 `continuous_cluster` / `routine_skip` / `time_jump_montage`，跳步前章必须 `quiet_cut` 或 `dialogue_cutoff` 收口。",
         "6. 【三轨节奏波浪与去重键】严禁连续 3 章 `intensity >= 4` 或 `climax_cluster`，每 2 章高压后插 1 章 `aftermath` 或 `daily_breather`；重大折损后 1~2 章留余波窗；**凡首次揭穿核心阴谋、关键机制或不可逆代价的 `info_shift` / `knowledge` 章节，必须填写简短语义 `revealTopicKey`（如 `ledger_forgery`、`memory_cost_name`），禁止留空且禁止复用 `confirmedRevealKeys`**；涉及大型公开场面填 `setpieceKey`（禁止复用本卷已用场面）；关键两难章设 `requiresCharacterSim: true`；**每章 `workingTitle` 必须独一无二，严禁与前文或同批次其他章重名**。",
         "7. 【开篇与收尾形态】每章必填合法 `openingMode`（`mid_action` | `dialogue_cut_in` | `aftermath_cut` | `slice_of_life_detail`）与 `endingMode`（`quiet_cut` | `dialogue_cutoff` | `unresolved_action` | `dramatic_hook`），禁止连续 3 章同开篇或连续 3 章 `dramatic_hook`。",
@@ -1968,13 +1980,13 @@ export class GenesisBlueprintRoles {
         "你是超长篇小说卷内滚动幕规划师（ArcPlanner）。基于当前真实 Canon 快照（PlanningCanonSnapshot）与本卷剩余里程碑，为当前卷规划下一幕完整、可执行、可对账的 `ArcPlan`（只输出单行紧凑合法 JSON）。",
         "【硬性契约（严格机检）】",
         `1. 幕坐标锁定：volumeNumber=${input.targetVolume.volumeNumber}，chapterRange 必须严格为 [${startCh}, ${endCh}]（共 ${span} 章），arcId 填 "${canonicalArcId}"。`,
-        `2. 变化量与结转承接：requiredDeltas 条数精确控制在 ${span} ~ ${span + 1} 条（不要堆过多冗余条目导致结构遗漏），至少 60% 为 irreversible 或 info_shift；每条 dimension 仅限 [relationship | knowledge | belief | location | possession | standing | vitality | facet] 之一；若输入中存在 \`carryoverDeltas\`，须承接并保留原 id，同时填入 \`carryoverDeltaIds\`；并至少推进 1 条本卷 \`remainingVolumeMilestones\`。注意：exitGoal / emotionCurve / stageRotation / timeSpanBudget 必须全部写在 arcPlan 对象内部！`,
+        `2. 变化量与结转承接：requiredDeltas 条数精确控制在 ${span} ~ ${span + 1} 条（不要堆过多冗余条目导致结构遗漏），至少 60% 为 irreversible 或 info_shift；每条 dimension 仅限 [relationship | knowledge | belief | location | possession | standing | vitality | facet] 之一；若输入中存在 \`carryoverDeltas\`，须承接并保留原 id，同时填入 \`carryoverDeltaIds\`；并至少推进 1 条本卷 \`remainingVolumeMilestones\`；承接里程碑的 Delta 必须在该 Delta 的 \`fulfillsMilestoneIds\` 中显式填写对应里程碑 ID，禁止只复制里程碑文本而丢失血缘。注意：exitGoal / emotionCurve / stageRotation / timeSpanBudget 必须全部写在 arcPlan 对象内部！`,
         "3. 确定性起止谓词：必须提供 1~3 条 `entryPredicates` 与 `exitPredicates`（使用真实 entityId 与通用谓词/已注册 custom_facet），供幕末确定性对账。",
         "4. 逐章情绪波形与舞台轮换：`emotionCurve` 长度必须等于本幕章数（每章含 chapterNumber、primaryEmotion、intensity 1..5、readerPayoff），至少 1 个峰值 >= 4 且不能连平 3 章；`stageRotation.allowedStageIds` 必须来自现有 `activeStages` 或本次 `newStages`（至少 2~4 个不同舞台）。",
         "5. 时间预算连续：`timeSpanBudget.expectedStartDay` 必须从当前故事时间 / 上幕终点（Day >= " +
           startDay +
           "）自然衔接，严禁倒退或超出本卷终点预算。",
-        "6. 严禁复活亡者：禁止在任何字段中引用 `deceasedEntityIds` 内的实体。若本幕切入全新小世界/新地图（如快穿新副本、跨洲新舞台），可在 `newStages`、`newEntities`（仅建本幕关键配角/目标物/势力）与 `newForeshadowing` 中增量注册，新实体 ID 必须带清晰前缀且不与已有冲突。",
+        "6. 严禁复活亡者：禁止在任何字段中引用 `deceasedEntityIds` 内的实体。若本幕切入全新小世界/新地图（如快穿新副本、跨洲新舞台），可在 `newStages`、`newEntities`（仅建本幕关键配角/目标物/势力）与 `newForeshadowing` 中增量注册，新实体 ID 必须带清晰前缀且不与已有冲突。新增舞台必须用 connections 声明与既有舞台的双向连接（toStageId + minTravelMinutes），受限地点用结构化 discoveryPredicates（含 objectEntityId=受限舞台ID），且首次使用前必须安排满足谓词的 knowledge Delta；开局已知普通舞台不加发现锁。",
         facetEnumSummary
           ? `7. Facet 合法枚举红线：\n${facetEnumSummary}`
           : "",
@@ -1999,6 +2011,10 @@ export class GenesisBlueprintRoles {
             requiredDeltas: [
               {
                 id: "NEW_ARC_DELTA_1",
+                fulfillsMilestoneIds:
+                  input.planningSnapshot.remainingVolumeMilestones[0]
+                    ? [input.planningSnapshot.remainingVolumeMilestones[0].id]
+                    : [],
                 dimension: "knowledge",
                 subjectId:
                   input.planningSnapshot.activeEntities.find((e) => e.type === "character")?.id ??
@@ -2072,6 +2088,27 @@ export class GenesisBlueprintRoles {
               name: "本幕新舞台名（若复用现有舞台可留空数组[]；有新增时必填 entityId 且 sensoryDetails 至少2条）",
               category: "任务现场",
               zoneGroup: `world_v${input.targetVolume.volumeNumber}`,
+              connections: [
+                {
+                  toStageId:
+                    input.planningSnapshot.activeStages[0]?.entityId ??
+                    "loc_existing_stage",
+                  minTravelMinutes: 60,
+                },
+              ],
+              discoveryPredicates: [
+                {
+                  id: "disc_example_optional_remove_if_public",
+                  subjectId:
+                    input.planningSnapshot.activeEntities.find(
+                      (entity) => entity.tier === "protagonist",
+                    )?.id ?? "char_protagonist",
+                  predicate: "knows",
+                  objectEntityId: `loc_v${input.targetVolume.volumeNumber}_a${input.nextArcOrderInVolume}_1`,
+                  op: "exists",
+                  label: "仅限受限地点：首次使用前必须已有对应 knowledge Delta；普通公开舞台请删除 discoveryPredicates 或留空数组",
+                },
+              ],
               sensoryDetails: ["具象感官细节1", "具象感官细节2"],
               dramaticAffordance: "适合潜入/交锋/撤离的戏剧功能（多区/多世界题材必填 zoneGroup 区分主空间与位面）",
             },

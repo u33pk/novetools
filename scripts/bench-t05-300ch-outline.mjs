@@ -2,9 +2,11 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   createNovelEngineHost,
+  evaluateTimeBudgetDrift,
   extractVolumeMechanicTerms,
   loadOrInitNoveConfig,
   reconcileArcOutcome,
+  reconcileVolumeOutcome,
   registerRevealTopic,
   sha256Hex,
 } from "../dist/index.js";
@@ -346,12 +348,24 @@ function finalizeArcSummaryAndReconciliation(arc, lastCard) {
       observedDeltasInArc.push(d);
     }
   }
+  const volumePlan = host.memory
+    .getVolumePlans()
+    .find((volume) => volume.volumeNumber === arc.volumeNumber);
+  const timeDrift = evaluateTimeBudgetDrift({
+    currentChapter: arc.chapterRange[1],
+    storyTime: lastCard?.targetStoryTime,
+    timeHorizon: host.memory.getAuthorProfile()?.timeHorizon,
+    volumePlan,
+    arcPlan: arc,
+    isArcBoundary: true,
+  });
   const rec = reconcileArcOutcome({
     arc,
     observedDeltasInArc,
     activeEntities: host.store.listEntities(),
     activeFacts: host.store.listTemporalFacts({ atChapter: arc.chapterRange[1] }),
     latestStoryTime: lastCard?.targetStoryTime,
+    timeBudgetHardDrift: timeDrift.severity === "hard_drift",
     reconciledAtChapter: arc.chapterRange[1],
   });
   host.store.upsertArcReconciliation(rec);
@@ -417,6 +431,39 @@ function finalizeVolumeAndRetireLocalCast(volPlan) {
   if (typeof actualEndDay === "number" && actualEndDay > 0) {
     host.store.syncVolumeActualEndDay(volNum, actualEndDay);
   }
+
+  const observedDeltasInVolume = [];
+  for (let ch = volPlan.chapterRange[0]; ch <= volPlan.chapterRange[1]; ch++) {
+    const committed = host.store
+      .listChapterRuns(ch)
+      .find((run) => run.stage === "COMMITTED");
+    for (const delta of committed?.memoryProposal?.observedDeltas ?? []) {
+      observedDeltasInVolume.push(delta);
+    }
+  }
+  const lastArc = volArcs[volArcs.length - 1];
+  const timeDrift = evaluateTimeBudgetDrift({
+    currentChapter: volPlan.chapterRange[1],
+    storyTime: lastVolChapter?.storyTime,
+    timeHorizon: host.memory.getAuthorProfile()?.timeHorizon,
+    volumePlan: volPlan,
+    arcPlan: lastArc,
+    isArcBoundary: true,
+  });
+  const volumeReport = reconcileVolumeOutcome({
+    volume: volPlan,
+    arcs: volArcs,
+    observedDeltasInVolume,
+    activeEntities: allEntities,
+    activeFacts: host.store.listTemporalFacts({ atChapter: volPlan.chapterRange[1] }),
+    latestStoryTime: lastVolChapter?.storyTime,
+    timeBudgetHardDrift: timeDrift.severity === "hard_drift",
+    reconciledAtChapter: volPlan.chapterRange[1],
+  });
+  host.store.upsertVolumeReconciliation(volumeReport);
+  log(
+    `[Volume ${volNum} 对账] status=${volumeReport.status} | missedDeltas=${volumeReport.missedDeltaIds.length} | missedMilestones=${volumeReport.missedMilestoneIds.length}`,
+  );
 
   // Extract data-driven high-frequency mechanic terms from this volume's cards (open blacklist)
   const extractedTerms = extractVolumeMechanicTerms(volCards, {

@@ -30,6 +30,7 @@ import type { DerivedEmbeddingIndexer } from "../embedding/index.js";
 import type { MemoryService } from "../memory/index.js";
 import {
   bindCardsToOutlineRegistry,
+  buildSpatialGateOptions,
   checkOutlineDryRun,
   createInitialOutlineRegistry,
   evaluateBlueprintComplexity,
@@ -38,14 +39,17 @@ import {
   extractRequestedMinCast,
   extractVolumeMechanicTerms,
   getGenreBeatTemplate,
-  inferTemplateIdFromSeed,
   normalizeDraftWithOutlineRegistry,
+  normalizeKeyEventPolicies,
+  normalizeNarrativeFocus,
+  normalizeTimeTransitions,
   sizeAndSplitArcs,
   stampArcWithRegistry,
 } from "../outline/index.js";
 import { ProseStyleScanner } from "../quality/index.js";
 import {
   estimateTokens,
+  sha256Hex,
   type NovelSqliteStore,
   type OutboxProjector,
 } from "../storage/index.js";
@@ -141,9 +145,6 @@ export class BlueprintStateMachine {
 
     let templateId =
       options.templateId ??
-      (options.initialInput
-        ? inferTemplateIdFromSeed(options.initialInput)
-        : undefined) ??
       this.config.genesis?.defaultTemplateId ??
       "romance_v1";
 
@@ -161,9 +162,11 @@ export class BlueprintStateMachine {
       templateId =
         semanticTriage.archetype === "romance_dual_lead"
           ? "romance_v1"
-          : semanticTriage.archetype === "dialectic_arena_summit"
-            ? "dialectic_arena_v1"
-            : "general_ensemble_v1";
+          : semanticTriage.archetype === "solo_progression"
+            ? "solo_progression_v1"
+            : semanticTriage.archetype === "dialectic_arena_summit"
+              ? "dialectic_arena_v1"
+              : "general_ensemble_v1";
     }
 
     const normalizedExplicitSkills =
@@ -176,6 +179,12 @@ export class BlueprintStateMachine {
       blueprintDepth: options.blueprintDepth ?? "auto",
       creativeLiberty,
       templateId,
+      ...(semanticTriage
+        ? {
+            semanticTriage,
+            semanticTriageInputHash: sha256Hex(options.initialInput?.trim() ?? ""),
+          }
+        : {}),
       ...(normalizedExplicitSkills.length > 0
         ? { activeSkillIds: normalizedExplicitSkills }
         : {}),
@@ -225,21 +234,8 @@ export class BlueprintStateMachine {
           selectedPitch: recommendedPitch,
           intentDelta: generated.intentDelta,
           templateId,
+          semanticAssessment: semanticTriage ?? undefined,
         });
-        if (semanticTriage) {
-          if (semanticTriage.needsWritersRoomProb >= 0.75) {
-            initialTriage.recommendedDepth = "writers_room";
-            initialTriage.score = Math.max(initialTriage.score, 6);
-            initialTriage.hardTriggers.push(
-              `System One 语义分诊触发编剧室 (p=${semanticTriage.needsWritersRoomProb.toFixed(2)}, archetype=${semanticTriage.archetype}, timeScale=${semanticTriage.timeHorizonScale})`,
-            );
-          }
-          if (semanticTriage.requiresPerCharLoadoutProb >= 0.75) {
-            initialTriage.softSignals.push(
-              `System One 语义分诊确认全员技能/物品/特性追踪需求 (p=${semanticTriage.requiresPerCharLoadoutProb.toFixed(2)})`,
-            );
-          }
-        }
         run.complexityTriage = initialTriage;
         this.store.saveBlueprintRun(run);
 
@@ -386,6 +382,7 @@ export class BlueprintStateMachine {
         selectedPitch: chosen,
         intentDelta: run.intentDelta,
         templateId: template.templateId,
+        semanticAssessment: run.semanticTriage,
       });
       const resolvedDepth: "light" | "writers_room" =
         run.blueprintDepth === "light" || run.blueprintDepth === "writers_room"
@@ -1024,11 +1021,39 @@ export class BlueprintStateMachine {
       throw new Error(`蓝图流程 ${runId} 缺少 crystallizedDraft，无法从 DRY_RUNNING_OUTLINE 续跑。`);
     }
     const draft = run.crystallizedDraft;
+    if (run.mode === "inter_volume_genesis") {
+      const completedVolumeNumber =
+        (run.targetVolumeNumber ?? draft.volumePlans[0]?.volumeNumber ?? 2) - 1;
+      const volumeReport = this.store
+        .getVolumeReconciliations()
+        .find((report) => report.volumeNumber === completedVolumeNumber);
+      if (volumeReport?.status !== "reconciled") {
+        throw new Error(
+          `第 ${completedVolumeNumber} 卷尚未通过卷级对账（当前=${volumeReport?.status ?? "missing"}），禁止从跨卷检查点续跑。`,
+        );
+      }
+    }
     const template = getGenreBeatTemplate(
       draft.authorProfile.templateId ?? run.templateId,
     );
     const maxConsecutiveSameStage =
       this.config.genesis?.maxConsecutiveSameStage ?? 2;
+
+    draft.authorProfile.keyEventPolicies = normalizeKeyEventPolicies(
+      draft.authorProfile.keyEventPolicies,
+    );
+    if (run.mode === "genesis" || run.mode === "inter_volume_genesis") {
+      run.slotGateReport = evaluateGenesisSlotGate(draft, {
+        templateId: template.templateId,
+        maxChaptersPerArc: this.config.genesis?.maxChaptersPerArc ?? 12,
+        minCastCount: run.complexityTriage?.requestedMinCast,
+      });
+      if (!run.slotGateReport.passed) {
+        throw new Error(
+          `续跑前槽位重验未通过：${run.slotGateReport.missingSlotIds.join(",")}`,
+        );
+      }
+    }
 
     // Clean any legacy dirty requiredDeltas & ensure OutlineRegistry is staged
     const normRes = normalizeDraftWithOutlineRegistry(
@@ -1469,7 +1494,7 @@ export class BlueprintStateMachine {
         onStream: this.emitStream(run.runId),
       });
 
-      const cards = bindCardsToOutlineRegistry(
+      const boundCards = bindCardsToOutlineRegistry(
         rawCards,
         targetArcs,
         workingRegistry,
@@ -1486,29 +1511,24 @@ export class BlueprintStateMachine {
           .filter((c) => c.chapterNumber < minTargetCh)
           .map((c) => c.workingTitle),
       ]);
-      const stageZoneMap = new Map<string, string>();
-      for (const st of [
-        ...(draft.authorProfile.stageCatalog ?? []),
-        ...(options?.planningSnapshot?.activeStages ?? []),
-      ]) {
-        if (st.entityId && st.zoneGroup?.trim()) {
-          stageZoneMap.set(st.entityId, st.zoneGroup.trim().toLowerCase());
-        }
-      }
-      const protagonistEntityId =
-        (draft.authorProfile.characterCards ?? []).find(
-          (c) => c.roleType === "protagonist",
-        )?.entityId ??
-        existingEntities.find((e) => e.tier === "protagonist")?.id ??
-        draft.seedEntities.find((e) => e.tier === "protagonist")?.id;
       const prevCommittedCard =
         minTargetCh > 1
           ? this.store.getOutlineChapterCard(minTargetCh - 1)
           : undefined;
-      const initialProtagonistZone = prevCommittedCard?.stageId
-        ? stageZoneMap.get(prevCommittedCard.stageId)
-        : undefined;
+      const spatialGateOptions = buildSpatialGateOptions({
+        characterCards: draft.authorProfile.characterCards,
+        existingEntities,
+        seedEntities: draft.seedEntities,
+        stageCatalog: draft.authorProfile.stageCatalog,
+        activeStages: options?.planningSnapshot?.activeStages,
+        previousCard: prevCommittedCard,
+      });
 
+      const cards = normalizeNarrativeFocus(
+        normalizeTimeTransitions(boundCards, prevCommittedCard),
+        draft.authorProfile.narrativeFocus,
+        spatialGateOptions.protagonistEntityId,
+      );
       const report = checkOutlineDryRun(cards, targetArcs, template, {
         maxConsecutiveSameStage,
         stagePolicy:
@@ -1524,9 +1544,18 @@ export class BlueprintStateMachine {
         volumePlan: effectiveVolumePlan,
         enforceArcDeltaAllocation: options?.enforceArcDeltaAllocation ?? true,
         existingWorkingTitles,
-        ...(stageZoneMap.size > 0 ? { stageZoneMap } : {}),
-        ...(protagonistEntityId ? { protagonistEntityId } : {}),
-        ...(initialProtagonistZone ? { initialProtagonistZone } : {}),
+        ...spatialGateOptions,
+        keyEventPolicies: draft.authorProfile.keyEventPolicies,
+        narrativeFocus: draft.authorProfile.narrativeFocus,
+        characterEntityIds: new Set(
+          [...existingEntities, ...draft.seedEntities]
+            .filter((entity) => entity.type === "character")
+            .map((entity) => entity.id),
+        ),
+        stageCatalog: draft.authorProfile.stageCatalog,
+        currentFacts: this.store.listTemporalFacts({
+          atChapter: run.baseChapter,
+        }),
       });
       report.attempts = attempt;
 
@@ -2136,6 +2165,13 @@ export class BlueprintStateMachine {
     if (!run.crystallizedDraft) {
       throw new Error(`蓝图流程 ${runId} 缺少 crystallizedDraft。`);
     }
+    if (
+      run.semanticTriage &&
+      !run.crystallizedDraft.authorProfile.narrativeFocus
+    ) {
+      run.crystallizedDraft.authorProfile.narrativeFocus =
+        run.semanticTriage.narrativeFocus;
+    }
 
     this.transitionStage(run, "COMMITTING_BLUEPRINT");
 
@@ -2578,7 +2614,12 @@ export class BlueprintStateMachine {
         targetVolume.volumeNumber,
         { targetChapterRange: [startCh, endCh] },
       );
-      const deceasedSet = new Set(planningSnapshot.deceasedEntityIds);
+      const deceasedSet = new Set(
+        this.store
+          .listEntities()
+          .filter((entity) => entity.lifecycle === "deceased")
+          .map((entity) => entity.id),
+      );
       const facetRegistry = this.store.getFacetRegistry();
       const baseRegistry =
         this.store.getOutlineRegistry() ??
@@ -2614,11 +2655,15 @@ export class BlueprintStateMachine {
         const registeredFacetKeys = new Set(
           facetRegistry.map((f) => f.facetKey),
         );
+        const milestoneIds = new Set<string>([
+          ...(targetVolume.milestoneDeltas ?? []).map((d) => d.id),
+          ...(planningSnapshot.activePhase?.milestoneDeltas ?? []).map((d) => d.id),
+        ]);
         const stamped = stampArcWithRegistry(
           workingRegistry,
           generated.arcPlan,
           nextArcOrderInVolume,
-          { preserveDeltaIds: preserveIds, registeredFacetKeys },
+          { preserveDeltaIds: preserveIds, registeredFacetKeys, milestoneIds },
         );
         stampedArc = stamped.arc;
         nextRegistry = workingRegistry;
@@ -2687,6 +2732,36 @@ export class BlueprintStateMachine {
             e.type === "character" &&
             (!e.gender || e.gender === "unspecified"),
         );
+        const knownStageIds = new Set([
+          ...planningSnapshot.activeStages.map((stage) => stage.entityId),
+          ...newStages.map((stage) => stage.entityId),
+        ]);
+        const invalidStageAccess = newStages.filter((stage) => {
+          const invalidDiscovery = (stage.discoveryPredicates ?? []).some(
+            (assertion) =>
+              !assertion ||
+              typeof assertion !== "object" ||
+              typeof assertion.subjectId !== "string" ||
+              typeof assertion.predicate !== "string" ||
+              typeof assertion.op !== "string",
+          );
+          const validConnections = (stage.connections ?? []).filter(
+            (connection) =>
+              connection &&
+              typeof connection.toStageId === "string" &&
+              knownStageIds.has(connection.toStageId),
+          );
+          const hasOutgoing = validConnections.length > 0;
+          const hasIncoming = planningSnapshot.activeStages.some((existing) =>
+            existing.connections?.some(
+              (connection) => connection.toStageId === stage.entityId,
+            ),
+          );
+          return (
+            invalidDiscovery ||
+            (planningSnapshot.activeStages.length > 0 && !hasOutgoing && !hasIncoming)
+          );
+        });
         const span = stampedArc.chapterRange[1] - stampedArc.chapterRange[0] + 1;
         const hardDeltas = (stampedArc.requiredDeltas ?? []).filter(
           (d) => d.irreversibility !== "elastic",
@@ -2737,7 +2812,10 @@ export class BlueprintStateMachine {
                   (d) =>
                     d.id === cd.id ||
                     (d.subjectId === cd.subjectId &&
-                      d.dimension === cd.dimension),
+                      d.dimension === cd.dimension &&
+                      d.facetKey === cd.facetKey &&
+                      d.objectId === cd.objectId &&
+                      d.toState === cd.toState),
                 ),
               ),
             detail: `待结转 ${planningSnapshot.carryoverDeltas.length} 条`,
@@ -2755,6 +2833,15 @@ export class BlueprintStateMachine {
                 },
               ]
             : []),
+          {
+            slotId: "arc_stage_access_contract",
+            label: "新增舞台发现与连通性",
+            passed: invalidStageAccess.length === 0,
+            detail:
+              invalidStageAccess.length === 0
+                ? "新增舞台发现谓词合法，且均与既有舞台形成双向可达连接"
+                : `以下新增舞台发现谓词非法或缺少双向连接：${invalidStageAccess.map((stage) => `${stage.name}(${stage.entityId})`).join("、")}；必须为相互抵达的舞台补充 connections.toStageId/minTravelMinutes`,
+          },
           {
             slotId: "arc_character_gender",
             label: "新登场角色性别锚定",
@@ -2840,6 +2927,8 @@ export class BlueprintStateMachine {
       };
 
       this.stagedRegistries.set(run.runId, nextRegistry);
+      run.crystallizedDraft = draft;
+      this.store.saveBlueprintRun(run);
       await this.runDryOutlineGate(
         run,
         draft,
@@ -2928,6 +3017,20 @@ export class BlueprintStateMachine {
     balanceSheet: VolumeBalanceSheet;
     run: BlueprintRunRecord;
   }> {
+    const completedVolume = this.store
+      .getVolumePlans()
+      .find((volume) => volume.volumeNumber === options.completedVolumeNumber);
+    if (!completedVolume) {
+      throw new Error(`找不到第 ${options.completedVolumeNumber} 卷，无法执行跨卷立项。`);
+    }
+    const volumeReport = this.store
+      .getVolumeReconciliations()
+      .find((report) => report.volumeNumber === options.completedVolumeNumber);
+    if (volumeReport?.status !== "reconciled") {
+      throw new Error(
+        `第 ${options.completedVolumeNumber} 卷尚未通过卷级对账（当前=${volumeReport?.status ?? "missing"}），禁止直接开启下一卷。`,
+      );
+    }
     const balanceSheet = this.buildVolumeBalanceSheet(
       options.completedVolumeNumber,
     );
@@ -2936,10 +3039,13 @@ export class BlueprintStateMachine {
     const targetPhase =
       roadmap?.phases.find(
         (p) =>
-          p.phaseIndex === balanceSheet.nextVolumeNumber ||
-          (nextVolStart >= p.estimatedChapterSpan[0] &&
-            nextVolStart <= p.estimatedChapterSpan[1]),
-      ) ?? roadmap?.phases[balanceSheet.nextVolumeNumber - 1];
+          nextVolStart >= p.estimatedChapterSpan[0] &&
+          nextVolStart <= p.estimatedChapterSpan[1],
+      ) ??
+      roadmap?.phases.find(
+        (p) => p.phaseIndex === balanceSheet.nextVolumeNumber,
+      ) ??
+      roadmap?.phases[balanceSheet.nextVolumeNumber - 1];
     const futureReservedPhases = (roadmap?.phases ?? []).filter(
       (p) => targetPhase && p.phaseIndex > targetPhase.phaseIndex,
     );

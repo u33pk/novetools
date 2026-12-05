@@ -13,7 +13,7 @@ export type DomainJsonValue =
 export interface StoryTimeCoordinate {
   day: number;
   period?: string;
-  /** Monotonic intra-day ordinal: 0=清晨/早, 1=上午, 2=中午, 3=下午, 4=傍晚, 5=夜晚/深夜 */
+  /** Monotonic ordinal within the given period label; intra-day conventions may use 0..5, while longer eras use their own non-negative sequence. */
   periodOrder?: number;
   /** Structured elapsed minutes within an hour-scale event/day (e.g. 0..720 for a 12-hour dungeon) */
   elapsedMinutes?: number;
@@ -182,6 +182,8 @@ export interface StateDeltaSpec {
   irreversibility: DeltaIrreversibility;
   costOrTrigger: string;
   source?: ProvenanceTag;
+  /** Roadmap/Volume milestone IDs fulfilled by this independently identified arc delta. */
+  fulfillsMilestoneIds?: string[];
   /** Scene indexes that must actually execute this delta, not merely mention it in planning. */
   realizedBySceneIndexes?: number[];
 }
@@ -195,6 +197,7 @@ export interface ObservedStateDelta {
   fromState: string;
   toState: string;
   irreversibility: DeltaIrreversibility;
+  fulfillsMilestoneIds?: string[];
   evidenceQuote: string;
 }
 
@@ -260,15 +263,38 @@ export interface RelationshipArcEdge {
   source?: ProvenanceTag;
 }
 
+export interface StageConnectionSpec {
+  toStageId: string;
+  minTravelMinutes?: number;
+}
+
 export interface StageLocationSpec {
   entityId: string;
   name: string;
   category: string;
   /** Optional genre-agnostic spatial isolation zone (e.g. "hub" vs "zone_v1", "island" vs "mainland"). Unused in single-zone books. */
   zoneGroup?: string;
+  discoveryPredicates?: StatePredicateAssertion[];
+  connections?: StageConnectionSpec[];
   sensoryDetails: string[];
   dramaticAffordance: string;
   source?: ProvenanceTag;
+}
+
+export interface NarrativeKeyEventPolicy {
+  eventKey: string;
+  allowedChapterRanges: Array<[number, number]>;
+  maxOccurrences: number;
+  requiredMilestoneId?: string;
+  requiredDeltaId?: string;
+  requiredConflictTypes?: string[];
+  requiredDeltaTarget?: {
+    dimension: StateDeltaDimension;
+    facetKey?: string;
+    subjectId: string;
+    objectId?: string;
+    toState: string;
+  };
 }
 
 export interface MotifBudgetItem {
@@ -329,6 +355,7 @@ export interface GenreBeatTemplate {
     minLeadInteractionRatio: number;
     emotionCurveMinPeakPerArc: number;
     maxConsecutiveFlatEmotionChapters: number;
+    minDistinctStagesPerArc?: number;
     /** Controls whether dry-run & runtime guards rotate physical rooms or rotate focus zones inside an anchored arena */
     stagePolicy?: StageRotationPolicy;
   };
@@ -420,11 +447,15 @@ export interface ChapterOutlineCard {
   setpieceKey?: string;
   /** Optional topic key identifying a major truth reveal to prevent duplicate public trials */
   revealTopicKey?: string;
+  /** Book-defined key event governed by NarrativeKeyEventPolicy. */
+  keyEventKey?: string;
   /** Explicit flag indicating a key character dilemma/turning point warranting P2 CharacterChoiceSimulation */
   requiresCharacterSim?: boolean;
   obligationIds?: string[];
   obligationResolutionNotes?: string[];
 }
+
+export type NarrativeFocus = "single_protagonist" | "dual_lead" | "ensemble";
 
 export interface AuthorProfile {
   coreHooks: string[];
@@ -440,6 +471,7 @@ export interface AuthorProfile {
   };
   updatedAtChapter: number;
   templateId?: string;
+  narrativeFocus?: NarrativeFocus;
   /** Optional stage rotation mode: "rotating_locations" (default) vs "anchored_arena" (summits, courts, fixed halls) */
   stagePolicy?: StageRotationPolicy;
   timeHorizon?: TimeHorizonSpec;
@@ -448,6 +480,7 @@ export interface AuthorProfile {
   characterCards?: CharacterDeepCard[];
   relationshipGraph?: RelationshipArcEdge[];
   stageCatalog?: StageLocationSpec[];
+  keyEventPolicies?: NarrativeKeyEventPolicy[];
   motifBudget?: MotifBudgetItem[];
   detailBank?: string[];
   narrativeSpine?: NarrativeSpine;
@@ -480,8 +513,42 @@ export interface ArcReconciliationReport {
     actualSummary: string;
   }>;
   timeBudgetDeltaDays: number;
+  timeBudgetHardDrift?: boolean;
   status: "reconciled" | "carryover_required" | "drift_escalated";
   reconciledAtChapter: number;
+  createdAt: number;
+}
+
+export interface VolumeReconciliationReport {
+  volumeNumber: number;
+  chapterRange: [number, number];
+  plannedDeltaCount: number;
+  completedDeltaIds: string[];
+  missedDeltaIds: string[];
+  fulfilledMilestoneIds: string[];
+  missedMilestoneIds: string[];
+  carryoverDeltas: StateDeltaSpec[];
+  predicateResults: Array<{
+    assertionId: string;
+    label: string;
+    passed: boolean;
+    actualSummary: string;
+  }>;
+  timeBudgetDeltaDays: number;
+  timeBudgetHardDrift?: boolean;
+  status: "reconciled" | "carryover_required" | "drift_escalated";
+  reconciledAtChapter: number;
+  createdAt: number;
+}
+
+export interface OutlineLookaheadCandidateRecord {
+  runId: string;
+  arcId: string;
+  firstChapterNumber: number;
+  sourceCommitChapter: number;
+  sourceChapterHash?: string;
+  cards: ChapterOutlineCard[];
+  outlineRegistry: OutlineRegistry;
   createdAt: number;
 }
 
@@ -506,6 +573,10 @@ export interface OutlineRegistry {
     canonicalLabel: string;
     volumeNumber: number;
     chapterNumber?: number;
+  }>;
+  keyEvents?: Array<{
+    eventKey: string;
+    chapterNumber: number;
   }>;
   allowedActionTags: string[];
   allowedConflictTypes: string[];
@@ -545,6 +616,7 @@ export interface PlanningCanonSnapshot {
   remainingVolumeMilestones: StateDeltaSpec[];
   completedDeltaIds: string[];
   carryoverDeltas: StateDeltaSpec[];
+  carryoverTotalCount?: number;
   recentArcSummaries: ArcSummaryRecord[];
   recentDigests: ChapterDigestRecord[];
   lastArcReconciliation?: ArcReconciliationReport;
@@ -561,6 +633,7 @@ export interface PlanningCanonSnapshot {
   deceasedEntityIds: string[];
   activeCharacterCards: CharacterDeepCard[];
   activeStages: StageLocationSpec[];
+  keyEventPolicies?: NarrativeKeyEventPolicy[];
   activeForeshadowing: Array<{
     id: string;
     title: string;
@@ -586,6 +659,7 @@ export interface PlanningCanonSnapshot {
     predicate: FactPredicate;
     objectEntityId?: string;
     value: DomainJsonValue;
+    validFromChapter?: number;
   }>;
   outlineRegistry: OutlineRegistry;
   recentVolumeArchetypeBlacklist: Array<{
@@ -1133,6 +1207,8 @@ export interface ActiveIndexSnapshot {
   longArcVaultCount?: number;
   /** v8 (Plan A): True when target chapter exceeds all planned arcs in the current volume */
   needsArcPlanning?: boolean;
+  /** True when the volume boundary is reached but deterministic volume reconciliation has not passed. */
+  needsVolumeReconciliation?: boolean;
   /** v8 (Plan A): True when target chapter exceeds current volume range and book is not finished */
   needsNextVolumeGenesis?: boolean;
   /** v8 (Plan A): Unfulfilled hard deltas carried over from previous arc reconciliation */

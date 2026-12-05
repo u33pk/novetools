@@ -148,6 +148,76 @@ export function evaluateGenesisSlotGate(
       : `当前地点实体 ${locEntities.length} 个、达标感官舞台 ${validStages.length} 个（要求 >=${minRequiredStages}）`,
   });
 
+  const knownEntityIds = new Set(draft.seedEntities.map((entity) => entity.id));
+  const invalidDiscoveryPredicates = stages.flatMap((stage) =>
+    (stage.discoveryPredicates ?? [])
+      .filter(
+        (assertion) =>
+          !assertion ||
+          typeof assertion !== "object" ||
+          typeof assertion.subjectId !== "string" ||
+          !knownEntityIds.has(assertion.subjectId) ||
+          typeof assertion.predicate !== "string" ||
+          typeof assertion.op !== "string" ||
+          typeof assertion.label !== "string" ||
+          (assertion.objectEntityId !== undefined &&
+            !knownEntityIds.has(assertion.objectEntityId)),
+      )
+      .map(() => stage.entityId),
+  );
+  const invalidConnections = stages.flatMap((stage) =>
+    (stage.connections ?? [])
+      .filter(
+        (connection) =>
+          !connection ||
+          typeof connection !== "object" ||
+          typeof connection.toStageId !== "string" ||
+          (connection.minTravelMinutes !== undefined &&
+            (!Number.isFinite(connection.minTravelMinutes) ||
+              connection.minTravelMinutes < 0)),
+      )
+      .map(() => stage.entityId),
+  );
+  const accessContractPassed =
+    invalidDiscoveryPredicates.length === 0 && invalidConnections.length === 0;
+  checks.push({
+    slotId: "stage_access_contract",
+    label: "舞台发现谓词与可达连接结构",
+    passed: accessContractPassed,
+    detail: accessContractPassed
+      ? "发现谓词均为结构化 StatePredicateAssertion，可达连接均含目标舞台与合法旅程时间"
+      : `发现谓词或连接结构非法（发现谓词舞台=${Array.from(new Set(invalidDiscoveryPredicates)).join(",") || "无"}；连接舞台=${Array.from(new Set(invalidConnections)).join(",") || "无"}）。必须使用 {subjectId,predicate,op,objectEntityId,expectedValue,label} 与 {toStageId,minTravelMinutes}，禁止自然语言字符串；开局已知普通舞台不要设置 discoveryPredicates`,
+  });
+
+  const keyEventPolicies = profile.keyEventPolicies ?? [];
+  const keyEventContractPassed = keyEventPolicies.every(
+    (policy) =>
+      typeof policy.eventKey === "string" &&
+      policy.eventKey.trim().length > 0 &&
+      Number.isInteger(policy.maxOccurrences) &&
+      policy.maxOccurrences > 0 &&
+      Array.isArray(policy.allowedChapterRanges) &&
+      policy.allowedChapterRanges.every(
+        (range) =>
+          Array.isArray(range) &&
+          range.length === 2 &&
+          range.every((chapter) => Number.isInteger(chapter) && chapter > 0),
+      ) &&
+      (!policy.requiredDeltaTarget ||
+        (typeof policy.requiredDeltaTarget.subjectId === "string" &&
+          knownEntityIds.has(policy.requiredDeltaTarget.subjectId) &&
+          typeof policy.requiredDeltaTarget.dimension === "string" &&
+          typeof policy.requiredDeltaTarget.toState === "string")),
+  );
+  checks.push({
+    slotId: "key_event_contract",
+    label: "关键事件章窗与目标变化结构",
+    passed: keyEventContractPassed,
+    detail: keyEventContractPassed
+      ? `已登记 ${keyEventPolicies.length} 项关键事件策略`
+      : "keyEventPolicies 必须包含 eventKey、正整数 maxOccurrences、[start,end] 章窗；requiredDeltaTarget 必须包含 subjectId、dimension、toState，禁止自然语言替代结构",
+  });
+
   // 6. Genre beat template binding & Volume 1 spine
   const tplId =
     options?.templateId ?? profile.templateId ?? draft.bookRoadmap.templateId ?? "romance_v1";

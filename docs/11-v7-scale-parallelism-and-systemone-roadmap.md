@@ -181,3 +181,12 @@ T-04 v2 实测确认：字面冷却会被换皮绕过，局部自由润色会制
 
 - **完整可执行架构、状态机流转、Schema 契约、开发期低成本模型配置（`opencode-go/deepseek-v4.1-flash`）与 4 批次实施路线**：详见 **`docs/08-outline-and-genesis-v2.md` 第 12 节**。
 - **`blueprint_runs` 生命周期与互锁同步说明**：详见 **`docs/05-genesis-and-amendment.md`**。
+
+---
+
+## 十一、长程规划可信闭环整改（v8.2）
+
+- Delta 通过 `fulfillsMilestoneIds` 绑定父里程碑；幕/卷对账要求完整目标状态匹配，全部未决债务持久保存，卷级验收未通过不得换卷。
+- `PlanningCanonSnapshot` 按当前相关性和新鲜度编译，所有数组有界，最终 Token 超预算直接阻断；Lookahead 仅写隔离候选，源章节 hash 变化即失效。
+- 复杂度正则评分退役，改为 System One 工作流分诊与通用 `solo_progression_v1`；完整对抗编剧室只服务公平推理和多方红队需求。
+- 通用有序成长、关键事件、地图发现/通行、全书里程碑审计与独立语义审计已接入。T-07 仅作为书级数据验证这些能力，不使用专属代码分支或 Skill。

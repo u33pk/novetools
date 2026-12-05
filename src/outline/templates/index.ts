@@ -2,9 +2,11 @@ import type { GenreBeatTemplate } from "../../domain/index.js";
 import { DIALECTIC_ARENA_V1_TEMPLATE } from "./dialectic-arena-v1.js";
 import { GENERAL_ENSEMBLE_V1_TEMPLATE } from "./general-ensemble-v1.js";
 import { ROMANCE_V1_TEMPLATE } from "./romance-v1.js";
+import { SOLO_PROGRESSION_V1_TEMPLATE } from "./solo-progression-v1.js";
 
 const TEMPLATE_REGISTRY = new Map<string, GenreBeatTemplate>([
   [ROMANCE_V1_TEMPLATE.templateId, ROMANCE_V1_TEMPLATE],
+  [SOLO_PROGRESSION_V1_TEMPLATE.templateId, SOLO_PROGRESSION_V1_TEMPLATE],
   [GENERAL_ENSEMBLE_V1_TEMPLATE.templateId, GENERAL_ENSEMBLE_V1_TEMPLATE],
   [DIALECTIC_ARENA_V1_TEMPLATE.templateId, DIALECTIC_ARENA_V1_TEMPLATE],
 ]);
@@ -39,6 +41,7 @@ export function listGenreBeatTemplates(): GenreBeatTemplate[] {
   return Array.from(TEMPLATE_REGISTRY.values());
 }
 
+export { SOLO_PROGRESSION_V1_TEMPLATE } from "./solo-progression-v1.js";
 export {
   DIALECTIC_ARENA_V1_FACET_SEEDS,
   DIALECTIC_ARENA_V1_TEMPLATE,

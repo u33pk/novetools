@@ -7,9 +7,11 @@ import type {
   StatePredicateAssertion,
   StoryTimeCoordinate,
   TemporalFactRecord,
+  VolumePlan,
+  VolumeReconciliationReport,
 } from "../domain/index.js";
 
-function evaluateSinglePredicate(
+export function evaluateSinglePredicate(
   assertion: StatePredicateAssertion,
   entitiesById: Map<string, EntityRecord>,
   activeFacts: TemporalFactRecord[],
@@ -90,6 +92,21 @@ function evaluateSinglePredicate(
   };
 }
 
+export function isObservedDeltaFulfilled(
+  spec: StateDeltaSpec,
+  observedDeltas: ObservedStateDelta[],
+): boolean {
+  return observedDeltas.some(
+    (obs) =>
+      obs.subjectId === spec.subjectId &&
+      obs.dimension === spec.dimension &&
+      (spec.facetKey === undefined || obs.facetKey === spec.facetKey) &&
+      (spec.objectId === undefined || obs.objectId === spec.objectId) &&
+      obs.toState === spec.toState &&
+      (obs.plannedDeltaId === spec.id || !obs.plannedDeltaId),
+  );
+}
+
 /**
  * Pure deterministic arc-end reconciliation:
  * Compares an arc's planned `requiredDeltas` + `exitPredicates` + `timeSpanBudget`
@@ -101,51 +118,32 @@ export function reconcileArcOutcome(input: {
   activeEntities: EntityRecord[];
   activeFacts: TemporalFactRecord[];
   latestStoryTime?: StoryTimeCoordinate;
+  timeBudgetHardDrift?: boolean;
   reconciledAtChapter: number;
 }): ArcReconciliationReport {
-  const observedByPlannedId = new Set<string>(
-    input.observedDeltasInArc
-      .map((d) => d.plannedDeltaId)
-      .filter((id): id is string => Boolean(id && id.trim().length > 0)),
-  );
-
-  // Also allow structural subject+dimension(+facetKey) match when plannedDeltaId wasn't echoed verbatim
-  // (do not fail matching solely because an optional objectId was omitted in card/extractor output)
-  const matchesStructurally = (spec: StateDeltaSpec): boolean =>
-    input.observedDeltasInArc.some(
-      (obs) =>
-        obs.subjectId === spec.subjectId &&
-        obs.dimension === spec.dimension &&
-        (!spec.facetKey || !obs.facetKey || obs.facetKey === spec.facetKey),
-    );
-
   const requiredDeltas = input.arc.requiredDeltas ?? [];
-  const alreadyCarriedIds = new Set(input.arc.carryoverDeltaIds ?? []);
   const completedDeltaIds: string[] = [];
   const missedDeltaIds: string[] = [];
   const rawCarryoverDeltas: StateDeltaSpec[] = [];
 
   for (const spec of requiredDeltas) {
-    if (observedByPlannedId.has(spec.id) || matchesStructurally(spec)) {
+    const completed = isObservedDeltaFulfilled(
+      spec,
+      input.observedDeltasInArc,
+    );
+    if (completed) {
       completedDeltaIds.push(spec.id);
     } else {
       missedDeltaIds.push(spec.id);
-      // Carryover TTL = 1 arc boundary: never zombie-replay a delta that was already carried over
-      // into this arc and still bypassed by the evolving plot/timeline.
-      if (spec.irreversibility !== "elastic" && !alreadyCarriedIds.has(spec.id)) {
-        rawCarryoverDeltas.push(spec);
-      }
+      rawCarryoverDeltas.push(spec);
     }
   }
 
-  // Anti-snowball hard cap: carry forward at most 3 highest-priority irreversible deltas per arc boundary
-  const carryoverDeltas = rawCarryoverDeltas
-    .sort((a, b) => {
-      const rank = (d: StateDeltaSpec) =>
-        d.irreversibility === "irreversible" ? 0 : 1;
-      return rank(a) - rank(b);
-    })
-    .slice(0, 3);
+  const carryoverDeltas = rawCarryoverDeltas.sort((a, b) => {
+    const rank = (d: StateDeltaSpec) =>
+      d.irreversibility === "irreversible" ? 0 : 1;
+    return rank(a) - rank(b);
+  });
 
   const entitiesById = new Map(input.activeEntities.map((e) => [e.id, e]));
   const predicateResults = (input.arc.exitPredicates ?? []).map((assertion) => {
@@ -174,9 +172,13 @@ export function reconcileArcOutcome(input: {
   const failedPredicates = predicateResults.filter((r) => !r.passed).length;
 
   let status: ArcReconciliationReport["status"] = "reconciled";
-  if (missRatio > 0.4 || (predicateResults.length > 0 && failedPredicates >= 2)) {
+  if (
+    input.timeBudgetHardDrift === true ||
+    missRatio > 0.4 ||
+    (predicateResults.length > 0 && failedPredicates >= 2)
+  ) {
     status = "drift_escalated";
-  } else if (carryoverDeltas.length > 0 || failedPredicates > 0) {
+  } else if (missedDeltaIds.length > 0 || failedPredicates > 0) {
     status = "carryover_required";
   }
 
@@ -190,6 +192,116 @@ export function reconcileArcOutcome(input: {
     carryoverDeltas,
     predicateResults,
     timeBudgetDeltaDays,
+    ...(input.timeBudgetHardDrift !== undefined
+      ? { timeBudgetHardDrift: input.timeBudgetHardDrift }
+      : {}),
+    status,
+    reconciledAtChapter: input.reconciledAtChapter,
+    createdAt: Date.now(),
+  };
+}
+
+export function reconcileVolumeOutcome(input: {
+  volume: VolumePlan;
+  arcs: ArcPlan[];
+  observedDeltasInVolume: ObservedStateDelta[];
+  activeEntities: EntityRecord[];
+  activeFacts: TemporalFactRecord[];
+  latestStoryTime?: StoryTimeCoordinate;
+  timeBudgetHardDrift?: boolean;
+  reconciledAtChapter: number;
+}): VolumeReconciliationReport {
+  const requiredDeltas = input.arcs.flatMap((arc) => arc.requiredDeltas ?? []);
+  const completedDeltaIds: string[] = [];
+  const missedDeltaIds: string[] = [];
+  const carryoverDeltas: StateDeltaSpec[] = [];
+  for (const spec of requiredDeltas) {
+    if (isObservedDeltaFulfilled(spec, input.observedDeltasInVolume)) {
+      completedDeltaIds.push(spec.id);
+    } else {
+      missedDeltaIds.push(spec.id);
+      carryoverDeltas.push(spec);
+    }
+  }
+
+  const fulfilledMilestoneIds: string[] = [];
+  const missedMilestoneIds: string[] = [];
+  for (const milestone of input.volume.milestoneDeltas ?? []) {
+    const linkedDeltas = requiredDeltas.filter((delta) =>
+      delta.fulfillsMilestoneIds?.includes(milestone.id),
+    );
+    const fulfilled =
+      linkedDeltas.some((delta) =>
+        isObservedDeltaFulfilled(delta, input.observedDeltasInVolume),
+      ) ||
+      input.observedDeltasInVolume.some(
+        (obs) =>
+          obs.fulfillsMilestoneIds?.includes(milestone.id) &&
+          isObservedDeltaFulfilled(milestone, [obs]),
+      );
+    if (fulfilled) {
+      fulfilledMilestoneIds.push(milestone.id);
+    } else {
+      missedMilestoneIds.push(milestone.id);
+      if (!carryoverDeltas.some((delta) => delta.id === milestone.id)) {
+        carryoverDeltas.push(milestone);
+      }
+    }
+  }
+
+  const entitiesById = new Map(input.activeEntities.map((entity) => [entity.id, entity]));
+  const predicateResults = (input.volume.exitPredicates ?? []).map((assertion) => {
+    const result = evaluateSinglePredicate(
+      assertion,
+      entitiesById,
+      input.activeFacts,
+    );
+    return {
+      assertionId: assertion.id,
+      label: assertion.label,
+      passed: result.passed,
+      actualSummary: result.actualSummary,
+    };
+  });
+
+  const expectedEndDay = input.volume.timeSpanBudget?.expectedEndDay;
+  const actualDay = input.latestStoryTime?.day;
+  const timeBudgetDeltaDays =
+    expectedEndDay !== undefined && actualDay !== undefined
+      ? actualDay - expectedEndDay
+      : 0;
+  const missRatio =
+    requiredDeltas.length > 0 ? missedDeltaIds.length / requiredDeltas.length : 0;
+  const failedPredicates = predicateResults.filter((result) => !result.passed).length;
+  let status: VolumeReconciliationReport["status"] = "reconciled";
+  if (
+    input.timeBudgetHardDrift === true ||
+    missRatio > 0.4 ||
+    failedPredicates >= 2
+  ) {
+    status = "drift_escalated";
+  } else if (
+    missedDeltaIds.length > 0 ||
+    missedMilestoneIds.length > 0 ||
+    failedPredicates > 0
+  ) {
+    status = "carryover_required";
+  }
+
+  return {
+    volumeNumber: input.volume.volumeNumber,
+    chapterRange: input.volume.chapterRange,
+    plannedDeltaCount: requiredDeltas.length,
+    completedDeltaIds,
+    missedDeltaIds,
+    fulfilledMilestoneIds,
+    missedMilestoneIds,
+    carryoverDeltas,
+    predicateResults,
+    timeBudgetDeltaDays,
+    ...(input.timeBudgetHardDrift !== undefined
+      ? { timeBudgetHardDrift: input.timeBudgetHardDrift }
+      : {}),
     status,
     reconciledAtChapter: input.reconciledAtChapter,
     createdAt: Date.now(),

@@ -214,4 +214,10 @@ export class IsolatedRoleAgentRunner {
   ): ReturnType<EvaluationRoles["runJudgeReduceSynthesis"]> {
     return this.evaluation.runJudgeReduceSynthesis(...args);
   }
+
+  runPlanningSemanticAudit(
+    ...args: Parameters<EvaluationRoles["runPlanningSemanticAudit"]>
+  ): ReturnType<EvaluationRoles["runPlanningSemanticAudit"]> {
+    return this.evaluation.runPlanningSemanticAudit(...args);
+  }
 }

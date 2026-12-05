@@ -36,6 +36,7 @@ import type {
   LlmUsageSummary,
   NextArcSteeringPatch,
   NarrativeObligation,
+  OutlineLookaheadCandidateRecord,
   OutlineRegistry,
   QualityEcgPoint,
   TemporalFactRecord,
@@ -43,6 +44,7 @@ import type {
   TropeFingerprintLedger,
   UniversalPredicate,
   VolumePlan,
+  VolumeReconciliationReport,
   VolumeSummaryRecord,
   WikiPageRecord,
 } from "../domain/index.js";
@@ -595,6 +597,32 @@ export class NovelSqliteStore {
     return toDelete.length;
   }
 
+  getOutlineLookaheadCandidates(): OutlineLookaheadCandidateRecord[] {
+    return (
+      this.getSingleton<OutlineLookaheadCandidateRecord[]>(
+        "outline_lookahead_candidates",
+      ) ?? []
+    );
+  }
+
+  upsertOutlineLookaheadCandidate(
+    candidate: OutlineLookaheadCandidateRecord,
+    asOfChapter: number,
+  ): void {
+    const list = this.getOutlineLookaheadCandidates().filter(
+      (item) => item.arcId !== candidate.arcId,
+    );
+    list.push(candidate);
+    this.setSingleton("outline_lookahead_candidates", list, asOfChapter);
+  }
+
+  deleteOutlineLookaheadCandidate(arcId: string, asOfChapter: number): void {
+    const list = this.getOutlineLookaheadCandidates().filter(
+      (item) => item.arcId !== arcId,
+    );
+    this.setSingleton("outline_lookahead_candidates", list, asOfChapter);
+  }
+
   getOutlineRegistry(): OutlineRegistry | undefined {
     return this.getSingleton<OutlineRegistry>("outline_registry");
   }
@@ -621,6 +649,25 @@ export class NovelSqliteStore {
     list.sort((a, b) => a.chapterRange[0] - b.chapterRange[0]);
     this.setSingleton(
       "arc_reconciliations",
+      list,
+      report.reconciledAtChapter,
+    );
+  }
+
+  getVolumeReconciliations(): VolumeReconciliationReport[] {
+    return (
+      this.getSingleton<VolumeReconciliationReport[]>("volume_reconciliations") ?? []
+    );
+  }
+
+  upsertVolumeReconciliation(report: VolumeReconciliationReport): void {
+    const list = this.getVolumeReconciliations().filter(
+      (r) => r.volumeNumber !== report.volumeNumber,
+    );
+    list.push(report);
+    list.sort((a, b) => a.volumeNumber - b.volumeNumber);
+    this.setSingleton(
+      "volume_reconciliations",
       list,
       report.reconciledAtChapter,
     );

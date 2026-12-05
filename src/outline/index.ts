@@ -1,7 +1,10 @@
 export * from "./arc-sizer.js";
+export * from "./book-plan-audit.js";
 export * from "./complexity-triage.js";
 export * from "./cooldown-tracker.js";
 export * from "./dry-run-checker.js";
+export * from "./gate-context.js";
+export * from "./key-event.js";
 export * from "./outline-schemas.js";
 export * from "./pattern-blacklist.js";
 export * from "./reconciler.js";
@@ -9,3 +12,4 @@ export * from "./registry.js";
 export * from "./slot-gate.js";
 export * from "./templates/index.js";
 export * from "./time-budget.js";
+export * from "./time-transition.js";

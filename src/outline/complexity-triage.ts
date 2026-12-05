@@ -2,11 +2,10 @@ import type {
   AuthorIntentDelta,
   ComplexityTriageReport,
   GenesisPitchOption,
+  GenesisWorkstreamAssessment,
+  NarrativeFocus,
 } from "../domain/index.js";
 
-/**
- * Extracts minimum requested cast size from author seed text (e.g. "不低于20人" -> 20).
- */
 export function extractRequestedMinCast(seedInput?: string): number {
   const text = seedInput ?? "";
   const m =
@@ -20,10 +19,6 @@ export function extractRequestedMinCast(seedInput?: string): number {
   return 6;
 }
 
-/**
- * Extracts minimum requested faction/polity count from author seed text
- * (e.g. "28个星系" / "十二个门派" / "10家企业" -> clamped to reasonable initial registration cap).
- */
 export function extractRequestedMinFactions(seedInput?: string): number {
   const text = seedInput ?? "";
   const m =
@@ -37,133 +32,69 @@ export function extractRequestedMinFactions(seedInput?: string): number {
   return 0;
 }
 
-/**
- * Pure deterministic Layer-1 complexity triage evaluated AFTER Pitch generation.
- * Decides whether a genesis run should stay on the fast `light` path or enter the
- * multi-agent `writers_room` (TruthBible + Faction Red-Team + Blind Detective).
- * Human authors and SimulatedAuthorAgent can still explicitly override the result.
- */
+const ROUTE_PROBABILITY = 0.75;
+
 export function evaluateBlueprintComplexity(input: {
   seedInput: string;
   selectedPitch?: GenesisPitchOption;
   intentDelta?: AuthorIntentDelta;
   templateId?: string;
+  semanticAssessment?: GenesisWorkstreamAssessment;
+  explicitNarrativeFocus?: NarrativeFocus;
 }): ComplexityTriageReport {
-  const blob = [
-    input.seedInput,
-    input.selectedPitch?.title ?? "",
-    input.selectedPitch?.logline ?? "",
-    input.selectedPitch?.leadDynamic ?? "",
-    input.selectedPitch?.keyTwistOrContrast ?? "",
-    ...(input.selectedPitch?.embellishmentHighlights ?? []),
-    ...(input.intentDelta?.worldAndPlotIntents ?? []),
-    ...(input.intentDelta?.loadBearingRules ?? []),
-  ].join("\n");
-
-  const explicitMinCast = extractRequestedMinCast(blob);
-  const requestedMinFactions = extractRequestedMinFactions(blob);
-  // Multi-faction stories (e.g. 28 star systems / 12 sects) need enough named representatives
-  // even when the author did not explicitly state a character headcount.
-  const requestedMinCast =
-    explicitMinCast > 6
-      ? explicitMinCast
-      : requestedMinFactions >= 8
-        ? Math.min(18, Math.max(14, Math.ceil(requestedMinFactions * 0.55)))
-        : explicitMinCast;
-  const requiresHierarchyTopology =
-    /(?:卫星星系|主星系|旋臂|内外层|常任理事|附庸|下辖|不是铁板一块|内部派系|层级划分|联邦|联盟)/.test(
-      blob,
-    );
+  const semantic = input.semanticAssessment;
+  const requestedMinCast = extractRequestedMinCast(input.seedInput);
+  const requestedMinFactions = extractRequestedMinFactions(input.seedInput);
   const hardTriggers: string[] = [];
   const softSignals: string[] = [];
 
-  // Hard trigger 1: Large ensemble cast (>= 12 named characters) or large multi-polity topology (>= 8 factions)
-  if (requestedMinCast >= 12) {
-    hardTriggers.push(`大规模群像阵容需求（>=${requestedMinCast}人）`);
-  }
-  if (requestedMinFactions >= 8 || (requestedMinFactions >= 4 && requiresHierarchyTopology)) {
-    hardTriggers.push(
-      `多层级政权/势力拓扑博弈需求（${requestedMinFactions}方${requiresHierarchyTopology ? "+嵌套层级与内部裂痕" : ""}）`,
-    );
+  if (input.explicitNarrativeFocus) {
+    softSignals.push(`作者显式叙事焦点=${input.explicitNarrativeFocus}`);
+  } else if (semantic) {
+    softSignals.push(`System One 叙事焦点=${semantic.narrativeFocus}`);
   }
 
-  // Hard trigger 2: Conspiracy + misdirection / fair-play mystery / political arena intrigue
-  const hasConspiracy = /(?:阴谋|暗算|布局|做局|幕后黑手|各自.{0,4}阴谋|双.{0,2}阴谋|骗保|合纵连横|拆台|暗线)/.test(
-    blob,
-  );
-  const hasMisdirectionOrClues =
-    /(?:误导|烟雾弹|公平线索|根据线索|推测出|凶杀|密室|诡计|反转推理|悬疑推演|反恐|规则武器|星际武器|怼.{0,3}常)/.test(
-      blob,
-    );
-  if (hasConspiracy && hasMisdirectionOrClues) {
-    hardTriggers.push("多方博弈/阴谋叠加公平误导、奇观提案或推理验证需求");
+  if (semantic) {
+    if (semantic.needsFairPlayAuditProb >= ROUTE_PROBABILITY) {
+      hardTriggers.push("需要公平线索/盲测推理审计");
+    }
+    if (semantic.needsMultiFactionRedTeamProb >= ROUTE_PROBABILITY) {
+      hardTriggers.push("需要独立多方势力红队审查");
+    }
+    if (semantic.needsRuleBibleProb >= ROUTE_PROBABILITY) {
+      softSignals.push("需要结构化规则圣经");
+    }
+    if (semantic.requiresPerCharLoadoutProb >= ROUTE_PROBABILITY) {
+      softSignals.push("需要逐角色配置追踪与扩员");
+    }
+    if (semantic.needsLongRangeProgressionAuditProb >= ROUTE_PROBABILITY) {
+      softSignals.push("需要长程成长/地图/里程碑审计");
+    }
   }
 
-  // Hard trigger 3: Hard tactical world rule or structured full-roster dossier mechanics
-  const hasHardRuleGame =
-    /(?:保护期|尸体保护|死亡.{0,8}无法复活|不可触摸|不可被破坏|规则博弈|硬核机制|一票否决|规则武器|物理规则)/.test(
-      blob,
-    );
-  const hasFullLoadout =
-    /(?:完整技能列表|技能列表|物品列表|门派特性|完整配置|种族特征|各自.{0,3}使命)/.test(
-      blob,
-    );
-  if (hasHardRuleGame || hasFullLoadout) {
-    hardTriggers.push(
-      hasHardRuleGame && hasFullLoadout
-        ? "硬核世界规则博弈 + 全员/多势力结构化档案追踪需求"
-        : hasHardRuleGame
-          ? "强约束世界规则博弈机制需求"
-          : "结构化能力/种族/势力档案追踪需求",
-    );
-  }
-
-  // Soft signal 1: Multi-faction opposition or summit arena
-  if (
-    /(?:两家势力|双方势力|多方势力|阵营对抗|门派混战|势力博弈|常任理事|星际联盟|联合国|峰会|议会)/.test(
-      blob,
-    )
-  ) {
-    softSignals.push("多方势力对抗/议会博弈架构");
-  }
-
-  // Soft signal 2: Ultra-long chapter target (>= 100 chapters)
-  const chMatch = /(\d{3,4})\s*章/.exec(blob);
-  if (chMatch && Number(chMatch[1]) >= 100) {
-    softSignals.push(`超长篇体量（${chMatch[1]}章）`);
-  }
-
-  // Soft signal 3: Multi-POV / ensemble / dialectic arena template
-  if (
-    input.templateId === "general_ensemble_v1" ||
-    input.templateId === "dialectic_arena_v1" ||
-    /(?:多视角|群像|平行暗线|插叙)/.test(blob)
-  ) {
-    softSignals.push("多视角/群像/博弈议会叙事结构");
-  }
-  if (hasConspiracy && !hasMisdirectionOrClues) {
-    softSignals.push("存在显式势力暗线");
-  }
-
-  const score = hardTriggers.length * 3 + softSignals.length;
-  const recommendedDepth: "light" | "writers_room" =
-    hardTriggers.length >= 1 || softSignals.length >= 2
-      ? "writers_room"
-      : "light";
-
-  const rationale =
-    recommendedDepth === "writers_room"
-      ? `自动判定为【重立项 · 对抗编剧室模式】（分值=${score}）：硬触发[${hardTriggers.join("；") || "无"}]，软信号[${softSignals.join("；") || "无"}]`
-      : `自动判定为【轻立项 · 快速展开模式】（分值=${score}）：未触发多方阴谋/硬规则推演/大群像复杂度阈值`;
+  const recommendedDepth = hardTriggers.length > 0 ? "writers_room" : "light";
+  const semanticReviewStatus = !semantic
+    ? "unavailable"
+    : semantic.archetypeConfidence < 0.7 || semantic.narrativeFocusConfidence < 0.7
+      ? "needs_author_review"
+      : "passed";
+  const rationale = semantic
+    ? `按 System One 工作流分诊：${recommendedDepth === "writers_room" ? hardTriggers.join("；") : "无需完整对抗编剧室"}${softSignals.length > 0 ? `；辅助工作流[${softSignals.join("；")}]` : ""}`
+    : "System One 不可用：不依赖关键词推断复杂立项，默认 light 并交由作者或模拟作者确认工作流";
 
   return {
     recommendedDepth,
-    score,
+    score: hardTriggers.length + softSignals.length,
     hardTriggers,
     softSignals,
     requestedMinCast,
     ...(requestedMinFactions > 0 ? { requestedMinFactions } : {}),
-    ...(requiresHierarchyTopology ? { requiresHierarchyTopology } : {}),
+    ...(requestedMinFactions >= 4 &&
+    (semantic?.needsMultiFactionRedTeamProb ?? 0) >= ROUTE_PROBABILITY
+      ? { requiresHierarchyTopology: true }
+      : {}),
+    ...(semantic ? { workstreams: semantic } : {}),
+    semanticReviewStatus,
     rationale,
   };
 }

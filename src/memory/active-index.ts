@@ -66,11 +66,23 @@ export class ActiveIndexBuilder {
       (max, v) => Math.max(max, v.chapterRange[1]),
       0,
     );
-    const needsNextVolumeGenesis =
+    const crossesVolumeBoundary =
       !exactVolumePlan &&
       volumePlans.length > 0 &&
       targetCh > highestPlannedVolEnd &&
       targetCh <= targetTotalChapters;
+    const completedVolumeNumber = crossesVolumeBoundary
+      ? volumePlans[volumePlans.length - 1]?.volumeNumber
+      : undefined;
+    const completedVolumeReport = completedVolumeNumber !== undefined
+      ? this.store
+          .getVolumeReconciliations()
+          .find((report) => report.volumeNumber === completedVolumeNumber)
+      : undefined;
+    const needsVolumeReconciliation =
+      crossesVolumeBoundary && completedVolumeReport?.status !== "reconciled";
+    const needsNextVolumeGenesis =
+      crossesVolumeBoundary && !needsVolumeReconciliation;
 
     const matchedVolumePlan =
       exactVolumePlan ??
@@ -140,7 +152,11 @@ export class ActiveIndexBuilder {
         reqDeltas.every((d) => completedDeltaIds.has(d.id))
       ) {
         const nextArc = arcPlans.find(
-          (a) => a.chapterRange[0] > currentArc!.chapterRange[0],
+          (a) =>
+            a.volumeNumber === currentVolume &&
+            a.chapterRange[0] > currentArc!.chapterRange[0] &&
+            targetCh >= a.chapterRange[0] &&
+            targetCh <= a.chapterRange[1],
         );
         if (nextArc) {
           currentArc = nextArc;
@@ -729,6 +745,7 @@ export class ActiveIndexBuilder {
         ? { longArcVaultCount: longArcVaultItems.length }
         : {}),
       ...(needsArcPlanning ? { needsArcPlanning: true } : {}),
+      ...(needsVolumeReconciliation ? { needsVolumeReconciliation: true } : {}),
       ...(needsNextVolumeGenesis ? { needsNextVolumeGenesis: true } : {}),
       ...(carryoverDeltas.length > 0 ? { carryoverDeltas } : {}),
       ...(activePhaseSummary ? { activePhaseSummary } : {}),

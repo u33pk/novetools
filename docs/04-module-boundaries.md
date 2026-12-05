@@ -9,7 +9,7 @@
 ```text
 src/
 ├── domain/        # 纯类型契约：五层记忆结构、StateDelta、三轨契约、AuthorProfile/Roadmap、FacetRegistry、GenreSkill 契约、ChapterBrief、配置与 IPC 契约（零外部依赖）
-├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包、ComplexityTriage、GenesisSlotGate、ArcSizer、TimeBudget/Drift、pi-schema 运行时硬校验（outline-schemas）、宿主受控注册表（registry）、幕末确定性对账（reconciler）、DryRunChecker v2（含隔离域防瞬移/跨章重名/外键/枚举硬检）
+├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包、System One 工作流结果融合、GenesisSlotGate、ArcSizer、TimeBudget/Drift、pi-schema 运行时硬校验（outline-schemas）、宿主注册表与 Lookahead 空间门禁共享上下文、幕/卷/全书对账（reconciler/book-plan-audit）、DryRunChecker（含成长间隔/关键事件/地图发现与旅程/隔离域/外键硬检）
 ├── skills/        # 按需题材工艺 Skill 加载器（GenreSkillRegistry）：零外部依赖解析 `skills/genres/<id>/SKILL.md` 及 `.nove/skills/genres/` 覆盖，按 genesis/planning/writing/audit 四阶段切片编译并强制 Token 与组合上限
 ├── storage/       # SQLite WAL 持久化（sqlite-store，含 entities.gender/scope_volume 迁移）、纯函数规范化（entity-normalizer）、跨表 ACID 提交协调器（commit-coordinator，含同名去重与 chapter_run.memoryProposal 持久化）、Outbox 文件投影
 ├── embedding/     # EmbeddingProvider 抽象（本地/云端）、Tier A/B 向量检索与异步增量重建器

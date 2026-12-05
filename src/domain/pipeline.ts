@@ -27,6 +27,7 @@ import type {
   ForeshadowingStatus,
   ForeshadowingType,
   NarrativeFramingMode,
+  NarrativeFocus,
   ObservedStateDelta,
   PersonalityPhaseNote,
   ProvenanceTag,
@@ -114,6 +115,25 @@ export type BlueprintDepthMode = "auto" | "light" | "writers_room";
 
 export type CreativeLibertyLevel = "conservative" | "balanced" | "expansive";
 
+export interface GenesisWorkstreamAssessment {
+  archetype:
+    | "romance_dual_lead"
+    | "ensemble_intrigue_action"
+    | "dialectic_arena_summit"
+    | "solo_progression";
+  archetypeConfidence: number;
+  narrativeFocus: NarrativeFocus;
+  narrativeFocusConfidence: number;
+  needsWritersRoomProb: number;
+  requiresPerCharLoadoutProb: number;
+  needsRuleBibleProb: number;
+  needsFairPlayAuditProb: number;
+  needsLongRangeProgressionAuditProb: number;
+  needsMultiFactionRedTeamProb: number;
+  timeHorizonScale: "hours" | "days" | "months_or_years";
+  timeHorizonConfidence: number;
+}
+
 export interface ComplexityTriageReport {
   recommendedDepth: "light" | "writers_room";
   score: number;
@@ -124,7 +144,23 @@ export interface ComplexityTriageReport {
   requestedMinFactions?: number;
   /** True when seed explicitly describes nested political/organizational hierarchies */
   requiresHierarchyTopology?: boolean;
+  workstreams?: GenesisWorkstreamAssessment;
+  semanticReviewStatus?: "passed" | "needs_author_review" | "unavailable";
   rationale: string;
+}
+
+export interface PlanningSemanticIssue {
+  chapterNumber: number;
+  category: "key_event" | "discovery" | "narrative_focus" | "actor_decision";
+  severity: "warning" | "blocker";
+  message: string;
+  evidence: string;
+}
+
+export interface PlanningSemanticAuditReport {
+  reviewedChapterCount: number;
+  issues: PlanningSemanticIssue[];
+  summary: string;
 }
 
 export interface WritersRoomSideCritique {
@@ -342,6 +378,8 @@ export interface BlueprintRunRecord {
   blueprintDepth?: BlueprintDepthMode;
   resolvedDepth?: "light" | "writers_room";
   complexityTriage?: ComplexityTriageReport;
+  semanticTriage?: GenesisWorkstreamAssessment;
+  semanticTriageInputHash?: string;
   truthBible?: TruthBibleRecord;
   writersRoomReports?: WritersRoomCritiqueReport[];
   creativeLiberty?: CreativeLibertyLevel;
@@ -760,6 +798,7 @@ export interface VerificationIssue {
     | "EXCLUSIVE_HOLDER_CONFLICT"
     | "FACET_TYPE_INVALID"
     | "FACET_STEP_OVERFLOW"
+    | "FACET_STEP_TOO_SOON"
     | "FACET_VOLUME_CAP_EXCEEDED"
     | "FACET_GLOBAL_CEILING_EXCEEDED"
     | "FACET_MISSING_CAUSAL_EVENT"

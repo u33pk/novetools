@@ -102,8 +102,8 @@
    - **全书时间跨度与节奏在大纲俯瞰层确立**：开书即定下全书与各卷时间跨度（用户未指定时按题材常理提案确认）；幕级规划与 `OutlineDryRun` 必须显式排布**连续事件簇 vs 跳时间节点**（直接产出结构化 `targetStoryTime`）、**平缓/蓄势/高潮/余韵波形**、**开篇切入与收尾方式**，以及由**剧情/阴谋/信息差驱动的视角切换（含平行时间缝隙插叙）**。单章 `Director` 仅负责拆分镜并落实既定坐标与时间，禁止无序压缩或擅自漂移时间线。
    - 状态变化（`StateDeltaSpec`）为大纲引擎一等公民。每一幕 `ArcPlan` 必须声明起止状态、核心 `requiredDeltas`、时间跨度预算、情绪波浪曲线与舞台轮换约束；幕长由变化量自动反推且硬封顶（`<= 12` 章）。
    - **每章必须至少推进 1 条不可逆状态变化或实质信息差**；`Verifier` 必须执行 `plannedDeltas` vs `observedDeltas` 对账，并对平行视角插叙做受控时间交叠放行。
-   - **复杂题材自适应进入多 Agent 对抗编剧室（`WRITERS_ROOM`）**：提案生成后由纯代码 `evaluateBlueprintComplexity` 做复杂度分诊（群像 >=12 人、多方阴谋+公平误导、硬规则/全员技能物品配置等），并允许人类作者或 `SimulatedAuthorAgent` 显式覆盖。重立项进入最多 2 轮封闭对抗（`Showrunner` 单写者写《真相圣经》→ 并行隔离的势力军师挑刺 + **绝不看底牌**的盲测侦探验证“误导生效 + 公平可推” → 单写者修订定稿 → 按槽位批量扩员完整 `character_loadout`），严禁无边界自由群聊。
-   - 题材节拍模板（内置 `romance_v1` 与通用群像/武侠/智斗包 `general_ensemble_v1`，支持按种子自动路由）与动态 `Facet` 保持内核题材无关，具体道具/环境意象严禁写进 `StyleDNA` / `styleGuide`，必须纳入 `MotifBudget` 做冷却管理；大纲校验与冷却计算统一收口在纯函数模块 `src/outline/`（仅依赖 `src/domain/`）。
+   - **按工作流需求自适应进入多 Agent 对抗编剧室（`WRITERS_ROOM`）**：提案生成后以作者显式结构化约束 + System One 工作流分诊决定所需能力（`narrativeFocus`、规则圣经、公平推理、逐角色配置、长程成长审计、多方势力红队），禁止再用人数、章数或题材关键词正则分数直接判定群像和复杂立项；只有公平推理/盲测或独立多方红队需求才进入完整编剧室，单主角长程成长使用 `solo_progression_v1 + light + 对应确定性门禁`。分诊结果持久化并允许人类作者或 `SimulatedAuthorAgent` 显式覆盖。重立项进入最多 2 轮封闭对抗（`Showrunner` 单写者写《真相圣经》→ 并行隔离的势力军师挑刺 + **绝不看底牌**的盲测侦探验证“误导生效 + 公平可推” → 单写者修订定稿 → 按槽位批量扩员完整 `character_loadout`），严禁无边界自由群聊。
+   - 题材节拍模板（内置 `romance_v1`、通用单主角成长包 `solo_progression_v1`、通用群像/武侠/智斗包 `general_ensemble_v1`，支持 System One 工作流路由）与动态 `Facet` 保持内核题材无关，具体道具/环境意象严禁写进 `StyleDNA` / `styleGuide`，必须纳入 `MotifBudget` 做冷却管理；大纲校验与冷却计算统一收口在纯函数模块 `src/outline/`（仅依赖 `src/domain/`）。
 4. **宏观大纲坚持“远粗近细”与滚动预演**：
    - `book_roadmap` 仅定母题、全书时间盘子与远期阶段方向（百分比脊柱 + 时间预算），`volume_plans` / `arc_plans` 只细化当前及近期幕，严禁在开书前写死数百章后的细纲。
    - 跨入尚未预演的新幕前，自动执行**滚动 `OutlineDryRun`（Rolling Dry-Run）**排好该幕的节拍、时间跳步与视角分布；一旦检测到实际耗时或剧情节奏偏离原定时间/卷预算，**立即锁定创作（`BLUEPRINT_LOCKED`）并拉起 `blueprint_runs(mode: "amendment")` 进入设定讨论/变轨重审节点**（在无人值守模式下同样由 `SimulatedAuthorAgent` 参与讨论并裁决改大纲、圆谎过渡或受控回滚）。

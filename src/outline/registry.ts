@@ -67,6 +67,7 @@ export function createInitialOutlineRegistry(
     },
     revealTopics: [],
     setpieces: [],
+    keyEvents: [],
     allowedActionTags: [...DEFAULT_CONTROLLED_ACTION_TAGS],
     allowedConflictTypes: conflictTypes,
     updatedAtChapter: asOfChapter,
@@ -209,6 +210,7 @@ export function stampArcWithRegistry(
   options?: {
     preserveDeltaIds?: Set<string>;
     registeredFacetKeys?: Set<string>;
+    milestoneIds?: Set<string>;
   },
 ): { arc: ArcPlan; deltaIdMap: Map<string, string> } {
   const arcOrder = arc.arcOrder ?? allocateArcOrder(registry);
@@ -223,9 +225,16 @@ export function stampArcWithRegistry(
     (rawDelta) => {
       const d = sanitizeDeltaAgainstFacets(rawDelta, options?.registeredFacetKeys);
       const oldId = (d.id ?? "").trim();
+      const milestoneIds = new Set(d.fulfillsMilestoneIds ?? []);
+      if (oldId && options?.milestoneIds?.has(oldId)) {
+        milestoneIds.add(oldId);
+      }
+      const withMilestones = milestoneIds.size > 0
+        ? { ...d, fulfillsMilestoneIds: Array.from(milestoneIds) }
+        : d;
       if (oldId && preserve.has(oldId)) {
         deltaIdMap.set(oldId, oldId);
-        return d;
+        return withMilestones;
       }
       const canonicalId = allocateDeltaId(
         registry,
@@ -235,7 +244,7 @@ export function stampArcWithRegistry(
         deltaIdMap.set(oldId, canonicalId);
       }
       return {
-        ...d,
+        ...withMilestones,
         id: canonicalId,
       };
     },
@@ -342,6 +351,14 @@ export function normalizeDraftWithOutlineRegistry(
   const registeredFacetKeys = new Set<string>(
     (draft.facetRegistry ?? []).map((f) => f.facetKey),
   );
+  const milestoneIds = new Set<string>([
+    ...draft.bookRoadmap.phases.flatMap((p) =>
+      (p.milestoneDeltas ?? []).map((d) => d.id),
+    ),
+    ...draft.volumePlans.flatMap((v) =>
+      (v.milestoneDeltas ?? []).map((d) => d.id),
+    ),
+  ]);
 
   draft.arcPlans = draft.arcPlans.map((arc) => {
     if (draft.effectiveFromChapter > 0 && arc.chapterRange[1] < draft.effectiveFromChapter) {
@@ -354,7 +371,7 @@ export function normalizeDraftWithOutlineRegistry(
       registry,
       arc,
       nextIdx,
-      { preserveDeltaIds, registeredFacetKeys },
+      { preserveDeltaIds, registeredFacetKeys, milestoneIds },
     );
     arcIdMap.set(oldArcId, stamped.arcId);
     for (const [k, v] of localDeltaMap.entries()) {
@@ -379,9 +396,12 @@ export function bindCardsToOutlineRegistry(
   targetArcs: ArcPlan[],
   registry: OutlineRegistry,
 ): ChapterOutlineCard[] {
-  const knownArcDeltaIds = new Set<string>(
-    targetArcs.flatMap((a) => (a.requiredDeltas ?? []).map((d) => d.id)),
+  const arcDeltaById = new Map<string, StateDeltaSpec>(
+    targetArcs.flatMap((a) =>
+      (a.requiredDeltas ?? []).map((d) => [d.id, d] as const),
+    ),
   );
+  const knownArcDeltaIds = new Set<string>(arcDeltaById.keys());
   const arcByChapter = (ch: number): ArcPlan | undefined =>
     targetArcs.find(
       (a) => ch >= a.chapterRange[0] && ch <= a.chapterRange[1],
@@ -395,7 +415,13 @@ export function bindCardsToOutlineRegistry(
     const boundDeltas = (card.plannedDeltas ?? []).map((d) => {
       const trimmedId = (d.id ?? "").trim();
       if (knownArcDeltaIds.has(trimmedId)) {
-        return d;
+        const arcDelta = arcDeltaById.get(trimmedId);
+        return {
+          ...d,
+          ...(arcDelta?.fulfillsMilestoneIds?.length
+            ? { fulfillsMilestoneIds: arcDelta.fulfillsMilestoneIds }
+            : {}),
+        };
       }
       // If model explicitly tagged NEW_LOCAL or invented a non-matching local bridge delta, allocate host ID
       const canonicalId =
@@ -422,6 +448,22 @@ export function bindCardsToOutlineRegistry(
           card.chapterNumber,
         )
       : undefined;
+
+    if (card.keyEventKey?.trim()) {
+      registry.keyEvents ??= [];
+      if (
+        !registry.keyEvents.some(
+          (event) =>
+            event.eventKey === card.keyEventKey &&
+            event.chapterNumber === card.chapterNumber,
+        )
+      ) {
+        registry.keyEvents.push({
+          eventKey: card.keyEventKey.trim(),
+          chapterNumber: card.chapterNumber,
+        });
+      }
+    }
 
     return {
       ...card,

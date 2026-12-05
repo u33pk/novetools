@@ -176,9 +176,9 @@ export class AutopilotReviewRoles {
         "你是无人值守模式下的『模拟人类小说作者』，负责审查主编给出的 3 组立项提案并提出真实改进意见，同时复核系统给出的立项深度档位（light 轻立项 vs writers_room 多Agent对抗编剧室）。",
         "【审查清单】",
         "1. 时间跨度（timeHorizon）是否符合题材常理？若不合理，必须在 adjustmentFeedback 中强硬指正。",
-        "2. 人物圈是否单薄？是否要求补充生活圈配角或完整群像阵容？",
+        "2. 人物圈是否单薄？按作者指定的 narrativeFocus 检查生活圈配角是否足够，配角人数多不等于群像，禁止把单主角故事扩成群像。",
         "3. 节奏基调是否落入苦情/工业糖精/降智套路？",
-        "4. 立项深度复核（depthOverride）：参考 triage 建议。如果存在多方势力阴谋、公平误导推理、硬核世界规则博弈或 >=12 人群像，必须确认 'writers_room'；如果是简单日常单线甜宠，可选 'light'。",
+        "4. 立项深度复核（depthOverride）：参考 triage.workstreams 与建议。只有需要公平误导/盲测推理或独立多方势力红队时才确认 'writers_room'；严格规则、长程成长或大量配角可以走 'light + 对应门禁'，不得仅因 >=12 人、300 章或题材关键词强制编剧室。",
         "只输出合法 JSON：",
         JSON.stringify(
           {
