@@ -134,36 +134,6 @@ const COMMON_STOP_NGRAMS = new Set([
   "录音间",
 ]);
 
-function extractChineseMonth(hint?: string): number | undefined {
-  if (!hint) return undefined;
-  const numMatch = /(\d{1,2})\s*月/.exec(hint);
-  if (numMatch) {
-    const m = Number(numMatch[1]);
-    if (m >= 1 && m <= 12) return m;
-  }
-  const map: Record<string, number> = {
-    正: 1,
-    一: 1,
-    二: 2,
-    三: 3,
-    四: 4,
-    五: 5,
-    六: 6,
-    七: 7,
-    八: 8,
-    九: 9,
-    十: 10,
-    十一: 11,
-    十二: 12,
-    腊: 12,
-  };
-  const cnMatch = /(十二|十一|[正一二三四五六七八九十腊])月/.exec(hint);
-  if (cnMatch && cnMatch[1] && map[cnMatch[1]]) {
-    return map[cnMatch[1]];
-  }
-  return undefined;
-}
-
 function monthForwardGap(prevMonth: number, nextMonth: number): number {
   const diff = nextMonth - prevMonth;
   return diff >= 0 ? diff : diff + 12;
@@ -382,8 +352,8 @@ export function evaluateBookDeterministicMetrics(
           }
         }
 
-        const prevMonth = extractChineseMonth(prev.storyTime?.calendarHint);
-        const currMonth = extractChineseMonth(ch.storyTime?.calendarHint);
+        const prevMonth = prev.storyTime?.calendarMonth;
+        const currMonth = ch.storyTime?.calendarMonth;
         if (prevMonth !== undefined && currMonth !== undefined) {
           const mGap = monthForwardGap(prevMonth, currMonth);
           if (dayGap <= 5 && mGap >= 2 && mGap <= 10) {
@@ -631,11 +601,7 @@ export function evaluateBookDeterministicMetrics(
   // Aftershock coverage: major death/betrayal/collapse events (weight >= 3) followed by aftermath within 1-2 chapters
   const allEvents = store.listTimelineEvents([1, chapters[chapters.length - 1]!.chapterNumber]);
   const majorShockEvents = allEvents.filter(
-    (ev) =>
-      ev.weight >= 3 &&
-      /(?:身死|死亡|阵亡|殉|伏诛|击杀|出局|回收|背叛|陷害|崩塌|决裂|败露|重伤|误杀)/.test(
-        ev.summary,
-      ),
+    (ev) => ev.weight >= 3 && ev.shockType !== undefined && ev.shockType !== "none",
   );
   let metabolizedWithin2Count = 0;
   let totalLag = 0;
@@ -678,8 +644,7 @@ export function evaluateBookDeterministicMetrics(
         u.chapter > firstConfirmedCh &&
         (u.revealStageAfter === "noticed" ||
           u.revealStageAfter === "interpreted" ||
-          u.revealStageAfter === "confirmed" ||
-          /(?:再次|重新|公审|再度揭穿|重新验证)/.test(u.note))
+          u.revealStageAfter === "confirmed")
       ) {
         confirmedRevealReplayHits += 1;
       }
@@ -696,14 +661,7 @@ export function evaluateBookDeterministicMetrics(
       const deepCard = profile?.characterCards?.find(
         (c) => c.entityId === e.id || c.name === e.canonicalName,
       );
-      const explicitGender =
-        deepCard?.gender ??
-        e.gender ??
-        (e.briefCard.includes("[男]")
-          ? "male"
-          : e.briefCard.includes("[女]")
-            ? "female"
-            : undefined);
+      const explicitGender = deepCard?.gender ?? e.gender;
       return explicitGender === "male" || explicitGender === "female"
         ? { name: e.canonicalName, gender: explicitGender as "male" | "female" }
         : undefined;

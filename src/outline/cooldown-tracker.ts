@@ -140,18 +140,6 @@ export function computeRuntimeOutlineGuards(options: {
       if (cooldown !== undefined && gap < cooldown) {
         bannedActions.add(`${normalized} (Ch.${digest.chapterNumber}已用，冷却${cooldown}章)`);
       }
-      if (
-        (rawTag.includes("签") || rawTag.includes("协议")) &&
-        gap < DEFAULT_ACTION_COOLDOWNS.SIGN_AGREEMENT!
-      ) {
-        bannedActions.add(`SIGN_AGREEMENT (Ch.${digest.chapterNumber}刚签署协议，禁止连续签约)`);
-      }
-      if (
-        (rawTag.includes("推门") || rawTag.includes("搅局") || rawTag.includes("闯入")) &&
-        gap < DEFAULT_ACTION_COOLDOWNS.THIRD_PARTY_INTRUSION!
-      ) {
-        bannedActions.add(`THIRD_PARTY_INTRUSION (Ch.${digest.chapterNumber}刚反派打断)`);
-      }
     }
   }
 

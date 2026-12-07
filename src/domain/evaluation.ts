@@ -63,6 +63,9 @@ export interface CanonicalDetailLock {
   subjectEntityId?: string;
   subjectName: string;
   category: CanonicalDetailLockCategory;
+  /** Optional canonical field/value pair for deterministic consumers; free text remains display-only. */
+  facetKey?: string;
+  facetValue?: string;
   /** Objective, source-verifiable physical fact; never a style judgement or repair instruction. */
   detailFact: string;
   /** Exact prose evidence establishing this fact. Required for newly extracted locks. */

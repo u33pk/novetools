@@ -37,6 +37,7 @@ import type {
   NextArcSteeringPatch,
   NarrativeObligation,
   OutlineLookaheadCandidateRecord,
+  OutlineProjectionState,
   OutlineRegistry,
   QualityEcgPoint,
   TemporalFactRecord,
@@ -347,6 +348,14 @@ export class NovelSqliteStore {
       .run(key, JSON.stringify(value), chapter, Date.now());
   }
 
+  getOutlineProjectionState(): OutlineProjectionState | undefined {
+    return this.getSingleton<OutlineProjectionState>("accepted_outline_projection");
+  }
+
+  saveOutlineProjectionState(state: OutlineProjectionState): void {
+    this.setSingleton("accepted_outline_projection", state, state.updatedAtChapter);
+  }
+
   getConstitution(): ConstitutionRecord | undefined {
     return this.getSingleton<ConstitutionRecord>("constitution");
   }
@@ -391,10 +400,7 @@ export class NovelSqliteStore {
 
   private isObjectiveDetailFact(text: string): boolean {
     const clean = text.trim();
-    if (clean.length < 4 || clean.length > 180) return false;
-    return !/(?:复读|套话|打卡|台词维度|扁平|明喻|修辞|文风|审美|机械动作|高频|用力过猛|悬念蒸发|烂尾|情感支付|叙事效率|同构拖延)/.test(
-      clean,
-    );
+    return clean.length >= 4 && clean.length <= 180;
   }
 
   private normalizeEvidenceText(text: string): string {
@@ -754,6 +760,13 @@ export class NovelSqliteStore {
   // ==========================================================================
 
   getLatestCommittedChapterNumber(): number {
+    const projection = this.getOutlineProjectionState();
+    if (projection) {
+      return projection.chapters.reduce(
+        (max, record) => Math.max(max, record.chapter.chapterNumber),
+        0,
+      );
+    }
     const row = this.db
       .prepare("SELECT MAX(chapter_number) AS max_ch FROM chapters")
       .get() as { max_ch: number | null } | undefined;
@@ -761,6 +774,11 @@ export class NovelSqliteStore {
   }
 
   getChapter(chapterNumber: number): ChapterRecord | undefined {
+    const projected = this.getOutlineProjectionState()?.chapters.find(
+      (record) => record.chapter.chapterNumber === chapterNumber,
+    );
+    if (projected) return projected.chapter;
+    if (this.getOutlineProjectionState()) return undefined;
     const row = this.db
       .prepare("SELECT * FROM chapters WHERE chapter_number = ?")
       .get(chapterNumber) as Record<string, unknown> | undefined;
@@ -781,6 +799,11 @@ export class NovelSqliteStore {
 
   getRecentChapters(count: number, beforeOrAtChapter?: number): ChapterRecord[] {
     const maxCh = beforeOrAtChapter ?? this.getLatestCommittedChapterNumber();
+    if (this.getOutlineProjectionState()) {
+      return this.listChapters()
+        .filter((chapter) => chapter.chapterNumber <= maxCh)
+        .slice(-count);
+    }
     const rows = this.db
       .prepare(
         `SELECT chapter_number FROM chapters
@@ -795,6 +818,12 @@ export class NovelSqliteStore {
   }
 
   listChapters(): ChapterRecord[] {
+    const projection = this.getOutlineProjectionState();
+    if (projection) {
+      return projection.chapters
+        .map((record) => record.chapter)
+        .sort((left, right) => left.chapterNumber - right.chapterNumber);
+    }
     const rows = this.db
       .prepare("SELECT chapter_number FROM chapters ORDER BY chapter_number ASC")
       .all() as Array<{ chapter_number: number }>;
@@ -879,6 +908,16 @@ export class NovelSqliteStore {
   }
 
   listChapterDigests(chapterRange?: [number, number]): ChapterDigestRecord[] {
+    const projection = this.getOutlineProjectionState();
+    if (projection) {
+      return projection.chapters
+        .map((record) => record.digest)
+        .filter((digest) =>
+          chapterRange
+            ? digest.chapterNumber >= chapterRange[0] && digest.chapterNumber <= chapterRange[1]
+            : true,
+        );
+    }
     const rows = chapterRange
       ? (this.db
           .prepare(
@@ -941,7 +980,10 @@ export class NovelSqliteStore {
     const row = this.db
       .prepare("SELECT * FROM entities WHERE id = ?")
       .get(id) as Record<string, unknown> | undefined;
-    return row ? this.mapEntityRow(row) : undefined;
+    if (!row) return undefined;
+    const entity = this.mapEntityRow(row);
+    const projectedLifecycle = this.getOutlineProjectionState()?.entityLifecycleById[id];
+    return projectedLifecycle ? { ...entity, lifecycle: projectedLifecycle } : entity;
   }
 
   findEntityByIdOrName(query: string): EntityRecord | undefined {
@@ -961,21 +1003,19 @@ export class NovelSqliteStore {
     type?: EntityRecord["type"];
     lifecycle?: EntityRecord["lifecycle"];
   }): EntityRecord[] {
-    const clauses: string[] = [];
-    const params: Array<string | number> = [];
-    if (filter?.type) {
-      clauses.push("type = ?");
-      params.push(filter.type);
-    }
-    if (filter?.lifecycle) {
-      clauses.push("lifecycle = ?");
-      params.push(filter.lifecycle);
-    }
-    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
     const rows = this.db
-      .prepare(`SELECT * FROM entities ${where} ORDER BY first_seen_chapter ASC, id ASC`)
-      .all(...params) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapEntityRow(r));
+      .prepare(
+        `SELECT * FROM entities ${filter?.type ? "WHERE type = ?" : ""} ORDER BY first_seen_chapter ASC, id ASC`,
+      )
+      .all(...(filter?.type ? [filter.type] : [])) as Array<Record<string, unknown>>;
+    const lifecycleOverrides = this.getOutlineProjectionState()?.entityLifecycleById ?? {};
+    return rows
+      .map((row) => this.mapEntityRow(row))
+      .map((entity) => ({
+        ...entity,
+        lifecycle: lifecycleOverrides[entity.id] ?? entity.lifecycle,
+      }))
+      .filter((entity) => !filter?.lifecycle || entity.lifecycle === filter.lifecycle);
   }
 
   listTemporalFacts(filter?: {
@@ -983,7 +1023,23 @@ export class NovelSqliteStore {
     predicate?: string;
     atChapter?: number;
     includeHistorical?: boolean;
+    source?: "canon" | "projection";
   }): TemporalFactRecord[] {
+    const projection = filter?.source === "canon"
+      ? undefined
+      : this.getOutlineProjectionState();
+    if (projection) {
+      return projection.facts
+        .filter((fact) => !filter?.subjectId || fact.subjectId === filter.subjectId)
+        .filter((fact) => !filter?.predicate || fact.predicate === filter.predicate)
+        .filter((fact) =>
+          filter?.atChapter !== undefined
+            ? fact.validFromChapter <= filter.atChapter &&
+              (fact.validToChapter === null || fact.validToChapter > filter.atChapter)
+            : filter?.includeHistorical || fact.validToChapter === null,
+        )
+        .sort((left, right) => left.validFromChapter - right.validFromChapter || left.id.localeCompare(right.id));
+    }
     const clauses: string[] = [];
     const params: Array<string | number> = [];
     if (filter?.subjectId) {
@@ -1029,14 +1085,18 @@ export class NovelSqliteStore {
   listForeshadowing(filter?: {
     status?: ForeshadowingRecord["status"];
     priority?: ForeshadowingRecord["priority"];
+    source?: "canon" | "projection";
   }): ForeshadowingRecord[] {
+    const projection = filter?.source === "canon"
+      ? undefined
+      : this.getOutlineProjectionState();
     const clauses: string[] = [];
     const params: string[] = [];
-    if (filter?.status) {
+    if (filter?.status && !projection) {
       clauses.push("status = ?");
       params.push(filter.status);
     }
-    if (filter?.priority) {
+    if (filter?.priority && !projection) {
       clauses.push("priority = ?");
       params.push(filter.priority);
     }
@@ -1046,7 +1106,7 @@ export class NovelSqliteStore {
         `SELECT * FROM foreshadowing_ledger ${where} ORDER BY planted_chapter ASC, id ASC`,
       )
       .all(...params) as Array<Record<string, unknown>>;
-    return rows.map((row) => ({
+    const records = rows.map((row) => ({
       id: String(row.id),
       title: String(row.title),
       type: row.type as ForeshadowingRecord["type"],
@@ -1069,10 +1129,30 @@ export class NovelSqliteStore {
       status: row.status as ForeshadowingRecord["status"],
       priority: row.priority as ForeshadowingRecord["priority"],
       updates: JSON.parse(String(row.updates_json)),
-    }));
+    })) as ForeshadowingRecord[];
+    if (projection) {
+      const byId = new Map(records.map((record) => [record.id, record] as const));
+      for (const [id, override] of Object.entries(projection.foreshadowingById)) {
+        byId.set(id, override);
+      }
+      return Array.from(byId.values())
+        .filter((record) => !filter?.status || record.status === filter.status)
+        .filter((record) => !filter?.priority || record.priority === filter.priority)
+        .sort((left, right) => left.plantedChapter - right.plantedChapter || left.id.localeCompare(right.id));
+    }
+    return records;
   }
 
   listTimelineEvents(chapterRange?: [number, number]): TimelineEventRecord[] {
+    const projection = this.getOutlineProjectionState();
+    if (projection) {
+      return projection.chapters
+        .flatMap((record) => record.timelineEvents)
+        .filter((event) =>
+          chapterRange ? event.chapter >= chapterRange[0] && event.chapter <= chapterRange[1] : true,
+        )
+        .sort((left, right) => left.chapter - right.chapter || left.id.localeCompare(right.id));
+    }
     const rows = chapterRange
       ? (this.db
           .prepare(

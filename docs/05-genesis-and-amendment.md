@@ -57,7 +57,8 @@
 ```text
 [INIT] (mode: "genesis" | "amendment" | "inter_volume_genesis" | "arc_planning", triggerSource: "author" | "editor" | "escalated_human" | "time_budget_drift" | "arc_reconciliation_drift", interactionMode: "proposal_first" | "autopilot_test" | "guided", baseChapter: 0 | N)
    │
-   ├── arc_planning (卷内滚幕) ──► [PLANNING_ARC] ──► [SLOT_GATING] ──► [DRY_RUNNING_OUTLINE] ──► [COMMITTING_BLUEPRINT] ──► [COMMITTED]
+   ├── arc_planning (卷内滚幕) ──► [PLANNING_ARC] ──► [SLOT_GATING] ──► [DRY_RUNNING_OUTLINE] ──► [AUDITING_OUTLINE_SEMANTICS] ──► [COMMITTING_BLUEPRINT] ──► [COMMITTED]
+   │                                      └─ 结构/语义修复总计最多 3 轮，未解决则 [NEEDS_HUMAN]，禁止带病落库
    │
    ├── guided / amendment ───────► [IDEATING] (多轮深度追问 -> AuthorIntentDelta)
    │                                  │
@@ -76,6 +77,9 @@
                                           │
                                           ▼
                                       [DRY_RUNNING_OUTLINE] ★ 展开近端幕章卡（含时间跳步/连续簇/节奏波形/视角插叙）+ OutlineDryRunChecker 硬检
+                                          │
+                                          ▼
+                                      [AUDITING_OUTLINE_SEMANTICS] ★ 语义归一 + 逐章状态投影 + 独立证据审计；未解决 warning 进 NEEDS_HUMAN，override 仅留痕处理当前 warning fingerprint
                                           │
                                           ▼
                                       [CRYSTALLIZING] (编译正式结构化草案)

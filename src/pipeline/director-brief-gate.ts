@@ -48,25 +48,18 @@ const VALID_ACTIONS = new Set([
 ]);
 const VALID_MODES = new Set(["close_up", "selective", "skeletal", "ellipsis"]);
 
+const BODY_FACETS: Record<string, { side: "left" | "right"; facet: string }> = {
+  right_hand_back: { side: "right", facet: "right_hand_back" },
+  left_hand_back: { side: "left", facet: "left_hand_back" },
+  right_hand: { side: "right", facet: "right_hand" },
+  left_hand: { side: "left", facet: "left_hand" },
+};
+
 function bodyFacet(value: string | undefined): {
   side?: "left" | "right";
   facet?: string;
 } {
-  const normalized = (value ?? "").toLowerCase().replace(/[\s_-]/g, "");
-  if (!normalized) return {};
-  if (/右手背|rightbackhand|righthandback|backofrighthand/.test(normalized)) {
-    return { side: "right", facet: "right_hand_back" };
-  }
-  if (/左手背|leftbackhand|lefthandback|backoflefthand/.test(normalized)) {
-    return { side: "left", facet: "left_hand_back" };
-  }
-  if (/右手(?!背)|righthand/.test(normalized)) {
-    return { side: "right", facet: "right_hand" };
-  }
-  if (/左手(?!背)|lefthand/.test(normalized)) {
-    return { side: "left", facet: "left_hand" };
-  }
-  return {};
+  return value ? (BODY_FACETS[value] ?? {}) : {};
 }
 
 function hasActionableViolations(report: BriefGateReport): boolean {
@@ -692,8 +685,14 @@ function validateAction(args: {
       if (lock.subjectEntityId && lock.subjectEntityId !== action.targetId) continue;
       if (!lock.subjectEntityId && targetName && lock.subjectName !== targetName) continue;
       if (!lock.subjectEntityId && !targetName && lock.subjectName !== action.targetId) continue;
-      const expected = bodyFacet(lock.detailFact);
-      if (actual.side && expected.side && actual.side !== expected.side) {
+      const expected =
+        lock.facetKey === "body_facet" ? bodyFacet(lock.facetValue) : {};
+      const expectedSide =
+        lock.facetKey === "body_side" &&
+        (lock.facetValue === "left" || lock.facetValue === "right")
+          ? lock.facetValue
+          : expected.side;
+      if (actual.side && expectedSide && actual.side !== expectedSide) {
         add(
           "BODY_FACET_CONFLICT",
           "blocker",

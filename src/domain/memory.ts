@@ -46,6 +46,8 @@ export interface TimeSpanBudget {
   expectedEndDay: number;
   startCalendarLabel: string;
   endCalendarLabel: string;
+  startCalendarMonth?: number;
+  endCalendarMonth?: number;
   rationale?: string;
 }
 
@@ -171,6 +173,67 @@ export type StateDeltaDimension =
 
 export type DeltaIrreversibility = "irreversible" | "elastic" | "info_shift";
 
+export type KnowledgeLifecycleStage =
+  | "unknown"
+  | "aware"
+  | "suspected"
+  | "believed"
+  | "confirmed"
+  | "refuted";
+
+export type PlanningEventPresentation = "onscreen" | "reported_offscreen";
+
+export interface PlanningEventSpec {
+  eventKey: string;
+  actorIds: string[];
+  summary: string;
+  stageId?: string;
+  presentation: PlanningEventPresentation;
+  witnessOrReporterIds?: string[];
+  sourceEventKeys?: string[];
+  shockType?: TimelineShockType;
+}
+
+export interface RevealCharacterProgress {
+  entityId: string;
+  stageAfter: RevealLifecycleStage;
+  sourceEventKey?: string;
+}
+
+export interface RevealProgressUpdate {
+  topicKey: string;
+  readerStageAfter?: RevealLifecycleStage;
+  characterProgress?: RevealCharacterProgress[];
+  sourceEventKeys?: string[];
+}
+
+export interface PlanningActorDecisionOption {
+  optionKey: string;
+  summary: string;
+  expectedCost?: string;
+  expectedPayoff?: string;
+}
+
+export interface PlanningActorDecision {
+  actorId: string;
+  goal: string;
+  knownTrackKeys: string[];
+  options: PlanningActorDecisionOption[];
+  selectedOptionKey: string;
+  constraints: string[];
+  rationale: string;
+  resultEventKey: string;
+}
+
+export interface KeyEventRealization {
+  functionKeys: string[];
+  participantIds: string[];
+  inputTrackKeys: string[];
+  outputTrackKeys: string[];
+  causalEventKeys: string[];
+  targetDeltaIds: string[];
+}
+
 export interface StateDeltaSpec {
   id: string;
   dimension: StateDeltaDimension;
@@ -181,6 +244,10 @@ export interface StateDeltaSpec {
   toState: string;
   irreversibility: DeltaIrreversibility;
   costOrTrigger: string;
+  trackKey?: string;
+  fromStateKey?: string;
+  toStateKey?: string;
+  causedByEventKeys?: string[];
   source?: ProvenanceTag;
   /** Roadmap/Volume milestone IDs fulfilled by this independently identified arc delta. */
   fulfillsMilestoneIds?: string[];
@@ -288,6 +355,8 @@ export interface NarrativeKeyEventPolicy {
   requiredMilestoneId?: string;
   requiredDeltaId?: string;
   requiredConflictTypes?: string[];
+  /** Book-defined semantic functions the scene must causally realize, not merely name. */
+  requiredSceneFunctions?: string[];
   requiredDeltaTarget?: {
     dimension: StateDeltaDimension;
     facetKey?: string;
@@ -449,6 +518,12 @@ export interface ChapterOutlineCard {
   revealTopicKey?: string;
   /** Book-defined key event governed by NarrativeKeyEventPolicy. */
   keyEventKey?: string;
+  planningEvents?: PlanningEventSpec[];
+  revealUpdates?: RevealProgressUpdate[];
+  actorDecisions?: PlanningActorDecision[];
+  keyEventRealization?: KeyEventRealization;
+  /** Structured shock marker used for sequel scheduling; summaries are never scanned for it. */
+  shockType?: TimelineShockType;
   /** Explicit flag indicating a key character dilemma/turning point warranting P2 CharacterChoiceSimulation */
   requiresCharacterSim?: boolean;
   obligationIds?: string[];
@@ -481,6 +556,10 @@ export interface AuthorProfile {
   relationshipGraph?: RelationshipArcEdge[];
   stageCatalog?: StageLocationSpec[];
   keyEventPolicies?: NarrativeKeyEventPolicy[];
+  planningSemanticPolicy?: {
+    strict: boolean;
+    allowHumanOverride: boolean;
+  };
   motifBudget?: MotifBudgetItem[];
   detailBank?: string[];
   narrativeSpine?: NarrativeSpine;
@@ -499,6 +578,7 @@ export interface StatePredicateAssertion {
 }
 
 export interface ArcReconciliationReport {
+  evidenceBasis?: "observed" | "projected";
   arcId: string;
   volumeNumber: number;
   chapterRange: [number, number];
@@ -520,6 +600,7 @@ export interface ArcReconciliationReport {
 }
 
 export interface VolumeReconciliationReport {
+  evidenceBasis?: "observed" | "projected";
   volumeNumber: number;
   chapterRange: [number, number];
   plannedDeltaCount: number;
@@ -541,6 +622,28 @@ export interface VolumeReconciliationReport {
   createdAt: number;
 }
 
+export interface ProjectedStateDelta extends ObservedStateDelta {
+  basis: "outline_projection";
+}
+
+export interface OutlineProjectionChapterRecord {
+  runId: string;
+  chapter: ChapterRecord;
+  digest: ChapterDigestRecord;
+  projectedDeltas: ProjectedStateDelta[];
+  timelineEvents: TimelineEventRecord[];
+  createdAt: number;
+}
+
+export interface OutlineProjectionState {
+  mode: "outline_projection";
+  chapters: OutlineProjectionChapterRecord[];
+  facts: TemporalFactRecord[];
+  foreshadowingById: Record<string, ForeshadowingRecord>;
+  entityLifecycleById: Record<string, EntityLifecycle>;
+  updatedAtChapter: number;
+}
+
 export interface OutlineLookaheadCandidateRecord {
   runId: string;
   arcId: string;
@@ -549,6 +652,7 @@ export interface OutlineLookaheadCandidateRecord {
   sourceChapterHash?: string;
   cards: ChapterOutlineCard[];
   outlineRegistry: OutlineRegistry;
+  semanticAudit?: import("./pipeline.js").OutlineSemanticGateReport;
   createdAt: number;
 }
 
@@ -566,6 +670,12 @@ export interface OutlineRegistry {
     canonicalLabel: string;
     relatedForeshadowingIds: string[];
     status: "planned" | "confirmed" | "metabolized";
+    readerStage?: RevealLifecycleStage;
+    characterStages?: Record<string, {
+      stage: RevealLifecycleStage;
+      chapterNumber: number;
+      sourceEventKey?: string;
+    }>;
     confirmedChapter?: number;
   }>;
   setpieces: Array<{

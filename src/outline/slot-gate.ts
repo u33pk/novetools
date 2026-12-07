@@ -41,7 +41,7 @@ export function evaluateGenesisSlotGate(
   const maxChaptersPerArc = options?.maxChaptersPerArc ?? 12;
   const minCastCount = Math.max(6, options?.minCastCount ?? 6);
   const tplIdEarly =
-    options?.templateId ?? profile.templateId ?? draft.bookRoadmap.templateId ?? "romance_v1";
+    options?.templateId ?? profile.templateId ?? draft.bookRoadmap.templateId;
   const templateEarly = getGenreBeatTemplate(tplIdEarly);
   const stagePolicy: StageRotationPolicy =
     options?.stagePolicy ??
@@ -220,7 +220,7 @@ export function evaluateGenesisSlotGate(
 
   // 6. Genre beat template binding & Volume 1 spine
   const tplId =
-    options?.templateId ?? profile.templateId ?? draft.bookRoadmap.templateId ?? "romance_v1";
+    options?.templateId ?? profile.templateId ?? draft.bookRoadmap.templateId;
   const template = getGenreBeatTemplate(tplId);
   const facetKeys = new Set(draft.facetRegistry.map((f) => f.facetKey));
   const missingTemplateFacets = template.requiredFacetSeeds
@@ -240,33 +240,6 @@ export function evaluateGenesisSlotGate(
       ? `已注入全部必需 Facet 与第 1 卷脊柱节拍 (${spine!.spineBeats.length} 节点)`
       : `缺失模板 Facet [${missingTemplateFacets.join(", ")}] 或第 1 卷脊柱节拍`,
   });
-
-function parseArcCalendarMonth(label?: string): number | undefined {
-  if (!label) return undefined;
-  const num = /(\d{1,2})\s*月/.exec(label);
-  if (num) {
-    const m = Number(num[1]);
-    if (m >= 1 && m <= 12) return m;
-  }
-  const map: Record<string, number> = {
-    正: 1,
-    一: 1,
-    二: 2,
-    三: 3,
-    四: 4,
-    五: 5,
-    六: 6,
-    七: 7,
-    八: 8,
-    九: 9,
-    十: 10,
-    十一: 11,
-    十二: 12,
-    腊: 12,
-  };
-  const cn = /(十二|十一|[正一二三四五六七八九十腊])月/.exec(label);
-  return cn && cn[1] ? map[cn[1]] : undefined;
-}
 
   // 7. Arc 1..2 StateDelta budgets, timeSpanBudget & span <= maxChaptersPerArc
   const firstTwoArcs = draft.arcPlans.slice(0, 2);
@@ -293,8 +266,8 @@ function parseArcCalendarMonth(label?: string): number | undefined {
     const dayGap =
       currArc.timeSpanBudget.expectedStartDay -
       prevArc.timeSpanBudget.expectedEndDay;
-    const pm = parseArcCalendarMonth(prevArc.timeSpanBudget.endCalendarLabel);
-    const cm = parseArcCalendarMonth(currArc.timeSpanBudget.startCalendarLabel);
+    const pm = prevArc.timeSpanBudget.endCalendarMonth;
+    const cm = currArc.timeSpanBudget.startCalendarMonth;
     if (pm !== undefined && cm !== undefined) {
       const mGap = cm >= pm ? cm - pm : cm - pm + 12;
       if (dayGap <= 5 && mGap >= 2 && mGap <= 10) {

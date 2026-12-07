@@ -190,3 +190,16 @@ T-04 v2 实测确认：字面冷却会被换皮绕过，局部自由润色会制
 - `PlanningCanonSnapshot` 按当前相关性和新鲜度编译，所有数组有界，最终 Token 超预算直接阻断；Lookahead 仅写隔离候选，源章节 hash 变化即失效。
 - 复杂度正则评分退役，改为 System One 工作流分诊与通用 `solo_progression_v1`；完整对抗编剧室只服务公平推理和多方红队需求。
 - 通用有序成长、关键事件、地图发现/通行、全书里程碑审计与独立语义审计已接入。T-07 仅作为书级数据验证这些能力，不使用专属代码分支或 Skill。
+
+
+---
+
+## 十二、规划语义结构化与 System One 边界（v8.3）
+
+System One 在规划链中只承担两类工作：把换词的新旧主题映射到候选 ID，以及输出风险信号供独立 auditor 分流。概率本身不是事实，也不是 PASS；无法归一或低置信时进入复核。
+
+代码负责状态外键、知识/相遇历史、读者/人物揭示生命周期、结构时间、候选 hash 与提交策略。独立 auditor 负责关键事件功能、人物决策依据、状态连续和揭示重播，并必须给出章号、字段路径与证据；格式非法或路径越界的问题按 blocker 处理，不能静默丢弃。
+
+正则继续服务 JSON/ID/引文/标点/客观文本统计，但不再决定题材、生死、揭示、关系、动作和道具事实。旧时间文本只在 `legacy-time.ts` 迁移边界解析。
+
+开书、跨卷、滚幕与 Lookahead 共享 `outline-candidate-gate`。所有已知 blocker/warning 默认阻断；人工 override 仅处理当前 warning fingerprint 并留痕。T-07 严格模式禁止 override，使用带 runId 的 `OutlineProjectionState`，最终 PASS 仅表示规划投影通过，不表示正文质量通过。

@@ -13,42 +13,31 @@ import { formatElapsedMinutesToChineseShichen } from "../memory/index.js";
 import { recommendSamplePointers } from "../quality/index.js";
 import { estimateTokens } from "../storage/index.js";
 
-/**
- * Strips transient weather/consumable prop anchors from static location cards so
- * returning to a location does not freeze the weather or props across 20 chapters.
- */
-export function sanitizeStaticLocationCard(text: string): string {
-  return text
-    .replace(/\*\*场景锚\*\*：[^\n]+/g, "")
-    .replace(/暴雨夜核心舞台：/g, "核心室内空间：")
-    .replace(/、?冰咖啡(水痕)?/g, "")
-    .replace(/外暴雨压城，?/g, "")
-    .trim();
-}
-
 const SENSORY_QUIRK_KEY_RE =
   /(?:sensoryquirk|quirk|mannerism|physicaltic|verbaltic|habit|visualsignature|tactile|tic)/i;
-const DESTROYED_STATE_RE =
-  /(?:已毁|损毁|踩碎|粉碎|粉末|烧毁|折断|破碎|报废|丢失|遗失|被夺|耗尽|destroyed|broken|shattered|lost)/i;
+const UNAVAILABLE_OBJECT_STATES = new Set([
+  "destroyed",
+  "lost",
+  "consumed",
+  "eliminated",
+]);
 
 function extractDestroyedPropTokens(
   facts: EntityTemporalView["activeFacts"],
 ): string[] {
-  const tokens: string[] = [];
-  for (const f of facts) {
-    const serialized =
-      typeof f.value === "string" ? f.value : JSON.stringify(f.value);
-    const quote = f.provenance?.evidenceQuote ?? "";
-    if (DESTROYED_STATE_RE.test(serialized) || DESTROYED_STATE_RE.test(quote)) {
-      const m = /([\u4e00-\u9fa5]{2,8}?)(?:已毁|损毁|踩碎|粉碎|化作粉末|成粉末|烧毁|折断|破碎|报废|丢失|遗失|耗尽)/.exec(
-        `${serialized} ${quote}`,
-      );
-      if (m && m[1] && m[1].length >= 2) {
-        tokens.push(m[1]);
-      }
-    }
-  }
-  return Array.from(new Set(tokens));
+  return Array.from(
+    new Set(
+      facts
+        .filter(
+          (fact) =>
+            fact.predicate === "exists_status" &&
+            typeof fact.value === "string" &&
+            UNAVAILABLE_OBJECT_STATES.has(fact.value),
+        )
+        .map((fact) => fact.objectEntityId ?? fact.subjectId)
+        .filter(Boolean),
+    ),
+  );
 }
 
 function formatFactValueForWriter(
@@ -633,9 +622,7 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
       const isCoreCharacter =
         view.entity.type === "character" &&
         (view.entity.tier === "protagonist" || view.entity.tier === "major");
-      const briefCardText = isLoc
-        ? sanitizeStaticLocationCard(view.entity.briefCard)
-        : view.entity.briefCard;
+      const briefCardText = view.entity.briefCard.trim();
 
       const genderTag =
         (deepCard?.gender ?? view.entity.gender) === "male"
@@ -796,9 +783,7 @@ export function renderWriterContextPayload(params: WriterMemoRenderParams): {
         }`,
       );
       if (view.wikiPage && (isCoreCharacter || isLoc)) {
-        const rawWiki = isLoc
-          ? sanitizeStaticLocationCard(view.wikiPage.contentMarkdown)
-          : view.wikiPage.contentMarkdown;
+        const rawWiki = view.wikiPage.contentMarkdown;
         const compactedWiki = compactWikiForWriterContext(
           rawWiki,
           isLoc ? 120 : 280,

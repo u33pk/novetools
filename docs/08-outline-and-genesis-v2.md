@@ -763,3 +763,26 @@ export interface ConstitutionPatch {
 
 
 
+
+
+---
+
+### 12.11 语义正则退场、状态轨道与提交前验收（v8.3）
+
+本轮不再让自由长句或词表正则承担叙事事实判断。保留 ID/JSON/引文/标点与客观文本统计正则，但题材路由、揭示、生死、关系、动作和道具状态必须来自结构字段或 System One 候选归一；未知模板禁止回退 `romance_v1`，旧自由时间解析仅用于迁移。
+
+规划层级仍保持“全书 Roadmap → 当前卷 → 幕 → 章卡 → Director 分镜”，新增三类按需结构：
+
+1. `PlanningEventSpec + trackKey/fromStateKey/toStateKey/causedByEventKeys`：承重事件与状态轨道；知识、相遇历史、动态信任分别核验，幕外事件显式标注来源。同一 `dimension + subjectId + trackKey` 的 Delta 共享唯一 `objectId/facetKey`；后续章漏写目标实体时由宿主确定性继承，避免同一知识轨道被拆成多条。生成与局部修复提示附带按章压缩的“状态轨道全史”，要求从最近终点续写，不得用更早或更含糊的 `fromState` 重播既有揭示。
+2. 读者轨 + 人物轨揭示：同一主题可以在不同人物身上继续知情，但读者已确认的真相不得换词重播。
+3. `actorDecisions + keyEventRealization`：重要行动说明目标、当时知识、选项和约束；关键事件必须给功能因果链，不能只出现目标 Delta 或在触发文字里声明事件名。
+
+所有 genesis / inter_volume_genesis / arc_planning 候选统一经过 `src/pipeline/outline-candidate-gate.ts`，Lookahead 也复用同一验收：
+
+`候选归一 → 历史+当前逐章投影 → DryRun 与结构外键 → System One 风险扫描 → 独立六类语义审计 → 有界修复 / NEEDS_HUMAN`
+
+每次 Dry-Run 的结构与语义修复共享最多 3 次总预算，Lookahead 保持自身总预算；候选 cards hash 变化必须重审，storage 提交层最后校验。人工 override 只针对当前 warning fingerprint 留痕，blocker 不可豁免；T-07 严格模式不允许 override，审计不可用也不放行。
+
+纯规划压测使用 `OutlineProjectionState` 而非正式章节提交：`plannedDeltas` 只能形成 `projectedDeltas`，不得冒充 `observedDeltas` 或写入 `chapters/chapter_runs/temporal_facts`。projection 同样保存在 SQLite 并带每章 runId，供后续滚幕和对账只读使用；最终报告同时查询正式表，验证 projection 未污染正文 Canon。
+
+开书与跨卷仍预建前两幕，但只让首幕先提交；第二幕在正文执行前通过独立 `arc_planning` 生成，不再把两幕 16 章合并成一次门禁。章卡生成由宿主按最多 4 章小批调用，传递前批结尾与已分配 Delta ID，避免“两幕 16 章 + 全量事件/决策”单次长 JSON 截断。分批只控制输出长度，整幕拼齐后仍统一投影与审计；不得按单批审美选优拼接，也不得借分批增加修复预算。恢复时仅复用语义通过且 hash 一致的候选，`attempts` 按同一 blueprint run 累计，不能从旧断点绕过 warning 或重置为 1。Schema 前仅做明确字段别名、字符串到单元素数组与结构性缺省的确定性归一（`irreversibility` 按 dimension/facet 推导，`costOrTrigger` 取因果事件或本章摘要，缺失的节奏/时间/开场/收尾枚举取中性默认值），未知字段与无法推导的叙事内容仍拒绝；System One 主题归一每次最多 16 个并自动分批，超量不再误报为剧情错误。修复阶段只重排违规章及其必要连续上下文，未违规章卡保留并重新投影后续状态；只有无章号的幕级问题才重排整幕，禁止每轮把整幕全部重写而产生二次漂移。相邻章卡的显式换场且结构时间差大于零，可视为一条行程声明并核对耗时，不要求模型重复补写同一条连接；零耗时换场仍拦截。Delta/揭示可以引用唯一的历史规划事件，重复事件 ID 不能造成错接；关键事件功能链仍须在本章兑现。结构 blocker 仍先行拦截，少数可误报的软 warning（相邻冲突类型、决策知识命名空间、遗留关系链、人物揭示重复）交由独立 auditor 逐条裁决；只有证据证明是有效 callback、不同轨道、合法知识或产生新效果时才记录 `dismissedRuleIds`，其余 warning 继续修复，blocker 与结构缺失一律不得驳回。

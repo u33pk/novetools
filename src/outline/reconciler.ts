@@ -3,6 +3,7 @@ import type {
   ArcReconciliationReport,
   EntityRecord,
   ObservedStateDelta,
+  ProjectedStateDelta,
   StateDeltaSpec,
   StatePredicateAssertion,
   StoryTimeCoordinate,
@@ -110,17 +111,19 @@ export function isObservedDeltaFulfilled(
 /**
  * Pure deterministic arc-end reconciliation:
  * Compares an arc's planned `requiredDeltas` + `exitPredicates` + `timeSpanBudget`
- * against ONLY verified `observedDeltas` and live Canon `TemporalFactRecord`s.
+ * against verified observed deltas or explicitly labelled outline projections and active facts.
  */
 export function reconcileArcOutcome(input: {
   arc: ArcPlan;
-  observedDeltasInArc: ObservedStateDelta[];
+  observedDeltasInArc?: ObservedStateDelta[];
+  projectedDeltasInArc?: ProjectedStateDelta[];
   activeEntities: EntityRecord[];
   activeFacts: TemporalFactRecord[];
   latestStoryTime?: StoryTimeCoordinate;
   timeBudgetHardDrift?: boolean;
   reconciledAtChapter: number;
 }): ArcReconciliationReport {
+  const deltas = input.observedDeltasInArc ?? input.projectedDeltasInArc ?? [];
   const requiredDeltas = input.arc.requiredDeltas ?? [];
   const completedDeltaIds: string[] = [];
   const missedDeltaIds: string[] = [];
@@ -129,7 +132,7 @@ export function reconcileArcOutcome(input: {
   for (const spec of requiredDeltas) {
     const completed = isObservedDeltaFulfilled(
       spec,
-      input.observedDeltasInArc,
+      deltas,
     );
     if (completed) {
       completedDeltaIds.push(spec.id);
@@ -183,6 +186,7 @@ export function reconcileArcOutcome(input: {
   }
 
   return {
+    evidenceBasis: input.projectedDeltasInArc ? "projected" : "observed",
     arcId: input.arc.arcId,
     volumeNumber: input.arc.volumeNumber,
     chapterRange: input.arc.chapterRange,
@@ -204,19 +208,21 @@ export function reconcileArcOutcome(input: {
 export function reconcileVolumeOutcome(input: {
   volume: VolumePlan;
   arcs: ArcPlan[];
-  observedDeltasInVolume: ObservedStateDelta[];
+  observedDeltasInVolume?: ObservedStateDelta[];
+  projectedDeltasInVolume?: ProjectedStateDelta[];
   activeEntities: EntityRecord[];
   activeFacts: TemporalFactRecord[];
   latestStoryTime?: StoryTimeCoordinate;
   timeBudgetHardDrift?: boolean;
   reconciledAtChapter: number;
 }): VolumeReconciliationReport {
+  const deltas = input.observedDeltasInVolume ?? input.projectedDeltasInVolume ?? [];
   const requiredDeltas = input.arcs.flatMap((arc) => arc.requiredDeltas ?? []);
   const completedDeltaIds: string[] = [];
   const missedDeltaIds: string[] = [];
   const carryoverDeltas: StateDeltaSpec[] = [];
   for (const spec of requiredDeltas) {
-    if (isObservedDeltaFulfilled(spec, input.observedDeltasInVolume)) {
+    if (isObservedDeltaFulfilled(spec, deltas)) {
       completedDeltaIds.push(spec.id);
     } else {
       missedDeltaIds.push(spec.id);
@@ -232,9 +238,9 @@ export function reconcileVolumeOutcome(input: {
     );
     const fulfilled =
       linkedDeltas.some((delta) =>
-        isObservedDeltaFulfilled(delta, input.observedDeltasInVolume),
+        isObservedDeltaFulfilled(delta, deltas),
       ) ||
-      input.observedDeltasInVolume.some(
+      deltas.some(
         (obs) =>
           obs.fulfillsMilestoneIds?.includes(milestone.id) &&
           isObservedDeltaFulfilled(milestone, [obs]),
@@ -289,6 +295,7 @@ export function reconcileVolumeOutcome(input: {
   }
 
   return {
+    evidenceBasis: input.projectedDeltasInVolume ? "projected" : "observed",
     volumeNumber: input.volume.volumeNumber,
     chapterRange: input.volume.chapterRange,
     plannedDeltaCount: requiredDeltas.length,

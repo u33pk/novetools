@@ -1,3 +1,4 @@
+import { projectPlanningState } from "./planning-state.js";
 import type {
   ArcPlan,
   ChapterOutlineCard,
@@ -16,36 +17,6 @@ import type {
   TemporalFactRecord,
   VolumePlan,
 } from "../domain/index.js";
-
-function parseCalendarMonth(label?: string): number | undefined {
-  if (!label) return undefined;
-  const num = /(\d{1,2})\s*月/.exec(label);
-  if (num) {
-    const m = Number(num[1]);
-    if (m >= 1 && m <= 12) return m;
-  }
-  const map: Record<string, number> = {
-    正: 1,
-    一: 1,
-    二: 2,
-    三: 3,
-    四: 4,
-    五: 5,
-    六: 6,
-    七: 7,
-    八: 8,
-    九: 9,
-    十: 10,
-    十一: 11,
-    十二: 12,
-    腊: 12,
-  };
-  const cn = /(十二|十一|[正一二三四五六七八九十腊])月/.exec(label);
-  if (cn && cn[1] && map[cn[1]]) {
-    return map[cn[1]];
-  }
-  return undefined;
-}
 
 function forwardMonthDiff(prevMonth: number, nextMonth: number): number {
   const diff = nextMonth - prevMonth;
@@ -78,6 +49,7 @@ export function checkOutlineDryRun(
     deceasedEntityIds?: Set<string>;
     facetRegistry?: FacetDefinition[];
     outlineRegistry?: OutlineRegistry;
+    historicalCards?: ChapterOutlineCard[];
     carryoverDeltas?: StateDeltaSpec[];
     volumePlan?: VolumePlan;
     enforceArcDeltaAllocation?: boolean;
@@ -120,6 +92,26 @@ export function checkOutlineDryRun(
         },
       ],
     };
+  }
+
+  const seenDeltaAllocations = new Map<string, number>();
+  for (const card of sortedCards) {
+    for (const delta of card.plannedDeltas ?? []) {
+      const deltaId = delta.id?.trim();
+      if (!deltaId || deltaId === "NEW_LOCAL") continue;
+      const previousChapter = seenDeltaAllocations.get(deltaId);
+      if (previousChapter !== undefined) {
+        violations.push({
+          ruleId: "DUPLICATE_DELTA_ALLOCATION",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `Delta "${deltaId}" 同时分配给第 ${previousChapter} 章与第 ${card.chapterNumber} 章；每个 required Delta ID 只允许兑现一次，跨章推进必须新建本地 Delta`,
+        });
+      } else {
+        seenDeltaAllocations.set(deltaId, card.chapterNumber);
+      }
+    }
   }
 
   // 1. StateDelta irreversibility coverage
@@ -232,7 +224,7 @@ export function checkOutlineDryRun(
           ruleId: "ACTION_COOLDOWN_VIOLATED",
           chapterNumber: card.chapterNumber,
           arcId: card.arcId,
-          severity: "blocker",
+          severity: "warning",
           message: `核心动作标签 ${tag} 在第 ${prevCh} 章刚使用过，第 ${card.chapterNumber} 章复现未满冷却期 (${cooldown} 章)`,
         });
       }
@@ -299,15 +291,18 @@ export function checkOutlineDryRun(
     }
   }
 
-  // Check major death/elimination has an aftermath/breather beat within 1~2 chapters
-  const DEATH_OR_EXIT_RE = /(?:阵亡|身死|死亡|击杀|伏诛|出局|被回收|淘汰|牺牲|殉)/;
+  // Structured shock markers drive sequel scheduling; prose summaries are not semantic evidence.
   for (let i = 0; i < sortedCards.length; i++) {
     const card = sortedCards[i]!;
-    const hasMajorVitalityLoss =
+    const hasMajorShock =
+      (card.shockType !== undefined && card.shockType !== "none") ||
       (card.plannedDeltas ?? []).some(
-        (d) => d.dimension === "vitality" && d.irreversibility === "irreversible",
-      ) || DEATH_OR_EXIT_RE.test(`${card.workingTitle} ${card.summary}`);
-    if (!hasMajorVitalityLoss || i >= sortedCards.length - 1) continue;
+        (d) =>
+          d.dimension === "vitality" &&
+          d.irreversibility === "irreversible" &&
+          (d.toState === "dead" || d.toState === "eliminated"),
+      );
+    if (!hasMajorShock || i >= sortedCards.length - 1) continue;
     const nextTwo = sortedCards.slice(i + 1, i + 3);
     const hasSequelBeat = nextTwo.some(
       (n) =>
@@ -330,6 +325,7 @@ export function checkOutlineDryRun(
   const seenRevealKeys = new Map<string, number>();
   const seenSetpieceKeys = new Map<string, number>();
   for (const card of sortedCards) {
+    if (card.revealUpdates?.length) continue;
     const rKey = card.revealTopicKey?.trim().toLowerCase();
     if (rKey) {
       const prevCh = seenRevealKeys.get(rKey);
@@ -601,12 +597,8 @@ export function checkOutlineDryRun(
         }
 
         // Check calendarMonth vs dayGap consistency (prefer structured calendarMonth)
-        const prevM =
-          prevCard.targetStoryTime?.calendarMonth ??
-          parseCalendarMonth(prevCard.targetStoryTime?.calendarHint);
-        const currM =
-          card.targetStoryTime?.calendarMonth ??
-          parseCalendarMonth(card.targetStoryTime?.calendarHint);
+        const prevM = prevCard.targetStoryTime?.calendarMonth;
+        const currM = card.targetStoryTime?.calendarMonth;
         if (prevM !== undefined && currM !== undefined) {
           const mGap = forwardMonthDiff(prevM, currM);
           if (dayGap <= 5 && mGap >= 2 && mGap <= 10) {
@@ -739,8 +731,8 @@ export function checkOutlineDryRun(
     const dayGap =
       currArc.timeSpanBudget.expectedStartDay -
       prevArc.timeSpanBudget.expectedEndDay;
-    const prevM = parseCalendarMonth(prevArc.timeSpanBudget.endCalendarLabel);
-    const currM = parseCalendarMonth(currArc.timeSpanBudget.startCalendarLabel);
+    const prevM = prevArc.timeSpanBudget.endCalendarMonth;
+    const currM = currArc.timeSpanBudget.startCalendarMonth;
     if (prevM !== undefined && currM !== undefined) {
       const mGap = forwardMonthDiff(prevM, currM);
       if (dayGap <= 5 && mGap >= 2 && mGap <= 10) {
@@ -1001,9 +993,10 @@ export function checkOutlineDryRun(
   for (const card of sortedCards) {
     for (const delta of card.plannedDeltas ?? []) {
       if (
-        delta.dimension !== "relationship" &&
-        delta.dimension !== "belief" &&
-        delta.dimension !== "standing"
+        (delta.dimension !== "relationship" &&
+          delta.dimension !== "belief" &&
+          delta.dimension !== "standing") ||
+        delta.trackKey
       ) {
         continue;
       }
@@ -1370,7 +1363,9 @@ export function checkOutlineDryRun(
         });
       }
       const currentStoryMinutes = card.targetStoryTime
-        ? card.targetStoryTime.day * 1440 + (card.targetStoryTime.elapsedMinutes ?? 0)
+        ? card.targetStoryTime.day * 1440 +
+          (card.targetStoryTime.elapsedMinutes ??
+            (card.targetStoryTime.periodOrder ?? 0) * 120)
         : undefined;
       if (
         previousStageId &&
@@ -1384,7 +1379,16 @@ export function checkOutlineDryRun(
         const reverseConnection = stage?.connections?.find(
           (candidate) => candidate.toStageId === previousStageId,
         );
-        const connection = forwardConnection ?? reverseConnection;
+        const elapsed =
+          currentStoryMinutes !== undefined && previousStoryMinutes !== undefined
+            ? currentStoryMinutes - previousStoryMinutes
+            : undefined;
+        const connection =
+          forwardConnection ??
+          reverseConnection ??
+          (elapsed !== undefined && elapsed > 0
+            ? { toStageId: card.stageId, minTravelMinutes: elapsed }
+            : undefined);
         if (
           (previousStage?.connections?.length || stage?.connections?.length) &&
           !connection
@@ -1398,10 +1402,6 @@ export function checkOutlineDryRun(
           });
         }
         if (connection?.minTravelMinutes !== undefined) {
-          const elapsed =
-            currentStoryMinutes !== undefined && previousStoryMinutes !== undefined
-              ? currentStoryMinutes - previousStoryMinutes
-              : undefined;
           if (elapsed === undefined || elapsed < connection.minTravelMinutes) {
             violations.push({
               ruleId: "STAGE_TRAVEL_TIME_TOO_SHORT",
@@ -1455,10 +1455,19 @@ export function checkOutlineDryRun(
         ...(card.participantIds ?? []),
         ...(card.focusCastIds ?? []),
       ]);
+      const offscreenEventKeys = new Set(
+        (card.planningEvents ?? [])
+          .filter((event) => event.presentation === "reported_offscreen")
+          .map((event) => event.eventKey),
+      );
       for (const delta of card.plannedDeltas ?? []) {
+        const hasOffscreenCause = (delta.causedByEventKeys ?? []).some((key) =>
+          offscreenEventKeys.has(key),
+        );
         if (
           options.characterEntityIds.has(delta.subjectId) &&
-          !presentIds.has(delta.subjectId)
+          !presentIds.has(delta.subjectId) &&
+          !hasOffscreenCause
         ) {
           violations.push({
             ruleId: "DELTA_SUBJECT_NOT_PRESENT",
@@ -1552,6 +1561,21 @@ export function checkOutlineDryRun(
       prevProtagonistHadLocationDelta = hasLocationDelta;
     }
   }
+
+  const planningProjection = projectPlanningState({
+    cards: sortedCards,
+    historicalCards: options?.historicalCards,
+    ...(options?.outlineRegistry ? { registry: options.outlineRegistry } : {}),
+    ...(options?.keyEventPolicies ? { keyEventPolicies: options.keyEventPolicies } : {}),
+    additionalKnownTrackKeys: new Set(
+      arcs.flatMap((arc) =>
+        (arc.requiredDeltas ?? [])
+          .map((delta) => delta.trackKey)
+          .filter((key): key is string => Boolean(key)),
+      ),
+    ),
+  });
+  violations.push(...planningProjection.violations);
 
   const hasBlocker = violations.some((v) => v.severity === "blocker");
   return {

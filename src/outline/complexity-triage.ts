@@ -6,32 +6,6 @@ import type {
   NarrativeFocus,
 } from "../domain/index.js";
 
-export function extractRequestedMinCast(seedInput?: string): number {
-  const text = seedInput ?? "";
-  const m =
-    /(?:不低于|不能低于|至少|不少于|超过)\s*(\d{1,2})\s*人|(\d{1,2})\s*人以上/.exec(
-      text,
-    );
-  const raw = m ? Number(m[1] ?? m[2]) : NaN;
-  if (Number.isFinite(raw) && raw > 6) {
-    return Math.min(35, Math.max(6, Math.floor(raw)));
-  }
-  return 6;
-}
-
-export function extractRequestedMinFactions(seedInput?: string): number {
-  const text = seedInput ?? "";
-  const m =
-    /(\d{1,2})\s*(?:个|大|家|支)?\s*(?:星系|国家|城邦|势力|阵营|门派|组织|代表团|会员)/.exec(
-      text,
-    );
-  const raw = m ? Number(m[1]) : NaN;
-  if (Number.isFinite(raw) && raw >= 4) {
-    return Math.min(32, Math.floor(raw));
-  }
-  return 0;
-}
-
 const ROUTE_PROBABILITY = 0.75;
 
 export function evaluateBlueprintComplexity(input: {
@@ -41,10 +15,18 @@ export function evaluateBlueprintComplexity(input: {
   templateId?: string;
   semanticAssessment?: GenesisWorkstreamAssessment;
   explicitNarrativeFocus?: NarrativeFocus;
+  requestedMinCast?: number;
+  requestedMinFactions?: number;
 }): ComplexityTriageReport {
   const semantic = input.semanticAssessment;
-  const requestedMinCast = extractRequestedMinCast(input.seedInput);
-  const requestedMinFactions = extractRequestedMinFactions(input.seedInput);
+  const requestedMinCast = Math.max(
+    6,
+    Math.min(200, Math.floor(input.requestedMinCast ?? semantic?.requestedMinCast ?? 6)),
+  );
+  const requestedMinFactions = Math.max(
+    0,
+    Math.min(100, Math.floor(input.requestedMinFactions ?? semantic?.requestedMinFactions ?? 0)),
+  );
   const hardTriggers: string[] = [];
   const softSignals: string[] = [];
 

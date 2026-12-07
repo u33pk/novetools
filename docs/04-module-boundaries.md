@@ -36,7 +36,7 @@ src/
 - `context/`：依赖 `domain/`、`outline/`、`skills/`、`memory/`、`quality/`（仅样本指针推荐）、`storage/`（工具函数）；只读装配（含 O(1) 定长 `PlanningCanonSnapshot` 与四阶段 Skill 切片编译），不负责写库。
 - `tools/`：依赖 `domain/`、`memory/`、`quality/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-schema`；**严禁向 `tools/` 注入写正式库能力**。
 - `agents/`：依赖 `domain/`、`memory/`（时间推断工具）、`tools/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-ai`；各角色只负责运行独立 `Agent` 并返回结构化输出，**不直接操作 SQLite**。
-- `pipeline/`：编排 `outline/`、`context/`、`agents/`、`memory/`、`quality/`、`decision/`、`storage/`，掌控状态机流转、`staging` 检查点、`AbortSignal` 与单点 ACID Commit。`chapter-recovery.ts` 仅依赖 `domain/`，专门负责候选稿排序/恢复与结构修复判定，不直接调用模型或数据库。`director-brief-gate.ts` 负责分镜动作链/Delta/伏笔/余波验收，确定性部分仅依赖 `domain/`，可选语义复核仅经 `decision/`，不得直接写数据库或调用 Writer。`director-challenge.ts` 负责高风险风险画像、双候选独立生成/修复、独立 reviewer 的字段验真和确定性整份 brief 择优；候选记录由单章状态机统一持久化，协调器不得直接写 Canon，Writer 只能读取最终胜出 brief。`ContextCompiler` 是唯一宿主冷却雷达装配点，向单章状态机与 Director 提供同一份人物名豁免后的 `RepetitionGuard`；门禁只消费权威结构化禁入事实，不从模型禁词反推人物禁入。
+- `pipeline/`：编排 `outline/`、`context/`、`agents/`、`memory/`、`quality/`、`decision/`、`storage/`，掌控状态机流转、`staging` 检查点、`AbortSignal` 与单点 ACID Commit。`outline-candidate-gate.ts` 统一开书/跨卷/滚幕/Lookahead 的语义归一与独立审计，`blueprint-machine.ts` 负责有界修复和人工裁决，`commit-coordinator.ts` 最终校验候选 hash；不得绕过共享门禁直接落库。`chapter-recovery.ts` 仅依赖 `domain/`，专门负责候选稿排序/恢复与结构修复判定，不直接调用模型或数据库。`director-brief-gate.ts` 负责分镜动作链/Delta/伏笔/余波验收，确定性部分仅依赖 `domain/`，可选语义复核仅经 `decision/`，不得直接写数据库或调用 Writer。`director-challenge.ts` 负责高风险风险画像、双候选独立生成/修复、独立 reviewer 的字段验真和确定性整份 brief 择优；候选记录由单章状态机统一持久化，协调器不得直接写 Canon，Writer 只能读取最终胜出 brief。`ContextCompiler` 是唯一宿主冷却雷达装配点，向单章状态机与 Director 提供同一份人物名豁免后的 `RepetitionGuard`；门禁只消费权威结构化禁入事实，不从模型禁词反推人物禁入。
 - `app/`：作为核心引擎对外唯一门面（`NovelEngineHost` 与 `BookWorkspaceManager`），不包含创作业务规则。
 - `gui/`：仅依赖 `domain/`、`app/` 与 `quality/`（只读扫描辅助），通过纯 JSON-RPC / Electron IPC 通信，严禁绕过 `app/` 直接操纵数据库或 `agents/`。
 
@@ -66,7 +66,8 @@ src/
    - 启动/恢复/取消 `genesis` 或 `amendment` 流程；
    - 输入写手引导回复或编辑整改要求，拉取当前 `AuthorIntentDelta` 与结晶草案；
    - 获取 `CanonConflictReport` 并提交冲突裁决（`revise_proposal` / `diegetic_bridge` / `controlled_rewind`）；
-   - 执行 `PREFLIGHT_REVIEW` 人工签字并触发 ACID 落库。
+   - 执行 `PREFLIGHT_REVIEW` 人工签字并触发 ACID 落库；
+   - 对 `NEEDS_HUMAN` 的规划语义问题调用 `resolveOutlineSemanticReview`，仅接受当前 warning 的 fingerprint、理由和裁决人；严格模式必须重修，不能豁免。
 2. **`pipeline`（单章创作与跨卷 Dreaming 控制）**
    - 查询书级全局运行态（`UNINITIALIZED` / `IDLE` / `BLUEPRINT_LOCKED` / `CHAPTER_RUNNING` / `DREAMING_RUNNING` / `PAUSED` / `NEEDS_HUMAN`）；
    - 启动单章或连续多章自动推进、随时触发 `pause()`（透传 `AbortSignal` 安全停在最近检查点）、从 `PAUSED` 断点续跑或丢弃重跑；

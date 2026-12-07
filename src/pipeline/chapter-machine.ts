@@ -22,11 +22,14 @@ import {
   createInitialOutlineRegistry,
   evaluateTimeBudgetDrift,
   getGenreBeatTemplate,
+  mergeRepairedChapterCards,
+  normalizeCharacterSimRequirements,
   normalizeNarrativeFocus,
   normalizeTimeTransitions,
   reconcileArcOutcome,
   reconcileVolumeOutcome,
   registerRevealTopic,
+  selectTargetedRepairArcs,
 } from "../outline/index.js";
 import type {
   NovelSqliteStore,
@@ -48,6 +51,11 @@ import {
   ProseStyleScanner,
 } from "../quality/index.js";
 import type { BlueprintStateMachine } from "./blueprint-machine.js";
+import {
+  evaluateOutlineCandidateSemantics,
+  normalizeCandidateSemantics,
+  semanticIssuesToDryRunViolations,
+} from "./outline-candidate-gate.js";
 import { ChapterPipelineHelpers } from "./chapter-helpers.js";
 import {
   getBestChapterCandidate,
@@ -1686,7 +1694,9 @@ export class ChapterStateMachine {
         const reusable =
           candidate.firstChapterNumber === chapterNumber &&
           candidate.sourceCommitChapter === chapterNumber - 1 &&
-          candidate.sourceChapterHash === sourceChapter?.contentHash;
+          candidate.sourceChapterHash === sourceChapter?.contentHash &&
+          candidate.semanticAudit?.passed === true &&
+          candidate.semanticAudit.cardsHash === sha256Hex(JSON.stringify(candidate.cards));
         if (reusable) {
           this.store.upsertOutlineChapterCards(candidate.cards, chapterNumber - 1);
           this.store.saveOutlineRegistry(
@@ -1798,15 +1808,23 @@ export class ChapterStateMachine {
 
     let repairViolations;
     let previousCardsSummary: string | undefined;
+    let previousCandidateCards: ChapterOutlineCard[] = [];
     for (let attempt = 1; attempt <= 2; attempt++) {
       const workingRegistry = structuredClone(baseRegistry);
-      const rawCards = await this.roleRunner.runOutlineDryRunner({
+      const targetedRepair = selectTargetedRepairArcs({
+        targetArcs: [targetArc],
+        previousCards: previousCandidateCards,
+        repairViolations,
+      });
+      const generatedBatchCards = await this.roleRunner.runOutlineDryRunner({
         draft: draftSnapshot,
         template,
-        targetArcs: [targetArc],
+        targetArcs: targetedRepair.arcs,
+        skipDeltaIds: targetedRepair.skipDeltaIds,
         startStoryTime: prevChapter?.exitAnchor.storyTime,
         repairViolations,
         previousCardsSummary,
+        previousCandidateCards,
         unintroducedCharacterIds:
           unintroducedCharacterIds.length > 0
             ? unintroducedCharacterIds
@@ -1826,10 +1844,28 @@ export class ChapterStateMachine {
         signal,
         onStream: runId ? (delta) => this.emitStreamDelta(runId, delta) : undefined,
       });
+      const generatedCards = mergeRepairedChapterCards(
+        previousCandidateCards,
+        generatedBatchCards,
+      );
+      const normalization = await normalizeCandidateSemantics({
+        cards: generatedCards,
+        registry: baseRegistry,
+        historicalCards: this.store
+          .getOutlineChapterCards()
+          .filter((card) => card.chapterNumber < targetArc.chapterRange[0]),
+        decisionProvider: this.decisionProvider,
+        signal,
+      });
       const boundCards = bindCardsToOutlineRegistry(
-        rawCards,
+        normalization.cards,
         [targetArc],
         workingRegistry,
+        {
+          registeredFacetKeys: new Set(
+            (draftSnapshot.facetRegistry ?? []).map((facet) => facet.facetKey),
+          ),
+        },
       );
       const spatialGateOptions = buildSpatialGateOptions({
         characterCards: authorProfile.characterCards,
@@ -1842,16 +1878,18 @@ export class ChapterStateMachine {
             ? this.store.getOutlineChapterCard(chapterNumber - 1)
             : undefined,
       });
-      const cards = normalizeNarrativeFocus(
-        normalizeTimeTransitions(
+      const cards = normalizeCharacterSimRequirements(
+        normalizeNarrativeFocus(
+          normalizeTimeTransitions(
           boundCards,
           chapterNumber > 1
             ? this.store.getOutlineChapterCard(chapterNumber - 1)
             : undefined,
+          authorProfile.stageCatalog,
         ),
         authorProfile.narrativeFocus,
         spatialGateOptions.protagonistEntityId,
-      );
+      ));
       const report = checkOutlineDryRun(cards, [targetArc], template, {
         maxConsecutiveSameStage:
           this.config.genesis?.maxConsecutiveSameStage ?? 2,
@@ -1868,6 +1906,9 @@ export class ChapterStateMachine {
         deceasedEntityIds,
         facetRegistry: draftSnapshot.facetRegistry,
         outlineRegistry: baseRegistry,
+        historicalCards: this.store
+          .getOutlineChapterCards()
+          .filter((card) => card.chapterNumber < targetArc.chapterRange[0]),
         carryoverDeltas: planningSnapshot.carryoverDeltas,
         volumePlan: targetVolumePlan,
         enforceArcDeltaAllocation: true,
@@ -1885,7 +1926,34 @@ export class ChapterStateMachine {
         }),
       });
 
+      report.violations.push(...normalization.violations);
+      let semanticAudit;
       if (report.passed) {
+        const participantIds = new Set(
+          cards.flatMap((card) => [
+            ...(card.participantIds ?? []),
+            ...(card.focusCastIds ?? []),
+          ]),
+        );
+        semanticAudit = await evaluateOutlineCandidateSemantics({
+          cards,
+          historicalCards: this.store
+            .getOutlineChapterCards()
+            .filter((card) => card.chapterNumber < targetArc.chapterRange[0]),
+          narrativeFocus: authorProfile.narrativeFocus,
+          keyEventPolicies: authorProfile.keyEventPolicies,
+          candidateViolations: report.violations,
+          canonFacts: this.store
+            .listTemporalFacts({ atChapter: chapterNumber - 1 })
+            .filter((fact) => participantIds.has(fact.subjectId))
+            .slice(-40),
+          allowHumanOverride: false,
+          roleRunner: this.roleRunner,
+          decisionProvider: this.decisionProvider,
+          signal,
+        });
+      }
+      if (semanticAudit?.passed && report.passed) {
         workingRegistry.updatedAtChapter = chapterNumber - 1;
         if (options?.lookahead) {
           this.store.upsertOutlineLookaheadCandidate(
@@ -1899,6 +1967,7 @@ export class ChapterStateMachine {
                 : {}),
               cards,
               outlineRegistry: workingRegistry,
+              semanticAudit,
               createdAt: Date.now(),
             },
             chapterNumber - 1,
@@ -1910,7 +1979,13 @@ export class ChapterStateMachine {
         this.scheduleOutlineObligations(cards, chapterNumber - 1);
         return;
       }
+      if (semanticAudit && !semanticAudit.passed) {
+        report.violations.push(
+          ...semanticIssuesToDryRunViolations(semanticAudit.issues),
+        );
+      }
 
+      previousCandidateCards = cards;
       repairViolations = report.violations.filter((v) => v.severity === "blocker");
       previousCardsSummary = cards
         .map(

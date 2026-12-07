@@ -403,6 +403,14 @@ export class DefaultNovelEngineHost implements NovelEngineHost {
         await this.runWithManagedAbort((signal) =>
           this.blueprintMachine.resumeFromDryRun(runId, signal),
         ),
+      revalidateCurrentCandidate: async (runId) =>
+        await this.runWithManagedAbort((signal) =>
+          this.blueprintMachine.revalidateCurrentCandidate(runId, signal),
+        ),
+      resolveOutlineSemanticReview: async (runId, overrides) =>
+        await this.runWithManagedAbort((signal) =>
+          this.blueprintMachine.resolveOutlineSemanticReview(runId, overrides, signal),
+        ),
       abortRun: async (runId) => {
         if (this.activeAbortController) {
           this.activeAbortController.abort();

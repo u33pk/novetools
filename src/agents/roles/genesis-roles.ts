@@ -66,6 +66,7 @@ import { extractStoryMinutes, inferStoryPeriodOrder } from "../../memory/index.j
 import {
   formatCanonicalArcId,
   normalizeKeyEventPolicies,
+  renderPlanningTrackLedger,
   validateArcPlanOutput,
   validateNextVolumeOutput,
   validateOutlineCardsOutput,
@@ -271,6 +272,7 @@ export class GenesisBlueprintRoles {
         "4. 文风与意象严格隔离：authorProfile.styleDna（以及 constitution.styleGuide）中**绝不允许出现**任何具体道具或环境意象词（禁止出现：冰咖啡、万宝龙、钢笔、风衣、纽扣、玻璃幕墙、落地窗、暴雨、冷白光等具体名词），只能写句法、叙述距离、对白比例（如 [0.4, 0.55]）与潜台词法则！具体意象必须登记到 authorProfile.motifBudget（至少 3 项，含 maxAppearancesPer30Chapters、cooldownChapters、alternativePool）。",
         `5. L3/L4 节拍包、时间总盘子与 StateDelta 预算：必须绑定模板 "${input.template.templateId}"，确立 authorProfile.timeHorizon（沿用并细化 selectedPitch.timeHorizon，含 totalValue/unit/estimatedTotalDays/startCalendarLabel/rationale），并在 volumePlans 与每个 arcPlan 中分配明确的 timeSpanBudget（expectedStartDay/expectedEndDay/startCalendarLabel/endCalendarLabel）！**跨幕日历必须与天数严格连续**（例如第3幕结束于 Day 450 十一月，第4幕若从 Day 451 开始必须仍是十一月，严禁 1 天跳到次年三月）；同时在主角与核心配角的 seedEntities.briefCard 或 seedFacts 中钉死初始周期锚点（如初始年级/年龄、核心信物唯一来历），防止跨年跳步时身份错乱或信物出现多个互斥出处。facetRegistry 可留空数组 []（系统自动合入模板 Required Facets）。`,
         "6. 全书宏观灯塔 + 第 1 卷前两幕（远粗近细）：若作者指定总章数（如 300 章或 1000 章），`authorProfile.targetTotalChapters` 必须精确填写该章数，`bookRoadmap.phases` 必须覆盖 `1..targetTotalChapters` 的 4~6 个宏大阶段（每阶段带 `estimatedChapterSpan`、`thematicGoal`、`scaleLimitNote` 及 `milestoneDeltas`），`volumePlans` 至少规划第 1 卷（若总章数 >= 120 章，第 1 卷合理定为 50~80 章，后续卷由卷末分形立项动态展开；若总章数 <= 50 章，第 1 卷覆盖全书）。`arcPlans` 至少规划第 1 卷前两幕（如 `arc_v1_01 [1..8]` 与 `arc_v1_02 [9..16]`），每幕章数必须在 6~10 章之间（绝不超过 12 章），配备：`timeSpanBudget`、`requiredDeltas`（条数 >= 本幕章数，至少 60% 为 irreversible 或 info_shift）、`entryPredicates`/`exitPredicates`、逐章 `emotionCurve`（intensity 1..5 波浪起伏，至少 1 个峰值 >=4）、`stageRotation`（allowedStageIds 覆盖多个舞台）。",
+        `6.1 承重语义结构：所有 knowledge / relationship / belief 的 milestoneDeltas 与 requiredDeltas 必须带稳定 trackKey/fromStateKey/toStateKey；知识使用 unknown/aware/suspected/believed/confirmed/refuted，相遇历史用 facetKey=acquaintance 与 unmet/acquainted/identified，动态信任统一 facetKey=trust 且 objectId=关系另一方；facet 里程碑也带 trackKey（通常等于 facetKey）和同值状态键。作者显式关键事件必须配置 requiredSceneFunctions，后续章卡将据此提供因果功能链。`,
         `7. 自由发挥与溯源标记：creativeLiberty = "${input.creativeLiberty}"。作者原文给出的约束标 source="author_given"，你补全的主干标 "agent_proposed"，你额外构思的反转/怪癖/渊源/暗线亮点标 "agent_embellished"。JSON 字符串内若需引用请用中文弯引号“”，严禁未转义英文双引号；**必须输出紧凑无缩进 JSON（不要做 2 空格多行美化排版！）**，seedWikiPages 留空 []，每条描述保持凝练（12~35字）。`,
         input.skillGuidance ? `\n${input.skillGuidance}` : "",
         input.slotRepairFeedback?.length
@@ -1585,6 +1587,7 @@ export class GenesisBlueprintRoles {
     startStoryTime?: StoryTimeCoordinate;
     repairViolations?: DryRunViolation[];
     previousCardsSummary?: string;
+    planningTrackLedger?: string;
     unintroducedCharacterIds?: string[];
     steeringPatch?: NextArcSteeringPatch;
     narrativeObligations?: NarrativeObligation[];
@@ -1592,6 +1595,11 @@ export class GenesisBlueprintRoles {
     outlineRegistry?: OutlineRegistry;
     retiredStageIds?: Set<string>;
     skillGuidance?: string;
+    singleBatch?: boolean;
+    batchMode?: boolean;
+    batchTimingNote?: string;
+    previousCandidateCards?: ChapterOutlineCard[];
+    skipDeltaIds?: Set<string>;
     signal?: AbortSignal;
     onStream?: RoleStreamObserver;
   }): Promise<ChapterOutlineCard[]> {
@@ -1599,6 +1607,97 @@ export class GenesisBlueprintRoles {
       input.targetArcs && input.targetArcs.length > 0
         ? input.targetArcs
         : input.draft.arcPlans.slice(0, 2);
+
+    if (!input.singleBatch) {
+      const batches = targetArcs.flatMap((arc) => {
+        const groups: Array<{ arc: typeof arc; range: [number, number] }> = [];
+        for (let start = arc.chapterRange[0]; start <= arc.chapterRange[1]; start += 4) {
+          groups.push({
+            arc,
+            range: [start, Math.min(arc.chapterRange[1], start + 3)],
+          });
+        }
+        return groups;
+      });
+      if (batches.length > 1) {
+        const allocated = new Set<string>(input.skipDeltaIds);
+        const cards: ChapterOutlineCard[] = [];
+        let previousCardsSummary = input.previousCardsSummary;
+        for (const batch of batches) {
+          const [start, end] = batch.range;
+          const remainingDeltas = (batch.arc.requiredDeltas ?? []).filter(
+            (delta) => !allocated.has(delta.id),
+          );
+          const batchArc = {
+            ...batch.arc,
+            chapterRange: [start, end] as [number, number],
+            requiredDeltas: remainingDeltas,
+            emotionCurve: (batch.arc.emotionCurve ?? []).filter(
+              (emotion) =>
+                emotion.chapterNumber === undefined ||
+                (emotion.chapterNumber >= start && emotion.chapterNumber <= end),
+            ),
+          };
+          const fullArcChapters = Math.max(
+            1,
+            batch.arc.chapterRange[1] - batch.arc.chapterRange[0] + 1,
+          );
+          const budgetDays = batch.arc.timeSpanBudget
+            ? batch.arc.timeSpanBudget.expectedEndDay -
+              batch.arc.timeSpanBudget.expectedStartDay
+            : undefined;
+          const contextCards = [...(input.previousCandidateCards ?? []), ...cards];
+          const repeatedStage = contextCards.length >= 2 &&
+            contextCards.at(-1)?.stageId === contextCards.at(-2)?.stageId
+            ? contextCards.at(-1)?.stageId
+            : undefined;
+          const stageOptions = (batch.arc.stageRotation?.allowedStageIds ?? []).filter(
+            (stageId) =>
+              stageId !== repeatedStage &&
+              !(input.draft.authorProfile.stageCatalog ?? [])
+                .find((stage) => stage.entityId === stageId)?.discoveryPredicates?.length,
+          );
+          const stageNote = repeatedStage
+            ? `上两章均在 "${repeatedStage}"，本批首章严禁继续使用；可换用已解锁普通舞台 [${stageOptions.join("、")}]，并核对与上一舞台的 connections。`
+            : `舞台必须从本幕 allowedStageIds 中选择，并遵守同舞台连续不超过 2 章及发现锁。`;
+          const batchTimingNote = `${stageNote}${batch.arc.timeSpanBudget
+            ? `本幕完整章窗 Ch.${batch.arc.chapterRange.join("..")}，时间预算 Day ${batch.arc.timeSpanBudget.expectedStartDay}..${batch.arc.timeSpanBudget.expectedEndDay}，平均每章约 ${Math.max(1, Math.round((budgetDays ?? 0) / fullArcChapters))} 天；本批 Ch.${start}..${end} 从 Day ${cards.at(-1)?.targetStoryTime?.day ?? batch.arc.timeSpanBudget.expectedStartDay} 接续，必须合理分配时间，不能全幕只过几日。`
+            : "按本幕既有时间坐标连续推进，不得倒退。"}`;
+          const generated = await this.runOutlineDryRunner({
+            ...input,
+            targetArcs: [batchArc],
+            startStoryTime: cards.at(-1)?.targetStoryTime ?? input.startStoryTime,
+            previousCardsSummary,
+            planningTrackLedger: renderPlanningTrackLedger([
+              ...(input.previousCandidateCards ?? []),
+              ...cards,
+            ]),
+            singleBatch: true,
+            batchMode: true,
+            batchTimingNote,
+            skipDeltaIds: allocated,
+          });
+          cards.push(...generated);
+          for (const deltaId of generated.flatMap((card) =>
+            (card.plannedDeltas ?? []).map((delta) => delta.id),
+          )) {
+            allocated.add(deltaId);
+          }
+          previousCardsSummary = [
+            previousCardsSummary,
+            generated
+              .map(
+                (card) =>
+                  `Ch.${card.chapterNumber}《${card.workingTitle}》: ${card.summary}｜Day=${card.targetStoryTime?.day ?? "?"}｜Delta=[${(card.plannedDeltas ?? []).map((delta) => `${delta.id}:${delta.trackKey ?? delta.dimension} ${delta.fromStateKey ?? delta.fromState} -> ${delta.toStateKey ?? delta.toState}`).join("；")}]`,
+              )
+              .join("\n"),
+          ]
+            .filter(Boolean)
+            .join("\n");
+        }
+        return cards.sort((left, right) => left.chapterNumber - right.chapterNumber);
+      }
+    }
 
     const charById = new Map<
       string,
@@ -1669,6 +1768,10 @@ export class GenesisBlueprintRoles {
           toState: rawSampleDelta.toState,
           irreversibility: rawSampleDelta.irreversibility,
           costOrTrigger: rawSampleDelta.costOrTrigger,
+          ...(rawSampleDelta.trackKey ? { trackKey: rawSampleDelta.trackKey } : {}),
+          ...(rawSampleDelta.fromStateKey ? { fromStateKey: rawSampleDelta.fromStateKey } : {}),
+          ...(rawSampleDelta.toStateKey ? { toStateKey: rawSampleDelta.toStateKey } : {}),
+          causedByEventKeys: ["event_main"],
           source: "agent_proposed" as const,
         }
       : undefined;
@@ -1691,29 +1794,75 @@ export class GenesisBlueprintRoles {
           d.toState?.trim() || `${(d.costOrTrigger ?? "变化后状态").slice(0, 28)}`,
         irreversibility: d.irreversibility,
         costOrTrigger: d.costOrTrigger,
+        ...(d.trackKey ? { trackKey: d.trackKey } : {}),
+        ...(d.fromStateKey ? { fromStateKey: d.fromStateKey } : {}),
+        ...(d.toStateKey ? { toStateKey: d.toStateKey } : {}),
       })),
-    );
+    ).filter((delta) => !input.skipDeltaIds?.has(delta.id));
+
+    const protagonistEntityId = (input.draft.authorProfile.characterCards ?? [])
+      .find((card) => card.roleType === "protagonist")?.entityId;
 
     const parsed = await this.invoker.runIsolatedStructuredJson<{
       cards: ChapterOutlineCard[];
     }>({
       role: "outlinePlanner",
       validate: (raw) =>
-        validateOutlineCardsOutput<{ cards: ChapterOutlineCard[] }>(raw),
-      baseSystemPrompt: [
+        validateOutlineCardsOutput<{ cards: ChapterOutlineCard[] }>(
+          raw,
+          input.previousCandidateCards,
+          { protagonistEntityId },
+        ),
+      baseSystemPrompt: (input.batchMode && input.repairViolations?.length ? [
+        "你是长程规划局部修复器，只修 targetArcs 指定的违规章卡，不重写整幕，也不追求重新发明剧情。目标是逐条消除给定证据问题，同时保留其他章卡的因果与状态。",
+        `【必须逐条修复的具体问题】\n${input.repairViolations.map((v) => `- [${v.ruleId}] Ch.${v.chapterNumber ?? "?"} ${v.message}`).join("\n")}`,
+        input.previousCardsSummary
+          ? `【前因后果与状态交接】\n${input.previousCardsSummary}`
+          : "",
+        input.planningTrackLedger
+          ? `【已建立状态轨道全史（同一 trackKey 必须从最近终点续写；fromState 不得比既往更早或更含糊，toState 不得重播既有揭示）】\n${input.planningTrackLedger}`
+          : "",
+        input.batchTimingNote ?? "",
+        "输出 { cards: [...] } 单行合法 JSON。每卡必须保留 workingTitle、participantIds、plannedDeltas、signatureActionTags、motifLabelsUsed、hookType、summary、pacingRole、povConfig、timeFlowMode、openingMode、endingMode、targetStoryTime 等全部原字段，未修改字段原样保留；presentation 只能填 onscreen 或 reported_offscreen，绝不能写场景描述。章号、arcId、时间、舞台、POV、事件和 Delta 必须与 targetArcs 及前章状态一致；每章至少一条非 elastic Delta。",
+        "knowledge/relationship/belief 的 Delta 必须有 trackKey、fromStateKey、toStateKey、causedByEventKeys，关系 Delta 必须填 objectId=关系另一方；事件在 planningEvents 定义。知识只能来自当前结果事件之前；关系相遇与信任分轨；standing 不得重复获得已有身份。",
+        "revealUpdates 必须有 topicKey、readerStageAfter、characterProgress.entityId/stageAfter/sourceEventKey；aware→noticed、suspected/believed→interpreted、confirmed→confirmed。读者与人物分别推进，禁止重复确认或重复取得既有身份。",
+        "actorDecisions 只在关键抉择使用：actorId、goal、knownTrackKeys、2~4 个 options、selectedOptionKey、constraints、rationale、resultEventKey。option 必须有 optionKey 与 summary；selectedOptionKey 必须是指向真实 optionKey 的字符串，不是对象或下标；constraints 是数组且不能与 participantIds、planningEvents 或结果事件矛盾；已知轨道必须是 actorId 本人在结果事件前已建立的知识。",
+        "凡 requiresCharacterSim=true 的章卡，actorDecisions 不得为空；至少 1 条决策必须给出目标、已知轨道、2~4 个选项、所选选项、约束、理由和 resultEventKey，且选项必须包含已建立知识支持的最低代价路径。",
+        `仅关键章的决策示例（普通章必须为 []）：{"requiresCharacterSim":true,"actorDecisions":[{"actorId":"${sampleLeadId}","goal":"在不暴露证据的前提下保住病人和药铺","knownTrackKeys":["sample_knowledge_topic"],"options":[{"optionKey":"safe","summary":"先私下验方再救急","expectedCost":"耽误半日","expectedPayoff":"降低误判"},{"optionKey":"risk","summary":"当场与债主对质并公开验方","expectedCost":"暴露证据来源","expectedPayoff":"立即换取救治机会"}],"selectedOptionKey":"risk","constraints":["病人当夜等不到半日后"],"rationale":"延误风险高于暴露来源，结果事件公开验方的依据","resultEventKey":"event_main"}]}`,
+        "舞台连续不超过 2 章，换场必须有非零耗时、连接或显式行程；受限地点每位在场者分别满足准入。情绪强度不能连续 3 章相同或连续高压，动作/揭示不得机械重播。",
+        "selectedOption 的结果事件必须兑现选项的行动、代价和结果，不能只写相近效果。不得编造前情、知情人、证据、报名、路线或护住后果。",
+        "只输出 cards，不输出解释。不要删除合法旧事件来逃避检查，也不要只改标题/字段外观而不修实际因果。",
+      ] : [
         "你是超长篇小说大纲俯瞰排片师（Outline Dry-Runner / outlinePlanner）。在不生成任何正文的前提下，将 targetArcs 展开为逐章 ChapterOutlineCard[]，统筹时间跨度、连续事件簇 vs 跳时间节点、平缓/高潮波形、开篇切入/收尾模式与剧情驱动的视角切换。",
+        input.repairViolations?.length
+          ? `【本轮优先修复项（只改 targetArcs 指定的违规章段，禁止改崩其他章！）】\n${input.repairViolations.map((v) => `- [${v.ruleId}] ${v.chapterNumber ? `Ch.${v.chapterNumber} ` : ""}${v.message}`).join("\n")}\n必须逐条清零，不得只改标题或元数据。`
+          : "",
+        input.previousCardsSummary
+          ? `【上一版/前批交接（保留合规章，续接状态终点）】\n${input.previousCardsSummary}`
+          : "",
+        input.planningTrackLedger
+          ? `【已建立状态轨道全史（同一 trackKey 必须从最近终点续写；fromState 不得比既往更早或更含糊，toState 不得重播既有揭示；发现/推断新信息前必须有本章亲历事件、在场报告者或既有知识轨道依据）】\n${input.planningTrackLedger}`
+          : "",
         "【硬性排片契约（由 pi-schema 与 DryRunChecker v2 严格机检，违反任意条都会被打回重排！）】",
         "1. 章节全覆盖：必须精确覆盖全部 targetArcs 的每一个章号（零缺章、零重章、零越界），`arcId` 必须原样使用 `targetArcs` 中的 `arcId`。",
-        "2. 状态变化与幕级 Delta 绑定：每一章的 `plannedDeltas` 必须包含至少 1 条 `irreversibility` 为 `'irreversible'` 或 `'info_shift'` 的 `StateDeltaSpec`！本幕 `availableArcDeltaIds` 与 `carryoverDeltas` 中的硬变化必须尽量全部落位并**原样引用其 `id`**（每章额外新增的本地变化可标 `id: \"NEW_LOCAL\"` 由宿主分配）。",
+        "2. 状态变化与幕级 Delta 绑定：每一章的 `plannedDeltas` 必须包含至少 1 条 `irreversibility` 为 `'irreversible'` 或 `'info_shift'` 的 `StateDeltaSpec`！本幕 `availableArcDeltaIds` 与 `carryoverDeltas` 中的硬变化必须尽量全部落位并**原样引用其 `id`**（每章额外新增的本地变化可标 `id: \"NEW_LOCAL\"` 由宿主分配）。**每个 arc required Delta ID 只允许出现在一张章卡中，跨章推进同一主题也必须新建本地 Delta，复用 ID 即结构失败。**",
+        input.batchMode
+          ? "2.1 【小批生成】本次只展开 targetArcs 当前 1~4 章，不得生成后续章，也不得重复 previousCardsSummary 已分配 Delta。每批最多 4 章是为了避免长 JSON 截断；保持剧情连续即可，不要把整幕剩余 Delta 全塞进本批。"
+          : "",
+        input.batchTimingNote
+          ? `2.2 【本批时间预算】${input.batchTimingNote} 前批交接已附每条 Delta 的 trackKey/fromStateKey/toStateKey，必须从其终点续写，禁止重置知识、关系或成长状态。`
+          : "",
         facetEnumSummary
           ? `3. 【Facet 合法枚举红线】凡 dimension="facet" 时，\`fromState / toState\` 必须严格取自以下注册表枚举，严禁自造档位：\n${facetEnumSummary}`
           : "3. 若使用 dimension=\"facet\"，必须严格使用 FacetRegistry 中注册的 facetKey 与合法值类型。",
         "4. 【外键与亡者禁入】`stageId` 必须取自 `activeStages`；`participantIds / focusCastIds / povConfig.povEntityId / plannedDeltas[].subjectId` 必须全部取自 `characterEntities`，**严禁出现 `deceasedEntityIds` 中的已死亡/已退场角色**！",
-        "4.5 【发现锁与关键事件】若 stageCatalog 的舞台带 discoveryPredicates，首次使用该舞台前的章卡必须已用 knowledge Delta 满足对应主体、objectEntityId 与目标状态，且 knowledge Delta 的 objectId 必须直接填写地点实体ID（不允许只写地点简称），禁止先进入后补发现；公路/道路 connections 视为双向但旅程不得短于 minTravelMinutes。若 authorProfile.keyEventPolicies 存在，必须在允许章窗用 keyEventKey 精确引用事件，并在同章 plannedDeltas 兑现 requiredDeltaTarget/requiredMilestoneId，禁止额外加场或只改标题不兑现状态变化。",
+        "4.5 【发现锁与关键事件】若 stageCatalog 的舞台带 discoveryPredicates，首次使用该舞台前的章卡必须已用 knowledge Delta 满足对应主体、objectEntityId 与目标状态，且 knowledge Delta 的 objectId 必须直接填写地点实体ID（不允许只写地点简称）。受限地点的 causedByEventKeys 与事件 summary 必须写明亲历证据或可靠来源、路线/入口如何获知，participantIds 中每位在场角色都必须分别满足地点准入与同行依据，不得只给主角补通行资格，禁止由一般药渣、传闻或无关线索直接锁定精确地点，禁止先进入后补发现；所有实际使用舞台必须进入可达路径，新舞台须与当前相关舞台双向登记 connections.toStageId/minTravelMinutes，禁止只建孤立节点；旅程不得短于 minTravelMinutes。若 authorProfile.keyEventPolicies 存在，必须在允许章窗用 keyEventKey 精确引用事件，并在同章 plannedDeltas 兑现 requiredDeltaTarget/requiredMilestoneId，禁止额外加场或只改标题不兑现状态变化。",
+        "4.6 【承重语义结构】所有 knowledge / relationship / belief Delta 必须填写稳定 trackKey、fromStateKey、toStateKey 和 causedByEventKeys，并在 planningEvents 中定义对应事件。所有 relationship Delta 必须填写 objectId=关系另一方，相遇历史用 facetKey=acquaintance 与 unmet/acquainted/identified，信任等动态变化使用独立 facetKey，严禁把相识与信任混成一条长句。知识阶段仅用 unknown/aware/suspected/believed/confirmed/refuted；幕内事件 presentation=onscreen 的行动者必须在 participantIds；幕外事件只能用 reported_offscreen 且必须有在场报告者或 sourceEventKeys。重大死亡、背叛、破裂等必须填 shockType，禁止靠标题/摘要暗示。",
+        `4.7 【揭示、抉择与关键事件兑现】核心揭示必须填写 revealUpdates：readerStageAfter 管理读者六阶段 seeded/noticed/interpreted/confirmed/acted_upon/metabolized，characterProgress 管理各人物阶段；新人物知道旧真相时不得让读者轨重复 confirmed。仅在 requiresCharacterSim=true 的关键两难、高潮/退场或不可逆多步对抗章填写 actorDecisions（目标、当时已知 trackKeys、2~4 个现实选项、所选选项、约束、理由和 resultEventKey；selectedOptionKey 必须是 options[].optionKey 之一的字符串，不得返回选项对象或下标；constraints 必须与 participantIds、planningEvents 和结果事件一致，不得把在场者写成不在场、把已有资源写成不可用或写出与结果相反的条件），每幕最多 1~2 名核心角色各一次，普通章默认 []，禁止每章每人例行填写，必须纳入明显更安全/低代价选项并解释不选的原因；knownTrackKeys 只能引用 actorId 本人当时已经建立且实际用于该决策的全部轨道，不得引用他人知识，也不得漏掉行动实际依赖的账册、资格、线索或规则，更不得引用 resultEventKey 或其后续事件才获得的知识；若决策依赖新信息，必须先安排对应知识 Delta，禁止只在决策包里写一个未注册主题名。带 keyEventKey 的章卡必须填写 keyEventRealization，覆盖策略 requiredSceneFunctions，causalEventKeys 串联至少两个真实 planningEvents（后事件用 sourceEventKeys 连接前事件），outputTrackKeys 落在本章 Delta，targetDeltaIds 兑现突破；禁止只在 costOrTrigger 里写两个字宣称事件功能已完成。关键章的 actorDecisions 结构示例：{"requiresCharacterSim":true,"actorDecisions":[{"actorId":"char_lu_zhao","goal":"在不暴露证据的前提下救人","knownTrackKeys":["sample_knowledge_topic"],"options":[{"optionKey":"safe","summary":"先私下验方","expectedCost":"耽误半日","expectedPayoff":"降低误判"},{"optionKey":"risk","summary":"当场公开验方","expectedCost":"暴露来源","expectedPayoff":"立即换取救治机会"}],"selectedOptionKey":"risk","constraints":["病人当夜等不到半日后"],"rationale":"公开验方是当前唯一来得及的证明","resultEventKey":"event_main"}]}；普通章 actorDecisions 必须为 []。`,
         "5. 【时间流与结构化时钟】严格对齐每幕 `timeSpanBudget` 与 `timeHorizon`。小时级副本（`unit === 'hours'`）在 `targetStoryTime` 填严格递增 `elapsedMinutes`；跨天/跨月长周期题材填 `calendarMonth`（1..12）并显式交替安排 `continuous_cluster` / `routine_skip` / `time_jump_montage`，跳步前章必须 `quiet_cut` 或 `dialogue_cutoff` 收口。",
-        "6. 【三轨节奏波浪与去重键】严禁连续 3 章 `intensity >= 4` 或 `climax_cluster`，每 2 章高压后插 1 章 `aftermath` 或 `daily_breather`；重大折损后 1~2 章留余波窗；**凡首次揭穿核心阴谋、关键机制或不可逆代价的 `info_shift` / `knowledge` 章节，必须填写简短语义 `revealTopicKey`（如 `ledger_forgery`、`memory_cost_name`），禁止留空且禁止复用 `confirmedRevealKeys`**；涉及大型公开场面填 `setpieceKey`（禁止复用本卷已用场面）；关键两难章设 `requiresCharacterSim: true`；**每章 `workingTitle` 必须独一无二，严禁与前文或同批次其他章重名**。",
+        "6. 【三轨节奏波浪与去重键】严禁连续 3 章 `intensity >= 4` 或 `climax_cluster`，每 2 章高压后插 1 章 `aftermath` 或 `daily_breather`；重大折损后 1~2 章留余波窗；**凡首次揭穿核心阴谋、关键机制或不可逆代价的 `info_shift` / `knowledge` 章节，必须按 4.7 填写稳定主题的 `revealUpdates`（`revealTopicKey` 仅用于真实信息揭示，存在时必须同章提供 `revealUpdates`，不得给非揭示的 facet/relationship 事件分配该字段），禁止留空且禁止复用 `confirmedRevealKeys` 重播读者轨**；涉及大型公开场面填 `setpieceKey`（禁止复用本卷已用场面）；关键两难章设 `requiresCharacterSim: true`；**每章 `workingTitle` 必须独一无二，严禁与前文或同批次其他章重名**。",
         "7. 【开篇与收尾形态】每章必填合法 `openingMode`（`mid_action` | `dialogue_cut_in` | `aftermath_cut` | `slice_of_life_detail`）与 `endingMode`（`quiet_cut` | `dialogue_cutoff` | `unresolved_action` | `dramatic_hook`），禁止连续 3 章同开篇或连续 3 章 `dramatic_hook`。",
-        "8. 【视角调度与三层配角】每章必填 `povConfig`（`povEntityId` + `povMode: main_lead | co_lead | parallel_cutaway`；注意：主角在场仅借他人视角观察请用 `co_lead`，`parallel_cutaway` 仅用于主角不在场的异地/异域切镜），标明 `focusCastIds` 与非持久 `ambientCast`。",
+        "8. 【视角调度与三层配角】每章必填 `povConfig`（`povEntityId` + `povMode: main_lead | co_lead | parallel_cutaway`；注意：主角在场仅借他人视角观察请用 `co_lead`，`parallel_cutaway` 仅用于主角不在场的异地/异域切镜），标明 `focusCastIds` 与非持久 `ambientCast`。single_protagonist 每章至少一项由主角本人作出并执行的承重选择或行动，高潮章不得只让盟友读规则/破局而主角被动认知；两位女主可有独立目标与高光，但不得替代主角持续行动主线。standing 不得把已获得的报名、身份或资格当成新结果重复获得，应推进其使用、代价或后果。",
         (input.draft.authorProfile.stagePolicy ??
           input.template.structuralRules.stagePolicy) === "anchored_arena"
           ? "9. 【固定主舞台策略 anchored_arena】允许核心主舞台连续驻留，但每章必填 `dramaticFocusZone`，严禁连续 3 章停留在同一焦点区且冲突形态雷同；`emotionTarget.intensity` 呈波浪起伏（不能连平 3 章，每幕至少 1 个峰值 >=4）。"
@@ -1726,13 +1875,6 @@ export class GenesisBlueprintRoles {
           : "",
         input.skillGuidance || input.planningSnapshot?.planningSkillGuidance
           ? `\n${input.skillGuidance || input.planningSnapshot?.planningSkillGuidance}`
-          : "",
-        input.repairViolations?.length
-          ? `\n【上一轮大纲预演违规清单（必须精准修正以下具体章节！）】\n${input.repairViolations.map((v) => `- [${v.ruleId}] ${v.chapterNumber ? `Ch.${v.chapterNumber} ` : ""}${v.message}`).join("\n")}${
-              input.previousCardsSummary
-                ? `\n【上一轮各章强度/开合快照（精准微调违规章，切勿改崩合规章！）】\n${input.previousCardsSummary}`
-                : ""
-            }`
           : "",
         "只输出单行紧凑合法 JSON：{ \"cards\": ChapterOutlineCard[] }（所有字段必须严格符合骨架，禁止省略必填字段）：",
         JSON.stringify({
@@ -1769,6 +1911,31 @@ export class GenesisBlueprintRoles {
                 reason: "紧贴主视角推进核心矛盾",
               },
               narrativeFraming: "straight",
+              revealTopicKey: "sample_truth",
+              revealUpdates: [
+                {
+                  topicKey: "sample_truth",
+                  readerStageAfter: "interpreted",
+                  characterProgress: [
+                    {
+                      entityId: sampleLeadId,
+                      stageAfter: "confirmed",
+                      sourceEventKey: "event_main",
+                    },
+                  ],
+                  sourceEventKeys: ["event_main"],
+                },
+              ],
+              actorDecisions: [],
+              planningEvents: [
+                {
+                  eventKey: "event_main",
+                  actorIds: Array.from(new Set([sampleLeadId, sampleSecondId])),
+                  summary: "推动本章承重状态变化的具体事件",
+                  stageId: sampleStageId,
+                  presentation: "onscreen",
+                },
+              ],
               plannedDeltas: [
                 sampleDelta ?? {
                   id: "NEW_LOCAL",
@@ -1778,6 +1945,26 @@ export class GenesisBlueprintRoles {
                   toState: "变化后具体状态",
                   irreversibility: "irreversible",
                   costOrTrigger: "触发该变化的客观事件与代价",
+                  trackKey: "sample_knowledge_topic",
+                  fromStateKey: "unknown",
+                  toStateKey: "confirmed",
+                  causedByEventKeys: ["event_main"],
+                  source: "agent_proposed",
+                },
+                {
+                  id: "NEW_RELATION",
+                  dimension: "relationship",
+                  facetKey: "trust",
+                  subjectId: sampleLeadId,
+                  objectId: sampleSecondId,
+                  fromState: "关系另一方的当前信任状态",
+                  toState: "本章推进后的信任状态",
+                  irreversibility: "elastic",
+                  costOrTrigger: "推动信任变化的具体事件与代价",
+                  trackKey: "trust",
+                  fromStateKey: "cautious_trust",
+                  toStateKey: "trusted_ally",
+                  causedByEventKeys: ["event_main"],
                   source: "agent_proposed",
                 },
               ],
@@ -1794,7 +1981,7 @@ export class GenesisBlueprintRoles {
             },
           ],
         }),
-      ]
+      ])
         .filter(Boolean)
         .join("\n"),
       userPrompt: JSON.stringify({
@@ -1804,7 +1991,11 @@ export class GenesisBlueprintRoles {
         targetArcs,
         availableArcDeltaIds,
         ...(input.planningSnapshot?.carryoverDeltas?.length
-          ? { carryoverDeltasMustAllocate: input.planningSnapshot.carryoverDeltas }
+          ? {
+              carryoverDeltasMustAllocate: input.planningSnapshot.carryoverDeltas.filter(
+                (delta) => !input.skipDeltaIds?.has(delta.id),
+              ),
+            }
           : {}),
         ...(input.planningSnapshot
           ? {
@@ -1848,6 +2039,9 @@ export class GenesisBlueprintRoles {
           : {}),
         activeStages,
         motifBudget: input.draft.authorProfile.motifBudget,
+        narrativeFocus: input.draft.authorProfile.narrativeFocus,
+        keyEventPolicies:
+          input.draft.authorProfile.keyEventPolicies ?? input.planningSnapshot?.keyEventPolicies,
         outlineRegistry: input.outlineRegistry ?? input.planningSnapshot?.outlineRegistry,
         // All-path foreshadowing (ALWAYS passed, never gated behind truthBible!)
         activeForeshadowing:
@@ -1981,11 +2175,12 @@ export class GenesisBlueprintRoles {
         "【硬性契约（严格机检）】",
         `1. 幕坐标锁定：volumeNumber=${input.targetVolume.volumeNumber}，chapterRange 必须严格为 [${startCh}, ${endCh}]（共 ${span} 章），arcId 填 "${canonicalArcId}"。`,
         `2. 变化量与结转承接：requiredDeltas 条数精确控制在 ${span} ~ ${span + 1} 条（不要堆过多冗余条目导致结构遗漏），至少 60% 为 irreversible 或 info_shift；每条 dimension 仅限 [relationship | knowledge | belief | location | possession | standing | vitality | facet] 之一；若输入中存在 \`carryoverDeltas\`，须承接并保留原 id，同时填入 \`carryoverDeltaIds\`；并至少推进 1 条本卷 \`remainingVolumeMilestones\`；承接里程碑的 Delta 必须在该 Delta 的 \`fulfillsMilestoneIds\` 中显式填写对应里程碑 ID，禁止只复制里程碑文本而丢失血缘。注意：exitGoal / emotionCurve / stageRotation / timeSpanBudget 必须全部写在 arcPlan 对象内部！`,
+        "2.1 承重状态轨道：knowledge / relationship / belief Delta 必须带稳定 trackKey/fromStateKey/toStateKey；知识用 unknown/aware/suspected/believed/confirmed/refuted，相遇历史用 facetKey=acquaintance 与 unmet/acquainted/identified，动态信任统一 facetKey=trust 且 objectId=关系另一方。facet 里程碑也必须带 trackKey（通常等于 facetKey）及与 fromState/toState 对应的 fromStateKey/toStateKey。章卡阶段会另补 causedByEventKeys，本幕不要虚构事件 ID。",
         "3. 确定性起止谓词：必须提供 1~3 条 `entryPredicates` 与 `exitPredicates`（使用真实 entityId 与通用谓词/已注册 custom_facet），供幕末确定性对账。",
         "4. 逐章情绪波形与舞台轮换：`emotionCurve` 长度必须等于本幕章数（每章含 chapterNumber、primaryEmotion、intensity 1..5、readerPayoff），至少 1 个峰值 >= 4 且不能连平 3 章；`stageRotation.allowedStageIds` 必须来自现有 `activeStages` 或本次 `newStages`（至少 2~4 个不同舞台）。",
         "5. 时间预算连续：`timeSpanBudget.expectedStartDay` 必须从当前故事时间 / 上幕终点（Day >= " +
           startDay +
-          "）自然衔接，严禁倒退或超出本卷终点预算。",
+          "）自然衔接，严禁倒退或超出本卷终点预算；使用月度日历时必须同时填 startCalendarMonth/endCalendarMonth，标签只作展示。",
         "6. 严禁复活亡者：禁止在任何字段中引用 `deceasedEntityIds` 内的实体。若本幕切入全新小世界/新地图（如快穿新副本、跨洲新舞台），可在 `newStages`、`newEntities`（仅建本幕关键配角/目标物/势力）与 `newForeshadowing` 中增量注册，新实体 ID 必须带清晰前缀且不与已有冲突。新增舞台必须用 connections 声明与既有舞台的双向连接（toStageId + minTravelMinutes），受限地点用结构化 discoveryPredicates（含 objectEntityId=受限舞台ID），且首次使用前必须安排满足谓词的 knowledge Delta；开局已知普通舞台不加发现锁。",
         facetEnumSummary
           ? `7. Facet 合法枚举红线：\n${facetEnumSummary}`
@@ -2023,6 +2218,9 @@ export class GenesisBlueprintRoles {
                 toState: "本幕完成后状态",
                 irreversibility: "irreversible",
                 costOrTrigger: "推动该变化的事件与代价",
+                trackKey: "sample_knowledge_topic",
+                fromStateKey: "unknown",
+                toStateKey: "confirmed",
                 source: "agent_proposed",
               },
             ],
@@ -2290,6 +2488,7 @@ export class GenesisBlueprintRoles {
         `你是超长篇小说分形跨卷架构师（Inter-Volume Layer Expander）。现在正在承接第 ${input.balanceSheet.completedVolumeNumber} 卷的《资产负债表》，专门规划**第 ${input.targetVolumeNumber} 卷**（严格覆盖第 ${volStart}..${volEnd} 章），只输出单行紧凑合法 JSON。`,
         "【跨卷铁律（绝不可违反！）】",
         `1. 严禁修改历史卷与宪法：仅规划 volumeNumber=${input.targetVolumeNumber}、chapterRange=[${volStart}, ${volEnd}] 的新卷与新卷**前 2 幕**（**arcPlans 严格只输出 2 幕**，不要一次性输出 3~5 幕，后续幕由卷内 ArcPlanner 滚动生成！每幕 7~10 章，从第 ${volStart} 章连续起排，arcId 用 arc_v${input.targetVolumeNumber}_01 / arc_v${input.targetVolumeNumber}_02；**每幕 \`requiredDeltas\` 条数必须 >= 该幕章数**，例如 8 章的幕至少给 8 条 \`requiredDeltas\`！）。每条 \`requiredDeltas[].dimension\` 与 \`milestoneDeltas[].dimension\` **仅限 [relationship | knowledge | belief | location | possession | standing | vitality | facet] 之一**（严禁自造 debt / cost / status / power 等非标准枚举，题材专属维度一律填 \`"facet"\` 并配 \`facetKey\`！）。严禁覆写全书铁律；若新卷引入新的局部机制，仅可放进可选 \`constitutionPatch\`。`,
+        `1.1 承重状态轨道：knowledge / relationship / belief Delta 必须带稳定 trackKey/fromStateKey/toStateKey，知识阶段仅用 unknown/aware/suspected/believed/confirmed/refuted；相遇历史用 facetKey=acquaintance 与 unmet/acquainted/identified，动态信任统一 facetKey=trust 且 objectId=关系另一方；facet 里程碑也带 trackKey 和对应状态键。关键事件策略必须保留并细化 requiredSceneFunctions。`,
         `2. 严禁复活亡者：\`deceasedEntityIds\` 中的角色绝不得出现在新卷阵容、Delta 或伏笔中。`,
         "3. 强制承接跨卷资产：必须延续存活核心角色（`survivingCoreEntities`），并从 `longArcVaultToAwaken` 中至少挑选 1 条主线长伏笔放入 `awakenedVaultIds` 与新卷前 2 幕的回收/推进计划中。",
         "4. 跨卷开放式反同构（绝不换皮复读！）：仔细对照 `recentVolumeArchetypeBlacklist` 中前卷已写过的 `coreResolutionPattern`（破局方式）与 `highFreqMechanicTerms`（高频手段词），**本卷必须彻底避开上一卷的高频手段词并换用全新博弈/破局维度**，并在 `volumePlan.archetypePlan` 中写清 `coreResolutionPattern`、`climaxMechanism` 与 `differentiationNote`（明确对比前卷弃用了什么、本卷新开了什么）。",

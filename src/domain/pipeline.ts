@@ -130,6 +130,8 @@ export interface GenesisWorkstreamAssessment {
   needsFairPlayAuditProb: number;
   needsLongRangeProgressionAuditProb: number;
   needsMultiFactionRedTeamProb: number;
+  requestedMinCast?: number;
+  requestedMinFactions?: number;
   timeHorizonScale: "hours" | "days" | "months_or_years";
   timeHorizonConfidence: number;
 }
@@ -149,17 +151,55 @@ export interface ComplexityTriageReport {
   rationale: string;
 }
 
+export const DISMISSIBLE_OUTLINE_WARNING_RULES = new Set([
+  "CONSECUTIVE_SAME_CONFLICT",
+  "ACTION_COOLDOWN_VIOLATED",
+  "ACTOR_DECISION_KNOWLEDGE_UNKNOWN",
+  "DELTA_RELATIONAL_STATE_CHAIN_BREAK",
+  "REVEAL_CHARACTER_REPLAY",
+]);
+
 export interface PlanningSemanticIssue {
   chapterNumber: number;
-  category: "key_event" | "discovery" | "narrative_focus" | "actor_decision";
+  category:
+    | "key_event"
+    | "discovery"
+    | "narrative_focus"
+    | "actor_decision"
+    | "state_continuity"
+    | "reveal_replay";
   severity: "warning" | "blocker";
   message: string;
   evidence: string;
+  path?: string;
+  repairScope?: "objective_patch" | "single_scene" | "structural_replan";
+  fingerprint?: string;
+}
+
+export interface PlanningSemanticOverride {
+  fingerprint: string;
+  reason: string;
+  approvedBy: "author" | "simulated_author";
+  createdAt: number;
+}
+
+export interface OutlineSemanticGateReport {
+  inputHash: string;
+  cardsHash: string;
+  status: "completed" | "unavailable" | "needs_human";
+  passed: boolean;
+  reviewedChapterCount: number;
+  issues: PlanningSemanticIssue[];
+  summary: string;
+  systemOneSignals?: Record<string, number>;
+  appliedOverrideFingerprints?: string[];
+  dismissedRuleIds?: string[];
 }
 
 export interface PlanningSemanticAuditReport {
   reviewedChapterCount: number;
   issues: PlanningSemanticIssue[];
+  dismissedRuleIds?: string[];
   summary: string;
 }
 
@@ -197,6 +237,8 @@ export type BlueprintRunStage =
   | "SLOT_GATING"
   | "SAMPLING_PROSE"
   | "DRY_RUNNING_OUTLINE"
+  | "AUDITING_OUTLINE_SEMANTICS"
+  | "NEEDS_HUMAN"
   | "CRYSTALLIZING"
   | "REAUDITING_CANON"
   | "RESOLVING_CONFLICT"
@@ -399,6 +441,8 @@ export interface BlueprintRunRecord {
   sampleProse?: SampleProseArtifact;
   dryRunCards?: ChapterOutlineCard[];
   dryRunReport?: DryRunOutlineReport;
+  semanticAudit?: OutlineSemanticGateReport;
+  semanticOverrides?: PlanningSemanticOverride[];
   conflictReport?: CanonConflictReport;
   resolutionChoice?: ConflictResolutionChoice;
   simulatedAuthorNotes?: string[];
@@ -803,6 +847,7 @@ export interface VerificationIssue {
     | "FACET_GLOBAL_CEILING_EXCEEDED"
     | "FACET_MISSING_CAUSAL_EVENT"
     | "STORY_TIME_REGRESSION"
+    | "STORY_TIME_STRUCTURE_MISSING"
     | "STORY_TIME_PERIOD_REGRESSION"
     | "STORY_TIME_TARGET_MISMATCH"
     | "MISDIRECTION_AS_OBJECTIVE_FACT"

@@ -44,6 +44,7 @@ import type {
   DreamingRunRecord,
   DreamingRunStage,
   GenesisInteractionMode,
+  PlanningSemanticOverride,
   VolumeBalanceSheet,
 } from "./pipeline.js";
 
@@ -102,7 +103,7 @@ export type EngineEvent =
       type: "gate.human_required";
       runKind: "blueprint" | "chapter";
       runId: string;
-      reason: "NEEDS_HUMAN" | "RESOLVING_CONFLICT" | "PREFLIGHT_REVIEW";
+      reason: "NEEDS_HUMAN" | "RESOLVING_CONFLICT" | "PREFLIGHT_REVIEW" | "OUTLINE_SEMANTIC_REVIEW";
       summary: string;
       timestamp: number;
     }
@@ -190,6 +191,11 @@ export interface BlueprintControllerFacade {
   ): Promise<BlueprintRunRecord>;
   approveAndCommit(runId: string): Promise<BlueprintRunRecord>;
   resumeFromDryRun(runId: string): Promise<BlueprintRunRecord>;
+  revalidateCurrentCandidate(runId: string): Promise<BlueprintRunRecord>;
+  resolveOutlineSemanticReview(
+    runId: string,
+    overrides: Array<Omit<PlanningSemanticOverride, "createdAt">>,
+  ): Promise<BlueprintRunRecord>;
   abortRun(runId: string): Promise<BlueprintRunRecord>;
   planNextArcInVolume(options?: {
     volumeNumber?: number;

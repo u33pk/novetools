@@ -8,7 +8,6 @@ import {
   loadOrInitNoveConfig,
   reconcileArcOutcome,
   reconcileVolumeOutcome,
-  registerRevealTopic,
   sha256Hex,
 } from "../dist/index.js";
 
@@ -19,11 +18,20 @@ const executeChaptersArg = process.argv.find((arg) =>
 const EXECUTION_CHAPTERS = executeChaptersArg
   ? Math.max(1, Math.min(TARGET_CHAPTERS, Number(executeChaptersArg.split("=")[1]) || TARGET_CHAPTERS))
   : TARGET_CHAPTERS;
+const runNameArg = process.argv.find((arg) => arg.startsWith("--run-name="));
+const runName = runNameArg?.split("=").slice(1).join("=").trim();
+if (runName && !/^[a-zA-Z0-9._-]+$/.test(runName)) {
+  throw new Error("--run-name 仅允许字母、数字、点、下划线和连字符");
+}
 const BENCH_DIR = resolve(
   process.cwd(),
   ".nove",
   "bench-t07-300ch",
-  ...(EXECUTION_CHAPTERS < TARGET_CHAPTERS ? [`smoke-${EXECUTION_CHAPTERS}`] : []),
+  ...(EXECUTION_CHAPTERS < TARGET_CHAPTERS
+    ? [`smoke-${EXECUTION_CHAPTERS}${runName ? `-${runName}` : ""}`]
+    : runName
+      ? [runName]
+      : []),
 );
 const RESET = process.argv.includes("--reset");
 
@@ -45,6 +53,14 @@ devConfig.workspace.sqlitePath = resolve(BENCH_DIR, "novel.sqlite");
 devConfig.workspace.exportDir = resolve(BENCH_DIR, "exports");
 devConfig.workspace.autoMaterializeOutbox = true;
 devConfig.embedding.enabled = false; // Pure outline stress test; skip vector HTTP calls
+const plannerModelArg = process.argv.find((arg) => arg.startsWith("--planner-model="));
+const plannerProviderArg = process.argv.find((arg) => arg.startsWith("--planner-provider="));
+if (plannerModelArg) {
+  devConfig.roles.outlinePlanner.modelId = plannerModelArg.split("=").slice(1).join("=").trim();
+}
+if (plannerProviderArg) {
+  devConfig.roles.outlinePlanner.provider = plannerProviderArg.split("=").slice(1).join("=").trim();
+}
 devConfig.genesis = {
   ...(devConfig.genesis ?? {
     defaultInteractionMode: "autopilot_test",
@@ -62,9 +78,10 @@ devConfig.genesis = {
 const T07_SEED = [
   `【T-07：单主角传统修仙｜300 章单世界连续规划基线】`,
   `总章数严格 300，故事总跨度 350 年（约 127750 天），authorProfile.targetTotalChapters=300；Roadmap 以 6~8 个阶段覆盖 1..300 章，第 1 卷约 45~50 章，后续卷由滚动跨卷立项展开。全书是同一连续世界，不换世界、不靠群像分线、不要求惊喜反转，只要求传统升级小说无规划穿帮地落地。`,
+  `验收模式：authorProfile.planningSemanticPolicy={strict:true,allowHumanOverride:false}；所有结构 warning、语义 warning、审计不可用或证据缺失均禁止提交，不允许人工忽略。`,
   `人物结构：唯一男主角“陆昭”（male，唯一持续 POV 与行动主线）+ 两位女主角“苏晚晴”“叶青棠”（female，均有独立目标与连续成长，但不是并列主角）；全书约 30 名重要配角按地域和阶段轮换，其他不重要配角只作生活生态。明确持续反派“裴寂”，目标、资源、知识边界与备选计划必须长期自洽，禁止降智、越权知情或为主角升级故意放水。`,
   `严格成长：在 FacetRegistry 注册 character 级 cultivation_rank ordered_enum，九个大境界依次为 练气、筑基、金丹、元婴、化神、炼虚、合体、大乘、渡劫，每个大境界细分 初期、中期、后期、圆满，共 36 个有序值。陆昭从“练气初期”出发，最终必须到“渡劫圆满”；maxStepJump=1、minChaptersPerStep=4、requireCausalEvent=true，每卷用 facetCaps 锁定上限，禁止跳级、无因回退或终局新增境界。`,
-  `有限论道：仅 8 次大境界突破使用论道，小层次提升不靠论道顿悟。开书时在 authorProfile.keyEventPolicies 分别登记 discourse_foundation、discourse_core、discourse_nascent_soul、discourse_spirit、discourse_void、discourse_body、discourse_mahayana、discourse_tribulation，各 maxOccurrences=1、requiredConflictTypes=["规则博弈","多方谈判","信息差反转"]，并给每次事件配置合理不重叠的章窗与 requiredDeltaTarget：dimension=facet、facetKey=cultivation_rank、subjectId=陆昭实体ID，toState 依次为 筑基初期、金丹初期、元婴初期、化神初期、炼虚初期、合体初期、大乘初期、渡劫初期。章卡必须以 keyEventKey 引用对应事件，且同章 plannedDeltas 必须兑现目标突破并绑定对应里程碑；不得额外安排论道。`,
+  `有限论道：仅 8 次大境界突破使用论道，小层次提升不靠论道顿悟。开书时在 authorProfile.keyEventPolicies 分别登记 discourse_foundation、discourse_core、discourse_nascent_soul、discourse_spirit、discourse_void、discourse_body、discourse_mahayana、discourse_tribulation，各 maxOccurrences=1、requiredConflictTypes=["规则博弈","多方谈判","信息差反转"]、requiredSceneFunctions=["cognitive_challenge","evidence_driven_reframe","breakthrough_caused_by_new_understanding"]，并给每次事件配置合理不重叠的章窗与 requiredDeltaTarget：dimension=facet、facetKey=cultivation_rank、subjectId=陆昭实体ID，toState 依次为 筑基初期、金丹初期、元婴初期、化神初期、炼虚初期、合体初期、大乘初期、渡劫初期。章卡必须以 keyEventKey 引用对应事件，且同章 plannedDeltas 必须兑现目标突破并绑定对应里程碑；不得额外安排论道。`,
   `地图扩张：小镇 → 县域 → 宗门与地域势力 → 大陆核心 → 秘境和隐蔽世家 → 终局区域。stageCatalog 必须按书级剧情建立 discoveryPredicates 和 connections：开局已经知道的普通小镇、药铺、道路等舞台一律不要设置 discoveryPredicates；只有真正隐秘/受限地点才用结构化陆昭 knows 谓词锁定（subjectId=陆昭实体ID、predicate="knows"、objectEntityId=地点ID、op="exists"、label 完整），禁止写自然语言字符串。connections 按实际道路双向登记并注明 minTravelMinutes；先发现后使用，严禁瞬移、未解锁秘境/隐世家族突然救场。地图和旅程必须与 350 年、各境界寿命、伤势和配角衰老一致。`,
   `里程碑血缘：Roadmap/Volume milestoneDeltas 必须覆盖各大境界与最终“渡劫圆满”，滚幕 Delta 用 fulfillsMilestoneIds 绑定父里程碑。两位女主、重要配角、反派计划和核心伏笔均需连续收束；每幕结束独立复核裴寂当时知道什么、有哪些合理行动、为何实际选择没有降智。`,
 ].join("\n");
@@ -117,11 +134,76 @@ function log(msg) {
   console.log(`[${ts}] ${msg}`);
 }
 
+function assertSemanticRunAccepted(run, label) {
+  if ((run.dryRunCards?.length ?? 0) === 0) return;
+  const cardsHash = sha256Hex(JSON.stringify(run.dryRunCards));
+  if (!run.semanticAudit?.passed || run.semanticAudit.cardsHash !== cardsHash) {
+    throw new Error(
+      `${label} 未通过提交前语义验收：stage=${run.stage}，issues=${run.semanticAudit?.issues?.length ?? "missing"}`,
+    );
+  }
+}
+
+function getAcceptedProjection() {
+  const existing = host.store.getOutlineProjectionState();
+  const canonicalFacts = host.store.listTemporalFacts({
+    includeHistorical: true,
+    source: "canon",
+  });
+  const facts = new Map(canonicalFacts.map((fact) => [fact.id, fact]));
+  for (const fact of existing?.facts ?? []) facts.set(fact.id, fact);
+  const foreshadowingById = Object.fromEntries(
+    host.store.listForeshadowing({ source: "canon" }).map((record) => [record.id, record]),
+  );
+  Object.assign(foreshadowingById, existing?.foreshadowingById ?? {});
+  return existing
+    ? { ...existing, facts: Array.from(facts.values()), foreshadowingById }
+    : {
+        mode: "outline_projection",
+        chapters: [],
+        facts: Array.from(facts.values()),
+        foreshadowingById,
+        entityLifecycleById: {},
+        updatedAtChapter: 0,
+      };
+}
+
+function applyProjectionFactTransitions(facts, transitions, chapterNumber) {
+  const next = structuredClone(facts);
+  for (const transition of transitions) {
+    for (const fact of next) {
+      if (
+        fact.validToChapter === null &&
+        fact.subjectId === transition.subjectId &&
+        fact.predicate === transition.predicate &&
+        (fact.objectEntityId ?? "") === (transition.objectEntityId ?? "")
+      ) {
+        fact.validToChapter = chapterNumber;
+      }
+    }
+    if (transition.action === "upsert_and_close_previous") {
+      next.push({
+        id: `projection_fact_${chapterNumber}_${next.length}`,
+        subjectId: transition.subjectId,
+        predicate: transition.predicate,
+        ...(transition.objectEntityId ? { objectEntityId: transition.objectEntityId } : {}),
+        value: transition.value ?? "",
+        validFromChapter: chapterNumber,
+        validToChapter: null,
+        provenance: {
+          sourceChapter: chapterNumber,
+          evidenceQuote: transition.evidenceQuote,
+        },
+      });
+    }
+  }
+  return next;
+}
+
 /**
- * Simulates committing a planned chapter WITHOUT calling Writer/StyleEditor/Auditor,
- * exercising real Canon state transitions, storyTime advancement, and arc-end reconciliation.
+ * Accepts a validated chapter card into the outline-only projection, never into prose Canon.
  */
-function commitSimulatedChapterFromCard(card, volumeNumber) {
+function projectChapterFromCard(card, volumeNumber) {
   const chNum = card.chapterNumber;
   const now = Date.now();
   const title = card.workingTitle || `第${chNum}章`;
@@ -136,7 +218,8 @@ function commitSimulatedChapterFromCard(card, volumeNumber) {
     unresolvedBeatHook: card.hookType ?? "推进至下一节拍",
   };
 
-  const observedDeltas = (card.plannedDeltas ?? []).map((d) => ({
+  const projectedDeltas = (card.plannedDeltas ?? []).map((d) => ({
+    basis: "outline_projection",
     plannedDeltaId: d.id,
     dimension: d.dimension,
     ...(d.facetKey ? { facetKey: d.facetKey } : {}),
@@ -148,17 +231,14 @@ function commitSimulatedChapterFromCard(card, volumeNumber) {
     ...(d.fulfillsMilestoneIds?.length
       ? { fulfillsMilestoneIds: d.fulfillsMilestoneIds }
       : {}),
-    evidenceQuote: `[模拟兑现 Ch.${chNum}] ${d.costOrTrigger}`,
+    evidenceQuote: `[规划投影 Ch.${chNum}] ${d.costOrTrigger}`,
   }));
 
   // Materialize lightweight Canon factTransitions & lifecycleUpdates so temporal_facts, deceasedEntityIds & exitPredicates are genuinely exercised
   const entitiesById = new Map(host.store.listEntities().map((e) => [e.id, e]));
   const factTransitions = [];
   const lifecycleUpdates = [];
-  const DEATH_SIGNAL_RE =
-    /(死亡|阵亡|身亡|被杀|处决|抹杀|毙命|咽气|淘汰出局|彻底陨落|尸骨无存|\bdead\b|\bkilled\b|\bdeceased\b)/i;
-
-  for (const d of observedDeltas) {
+  for (const d of projectedDeltas) {
     const subj = entitiesById.get(d.subjectId);
     if (d.dimension === "location") {
       factTransitions.push({
@@ -192,13 +272,13 @@ function commitSimulatedChapterFromCard(card, volumeNumber) {
         action: "upsert_and_close_previous",
         subjectId: d.subjectId,
         predicate: "knows",
-        value: d.toState,
+        value: d.trackKey
+          ? { trackKey: d.trackKey, stage: d.toStateKey, label: d.toState }
+          : d.toState,
         evidenceQuote: d.evidenceQuote,
       });
     } else if (d.dimension === "vitality") {
-      const isFatal =
-        DEATH_SIGNAL_RE.test(`${d.toState} ${d.evidenceQuote}`) &&
-        subj?.tier !== "protagonist";
+      const isFatal = d.toState === "dead" || d.toState === "eliminated";
       factTransitions.push({
         action: "upsert_and_close_previous",
         subjectId: d.subjectId,
@@ -267,20 +347,7 @@ function commitSimulatedChapterFromCard(card, volumeNumber) {
     }
   }
 
-  const runId = `sim_ch_${chNum}_${now}`;
-  const runRecord = {
-    runId,
-    chapterNumber: chNum,
-    volumeNumber,
-    arcId: card.arcId,
-    stage: "COMMITTING",
-    revisionCount: 0,
-    replanCount: 0,
-    createdAt: now,
-    updatedAt: now,
-  };
-  host.store.saveChapterRun(runRecord);
-
+  const runId = `projection_ch_${chNum}_${now}`;
   const chapterRecord = {
     chapterNumber: chNum,
     volumeNumber,
@@ -293,72 +360,110 @@ function commitSimulatedChapterFromCard(card, volumeNumber) {
     contentHash: sha256Hex(stubContent),
     createdAt: now,
   };
-
-  const memoryProposal = {
-    chapterDigest: {
-      chapterNumber: chNum,
-      volumeNumber,
-      arcId: card.arcId,
-      title,
-      oneLineHook: card.hookType ?? card.workingTitle,
-      sceneBreakdown: [card.summary],
-      resolvedProblems: (card.plannedDeltas ?? [])
-        .slice(0, 2)
-        .map((d) => `${d.subjectId}:${d.fromState}->${d.toState}`),
-      openThreads: card.hookType ? [card.hookType] : [],
-      tropeTags: card.signatureActionTags ?? [],
-      ...(card.setpieceKey ? { setpieceKey: card.setpieceKey } : {}),
-    },
-    exitAnchor,
-    newEntities: [],
-    lifecycleUpdates,
-    timelineEvents: [
-      {
-        id: `evt_sim_${chNum}`,
-        chapter: chNum,
-        storyTime: card.targetStoryTime,
-        summary: card.summary,
-        participantIds: card.participantIds ?? [],
-        locationId: card.stageId,
-        causalParentIds: [],
-        weight: card.emotionTarget?.intensity >= 4 ? 3 : 2,
-      },
-    ],
-    factTransitions,
-    foreshadowingUpdates,
-    wikiNotes: [],
-    observedDeltas,
-    detectedActionTags: card.signatureActionTags ?? [],
-    detectedMotifLabels: card.motifLabelsUsed ?? [],
+  const timelineEvents = (card.planningEvents?.length
+    ? card.planningEvents
+    : [
+        {
+          eventKey: `chapter_summary_${chNum}`,
+          actorIds: card.participantIds ?? [],
+          summary: card.summary,
+          stageId: card.stageId,
+          presentation: "onscreen",
+          shockType: card.shockType,
+        },
+      ]
+  ).map((event) => ({
+    id: `projection_event_${chNum}_${event.eventKey}`,
+    chapter: chNum,
+    storyTime: card.targetStoryTime,
+    summary: event.summary,
+    participantIds: event.actorIds,
+    locationId: event.stageId ?? card.stageId,
+    causalParentIds: (event.sourceEventKeys ?? []).map(
+      (key) => `projection_event_${chNum}_${key}`,
+    ),
+    weight:
+      (event.shockType && event.shockType !== "none") ||
+      (card.emotionTarget?.intensity ?? 0) >= 4
+        ? 3
+        : 2,
+    ...(event.shockType ? { shockType: event.shockType } : {}),
+  }));
+  const digest = {
+    chapterNumber: chNum,
+    volumeNumber,
+    arcId: card.arcId,
+    title,
+    oneLineHook: card.hookType ?? card.workingTitle,
+    sceneBreakdown: [card.summary],
+    resolvedProblems: (card.plannedDeltas ?? [])
+      .slice(0, 2)
+      .map((d) => `${d.subjectId}:${d.fromState}->${d.toState}`),
+    relationshipShift: card.emotionTarget?.readerPayoff,
+    foreshadowingTouchedIds: [],
+    tropeTags: card.signatureActionTags ?? [],
+    ...(card.setpieceKey ? { setpieceKey: card.setpieceKey } : {}),
+    openingPattern: card.openingMode ?? "mid_action",
+    endingHookType: card.endingMode ?? card.hookType ?? "quiet_cut",
+    tokenEstimate: Math.ceil(stubContent.length / 2),
   };
 
-  host.store.commitChapterRun(runId, chapterRecord, memoryProposal, {
-    enableTierBProseChunks: false,
-  });
-
-  // Update reveal topic status if card had a revealTopicKey
-  if (card.revealTopicKey) {
-    const reg = host.store.getOutlineRegistry();
-    if (reg) {
-      registerRevealTopic(reg, card.revealTopicKey, {
-        status: "confirmed",
-        confirmedChapter: chNum,
-      });
-      reg.updatedAtChapter = chNum;
-      host.store.saveOutlineRegistry(reg, chNum);
+  host.store.withTransaction(() => {
+    const projection = getAcceptedProjection();
+    projection.facts = applyProjectionFactTransitions(
+      projection.facts,
+      factTransitions,
+      chNum,
+    );
+    for (const update of lifecycleUpdates) {
+      projection.entityLifecycleById[update.entityId] = update.lifecycle;
     }
-  }
+    for (const update of foreshadowingUpdates) {
+      const record = projection.foreshadowingById[update.foreshadowingId];
+      if (!record) continue;
+      const statusAfter = update.action === "pay_off" ? "paid_off" : "hinted";
+      record.status = statusAfter;
+      if (update.revealStageAfter) record.revealStage = update.revealStageAfter;
+      record.updates = [
+        ...(record.updates ?? []),
+        {
+          chapter: chNum,
+          note: update.note,
+          evidenceQuote: update.evidenceQuote,
+          statusAfter,
+          ...(update.revealStageAfter
+            ? { revealStageAfter: update.revealStageAfter }
+            : {}),
+        },
+      ];
+      projection.foreshadowingById[record.id] = record;
+    }
+    projection.chapters = projection.chapters.filter(
+      (record) => record.chapter.chapterNumber !== chNum,
+    );
+    projection.chapters.push({
+      runId,
+      chapter: chapterRecord,
+      digest,
+      projectedDeltas,
+      timelineEvents,
+      createdAt: now,
+    });
+    projection.chapters.sort(
+      (left, right) => left.chapter.chapterNumber - right.chapter.chapterNumber,
+    );
+    projection.updatedAtChapter = chNum;
+    host.store.saveOutlineProjectionState(projection);
+  });
 }
 
 function finalizeArcSummaryAndReconciliation(arc, lastCard) {
-  const observedDeltasInArc = [];
+  const projectedDeltasInArc = [];
   for (let ch = arc.chapterRange[0]; ch <= arc.chapterRange[1]; ch++) {
-    const committed = host.store
-      .listChapterRuns(ch)
-      .find((r) => r.stage === "COMMITTED");
-    for (const d of committed?.memoryProposal?.observedDeltas ?? []) {
-      observedDeltasInArc.push(d);
-    }
+    const projected = getAcceptedProjection().chapters.find(
+      (record) => record.chapter.chapterNumber === ch,
+    );
+    projectedDeltasInArc.push(...(projected?.projectedDeltas ?? []));
   }
   const volumePlan = host.memory
     .getVolumePlans()
@@ -371,15 +476,18 @@ function finalizeArcSummaryAndReconciliation(arc, lastCard) {
     arcPlan: arc,
     isArcBoundary: true,
   });
-  const rec = reconcileArcOutcome({
-    arc,
-    observedDeltasInArc,
-    activeEntities: host.store.listEntities(),
-    activeFacts: host.store.listTemporalFacts({ atChapter: arc.chapterRange[1] }),
-    latestStoryTime: lastCard?.targetStoryTime,
-    timeBudgetHardDrift: timeDrift.severity === "hard_drift",
-    reconciledAtChapter: arc.chapterRange[1],
-  });
+  const rec = {
+    ...reconcileArcOutcome({
+      arc,
+      projectedDeltasInArc,
+      activeEntities: host.store.listEntities(),
+      activeFacts: host.store.listTemporalFacts({ atChapter: arc.chapterRange[1] }),
+      latestStoryTime: lastCard?.targetStoryTime,
+      timeBudgetHardDrift: timeDrift.severity === "hard_drift",
+      reconciledAtChapter: arc.chapterRange[1],
+    }),
+    evidenceBasis: "projected",
+  };
   host.store.upsertArcReconciliation(rec);
   arc.reconciliationStatus =
     rec.status === "reconciled"
@@ -406,7 +514,7 @@ function finalizeArcSummaryAndReconciliation(arc, lastCard) {
       chapterRange: arc.chapterRange,
       summary: `本幕《${arc.title}》覆盖 Ch.${arc.chapterRange[0]}..${arc.chapterRange[1]}，推进「${arc.coreProblem}」，达成「${arc.exitGoal}」，实测完成 ${rec.completedDeltaIds.length}/${rec.plannedDeltaCount} 条核心变化。`,
       resolvedForeshadowingIds: arc.expectedPayoffForeshadowingIds ?? [],
-      majorStateShifts: observedDeltasInArc
+      majorStateShifts: projectedDeltasInArc
         .slice(0, 5)
         .map((d) => `${d.subjectId}:${d.fromState}->${d.toState}`),
       createdAtChapter: arc.chapterRange[1],
@@ -444,14 +552,12 @@ function finalizeVolumeAndReconcile(volPlan) {
     host.store.syncVolumeActualEndDay(volNum, actualEndDay);
   }
 
-  const observedDeltasInVolume = [];
+  const projectedDeltasInVolume = [];
   for (let ch = volPlan.chapterRange[0]; ch <= volPlan.chapterRange[1]; ch++) {
-    const committed = host.store
-      .listChapterRuns(ch)
-      .find((run) => run.stage === "COMMITTED");
-    for (const delta of committed?.memoryProposal?.observedDeltas ?? []) {
-      observedDeltasInVolume.push(delta);
-    }
+    const projected = getAcceptedProjection().chapters.find(
+      (record) => record.chapter.chapterNumber === ch,
+    );
+    projectedDeltasInVolume.push(...(projected?.projectedDeltas ?? []));
   }
   const lastArc = volArcs[volArcs.length - 1];
   const timeDrift = evaluateTimeBudgetDrift({
@@ -462,16 +568,19 @@ function finalizeVolumeAndReconcile(volPlan) {
     arcPlan: lastArc,
     isArcBoundary: true,
   });
-  const volumeReport = reconcileVolumeOutcome({
-    volume: volPlan,
-    arcs: volArcs,
-    observedDeltasInVolume,
-    activeEntities: allEntities,
-    activeFacts: host.store.listTemporalFacts({ atChapter: volPlan.chapterRange[1] }),
-    latestStoryTime: lastVolChapter?.storyTime,
-    timeBudgetHardDrift: timeDrift.severity === "hard_drift",
-    reconciledAtChapter: volPlan.chapterRange[1],
-  });
+  const volumeReport = {
+    ...reconcileVolumeOutcome({
+      volume: volPlan,
+      arcs: volArcs,
+      projectedDeltasInVolume,
+      activeEntities: allEntities,
+      activeFacts: host.store.listTemporalFacts({ atChapter: volPlan.chapterRange[1] }),
+      latestStoryTime: lastVolChapter?.storyTime,
+      timeBudgetHardDrift: timeDrift.severity === "hard_drift",
+      reconciledAtChapter: volPlan.chapterRange[1],
+    }),
+    evidenceBasis: "projected",
+  };
   host.store.upsertVolumeReconciliation(volumeReport);
   log(
     `[Volume ${volNum} 对账] status=${volumeReport.status} | missedDeltas=${volumeReport.missedDeltaIds.length} | missedMilestones=${volumeReport.missedMilestoneIds.length}`,
@@ -563,6 +672,7 @@ async function main() {
     if (bpRun.stage !== "COMMITTED") {
       throw new Error(`开书立项未提交，当前 stage=${bpRun.stage}, err=${bpRun.lastError}`);
     }
+    assertSemanticRunAccepted(bpRun, "开书立项");
     const v1 = host.memory.getVolumePlans()[0];
     const arcs = host.memory.getArcPlans();
     const activeSkills = host.memory.getAuthorProfile()?.activeSkillIds ?? [];
@@ -637,6 +747,7 @@ async function main() {
           `第 ${completedVol.volumeNumber + 1} 卷跨卷立项失败：stage=${run.stage}, err=${run.lastError}`,
         );
       }
+      assertSemanticRunAccepted(run, `第 ${completedVol.volumeNumber + 1} 卷跨卷立项`);
       const newVol = host.memory
         .getVolumePlans()
         .find((v) => v.volumeNumber === completedVol.volumeNumber + 1);
@@ -707,6 +818,12 @@ async function main() {
           triggerSource: "arc_boundary",
         });
       }
+      if (arcRun.stage !== "COMMITTED") {
+        throw new Error(
+          `第 ${nextCh} 章滚幕未提交：stage=${arcRun.stage}，semanticIssues=${arcRun.semanticAudit?.issues?.length ?? "missing"}`,
+        );
+      }
+      assertSemanticRunAccepted(arcRun, `第 ${nextCh} 章滚幕`);
       const aDur = Date.now() - aStart;
       const newArc = arcRun.crystallizedDraft?.arcPlans?.[0];
       log(
@@ -731,7 +848,7 @@ async function main() {
       );
     }
 
-    commitSimulatedChapterFromCard(card, activeIdx.currentVolume);
+    projectChapterFromCard(card, activeIdx.currentVolume);
 
     // If we just reached the end of an arc, run deterministic reconciliation + ArcSummary
     const matchedArc = host.store
@@ -820,45 +937,39 @@ async function main() {
       : { volumes: [] }),
     cards: allCards.filter((card) => card.chapterNumber <= EXECUTION_CHAPTERS),
   });
-  const semanticAudits = [];
-  for (const arc of allArcs.filter(
-    (candidate) => candidate.chapterRange[0] <= EXECUTION_CHAPTERS,
-  )) {
-    const cards = allCards.filter(
-      (card) =>
-        card.chapterNumber >= arc.chapterRange[0] &&
-        card.chapterNumber <= arc.chapterRange[1],
-    );
-    const signals = host.decisionProvider.isEnabled()
-      ? await host.decisionProvider.scanPlanningSemantics(
-          JSON.stringify({
-            narrativeFocus: authorProfile?.narrativeFocus,
-            keyEventPolicies: authorProfile?.keyEventPolicies,
-            cards,
-          }),
-        )
-      : null;
-    const participantIds = new Set(
-      cards.flatMap((card) => [
-        ...(card.participantIds ?? []),
-        ...(card.focusCastIds ?? []),
-      ]),
-    );
-    const canonFacts = host.store
-      .listTemporalFacts({ atChapter: arc.chapterRange[1] })
-      .filter((fact) => participantIds.has(fact.subjectId))
-      .slice(-40);
-    const audit = await host.roleRunner.runPlanningSemanticAudit({
-      cards,
-      narrativeFocus: authorProfile?.narrativeFocus,
-      keyEventPolicies: authorProfile?.keyEventPolicies,
-      canonFacts,
-      ...(signals ? { systemOneSignals: signals } : {}),
-    });
+  const acceptedRuns = host.blueprint
+    .listRuns()
+    .filter((run) => run.stage === "COMMITTED" && run.semanticAudit);
+  const semanticAudits = acceptedRuns.map((run) => ({
+    arcId: run.crystallizedDraft?.arcPlans?.[0]?.arcId ?? run.dryRunCards?.[0]?.arcId,
+    runId: run.runId,
+    ...run.semanticAudit,
+  }));
+  const acceptedChapters = new Set(
+    acceptedRuns.flatMap((run) =>
+      run.semanticAudit?.passed
+        ? (run.dryRunCards ?? []).map((card) => card.chapterNumber)
+        : [],
+    ),
+  );
+  const uncoveredCards = allCards.filter(
+    (card) => card.chapterNumber <= EXECUTION_CHAPTERS && !acceptedChapters.has(card.chapterNumber),
+  );
+  if (uncoveredCards.length > 0) {
     semanticAudits.push({
-      arcId: arc.arcId,
-      systemOneSignals: signals,
-      ...audit,
+      arcId: "coverage",
+      status: "needs_human",
+      passed: false,
+      reviewedChapterCount: uncoveredCards.length,
+      issues: uncoveredCards.map((card) => ({
+        chapterNumber: card.chapterNumber,
+        category: "state_continuity",
+        severity: "blocker",
+        message: "章卡缺少已提交且通过的语义审计",
+        evidence: `Ch.${card.chapterNumber} 未出现在任何 accepted semanticAudit 中`,
+        path: "semanticCoverage",
+      })),
+      summary: `缺少 ${uncoveredCards.length} 张已验收章卡`,
     });
   }
   const semanticBlockerCount = semanticAudits.reduce(
@@ -871,11 +982,24 @@ async function main() {
       count + audit.issues.filter((issue) => issue.severity === "warning").length,
     0,
   );
+  const formalChapterCount = host.store.db
+    .prepare("SELECT COUNT(*) AS count FROM chapters")
+    .get().count;
+  const formalChapterRunCount = host.store.db
+    .prepare("SELECT COUNT(*) AS count FROM chapter_runs")
+    .get().count;
+  const projectionFactLeakCount = host.store.db
+    .prepare("SELECT COUNT(*) AS count FROM temporal_facts WHERE evidence_quote LIKE '[规划投影%'")
+    .get().count;
+  const projectionChapterCount = getAcceptedProjection().chapters.length;
   const deterministicHardFailures =
     !bookAudit.passed ||
     timeRegressions > 0 ||
     deceasedAppearances > 0 ||
-    arcOrderBroken > 0;
+    arcOrderBroken > 0 ||
+    formalChapterCount > 0 ||
+    formalChapterRunCount > 0 ||
+    projectionFactLeakCount > 0;
   const overallStatus = deterministicHardFailures
     ? "FAIL"
     : semanticBlockerCount > 0 || semanticWarningCount > 0
@@ -889,6 +1013,13 @@ async function main() {
   const allForeshadowing = host.store.listForeshadowing();
   const summary = {
     overallPassed,
+    projection: {
+      mode: "outline_projection",
+      chapterCount: projectionChapterCount,
+      formalChapterCount,
+      formalChapterRunCount,
+      projectionFactLeakCount,
+    },
     bookAudit,
     semanticBlockerCount,
     semanticWarningCount,
@@ -962,6 +1093,7 @@ async function main() {
     ``,
     `- **总体验收**：${overallStatus} | 全书硬审计=${bookAudit.passed ? "PASS" : "FAIL"} | 语义 blocker=${semanticBlockerCount} | 语义 warning=${semanticWarningCount}`,
     `- **测试模型**：\`${telemetry.model}\`（纯规划零正文，无 Skill）`,
+    `- **状态源隔离**：outline_projection=${projectionChapterCount} 章 | 正式 chapters=${formalChapterCount} | 正式 chapter_runs=${formalChapterRunCount} | projection 事实泄漏=${projectionFactLeakCount}`,
     `- **本次进程耗时/调用**：${summary.totalDurationSec}s | ${tokenStats.totalCalls} 次 | ${tokenStats.totalTokens.toLocaleString()} tokens`,
     `- **全书累计 SQLite 成本账本**：${(persistentLlmUsage.totalDurationMs / 1000).toFixed(1)}s | ${persistentLlmUsage.totalCalls} 次 | ${persistentLlmUsage.totalTokens.toLocaleString()} tokens（input=${persistentLlmUsage.inputTokens.toLocaleString()}, output=${persistentLlmUsage.outputTokens.toLocaleString()}）`,
     `- **覆盖完整性**：${summary.plannedCardsCount} / ${EXECUTION_CHAPTERS} 章（全书立项 ${TARGET_CHAPTERS} 章，缺失 ${summary.missingChaptersCount} 章）`,

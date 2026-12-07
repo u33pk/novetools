@@ -358,14 +358,9 @@ export class ActiveIndexBuilder {
       const upsAsOf = f.updates.filter((u) => u.chapter <= latestCh);
       const latestUp = upsAsOf.slice(-1)[0];
       if (latestUp?.revealStageAfter) return latestUp.revealStageAfter;
+      if (f.revealStage) return f.revealStage;
       const statusAsOf = inferStatusAsOf(f);
       if (statusAsOf === "paid_off") return "confirmed";
-      if (
-        latestUp &&
-        /揭穿|证实|坐实|公审|曝光|拆穿|定罪|铁证|兑现|撕开/.test(latestUp.note)
-      ) {
-        return "confirmed";
-      }
       if (statusAsOf === "hinted" && upsAsOf.length > 0) return "noticed";
       return "seeded";
     };
@@ -498,24 +493,6 @@ export class ActiveIndexBuilder {
     const effectiveTimedRules: TimedRuleSpec[] = [
       ...(constitution?.timedRules ?? []),
     ];
-    // Legacy compatibility fallback ONLY when an older IDB explicitly mentions a timed corpse-protection law without structured timedRules
-    if (
-      effectiveTimedRules.length === 0 &&
-      (constitution?.worldLaws ?? []).some((law) =>
-        /尸体保护期|保护期.{0,12}(?:小时|分钟)|(?:1|一)\s*小时.{0,8}保护/.test(law),
-      )
-    ) {
-      effectiveTimedRules.push({
-        id: "legacy_corpse_protection",
-        ruleName: "1小时尸体保护期",
-        triggerPredicate: "exists_status",
-        triggerValues: ["dead", "eliminated"],
-        durationMinutes: 60,
-        expiryConsequenceNote:
-          "【{{entityName}}】已于第 {{triggerChapter}} 章（{{triggerTime}}）阵亡/出局，距今{{elapsedDesc}}——其 1 小时尸体保护期早已届满失效（按世界规则已结束保护/回收出局），严禁再写保护期倒计时或遗体滞留！",
-      });
-    }
-
     const entitiesById = new Map(allEntities.map((e) => [e.id, e]));
     const hierarchyChildrenByParent = new Map<string, string[]>();
 

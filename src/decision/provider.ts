@@ -302,6 +302,18 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
           instructions:
             "Does the author explicitly require per-character skills, items, equipment, or faction/sect traits tracking?",
         },
+        requested_min_cast: {
+          type: "score",
+          instructions:
+            "Extract the exact minimum number of important named characters explicitly requested by the author. Return 0 when unspecified; do not infer a typical cast size from genre.",
+          criteria: ["0: unspecified", "1..200: explicit minimum character count"],
+        },
+        requested_min_factions: {
+          type: "score",
+          instructions:
+            "Extract the exact minimum number of factions, polities, organizations, or delegations explicitly requested by the author. Return 0 when unspecified; do not infer from genre.",
+          criteria: ["0: unspecified", "1..100: explicit minimum faction count"],
+        },
         time_horizon_scale: {
           type: "choice",
           instructions: "What overall story time span is requested in the seed?",
@@ -324,6 +336,8 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
     const fairPlay = res.answers.needs_fair_play_audit;
     const longRange = res.answers.needs_long_range_progression_audit;
     const factionRedTeam = res.answers.needs_multi_faction_red_team;
+    const requestedMinCast = res.answers.requested_min_cast;
+    const requestedMinFactions = res.answers.requested_min_factions;
     const horizon = res.answers.time_horizon_scale;
 
     const archetype =
@@ -368,6 +382,12 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
         longRange?.type === "noul" ? longRange.noul : 0.5,
       needsMultiFactionRedTeamProb:
         factionRedTeam?.type === "noul" ? factionRedTeam.noul : 0.5,
+      ...(requestedMinCast?.type === "score" && Number.isFinite(requestedMinCast.score)
+        ? { requestedMinCast: Math.max(0, Math.floor(requestedMinCast.score)) }
+        : {}),
+      ...(requestedMinFactions?.type === "score" && Number.isFinite(requestedMinFactions.score)
+        ? { requestedMinFactions: Math.max(0, Math.floor(requestedMinFactions.score)) }
+        : {}),
       timeHorizonScale,
       timeHorizonConfidence: horizon?.type === "choice" ? horizon.confidence : 0.5,
     };

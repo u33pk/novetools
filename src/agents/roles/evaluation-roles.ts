@@ -1,7 +1,9 @@
+import { DISMISSIBLE_OUTLINE_WARNING_RULES } from "../../domain/index.js";
 import type {
   CanonicalDetailLock,
   CanonicalDetailLockCategory,
   ChapterOutlineCard,
+  DryRunViolation,
   EvaluationEvidenceDimension,
   EvaluationJudgeConfig,
   EvaluationJudgeFocus,
@@ -765,6 +767,8 @@ export class EvaluationRoles {
 
   async runPlanningSemanticAudit(input: {
     cards: ChapterOutlineCard[];
+    candidateViolations?: DryRunViolation[];
+    historicalCards?: ChapterOutlineCard[];
     narrativeFocus?: NarrativeFocus;
     keyEventPolicies?: NarrativeKeyEventPolicy[];
     canonFacts?: unknown[];
@@ -774,12 +778,16 @@ export class EvaluationRoles {
   }): Promise<PlanningSemanticAuditReport> {
     const parsed = await this.invoker.runIsolatedStructuredJson<{
       issues?: PlanningSemanticIssue[];
+      dismissedRuleIds?: string[];
       summary?: string;
     }>({
       role: "auditor",
       baseSystemPrompt: [
-        "你是独立的长程规划语义审计员，不参与原规划，也不得修改任何事实或宣告作品整体优秀。只审查四类问题：书级关键事件是否真正承担其声明功能、地点是否已有有效发现依据、叙事焦点是否偏离书级契约、重要行动者是否依据当时知识忽略明显胜机或越权知情。",
-        "System One 概率只作风险线索，不是证据。每个问题必须给出 chapterNumber、category、severity、message 和可核验的 evidence；没有证据不得猜测，也不得把模型未告警当成确定无矛盾。",
+        "你是独立的长程规划语义审计员，不参与原规划，也不得修改任何事实或宣告作品整体优秀。审查六类问题：书级关键事件是否真正承担声明功能、地点是否有有效发现依据、叙事焦点是否偏离契约、重要行动者是否依据当时知识忽略明显胜机或越权知情、知识/关系状态是否回退、读者或人物揭示是否重复重播。",
+        "category 只能取以下六个精确值：key_event（关键事件功能）、discovery（发现依据）、narrative_focus（叙事焦点）、actor_decision（决策依据/明显胜机）、state_continuity（知识/关系回退）、reveal_replay（读者或人物揭示重复）。严禁自造 category 名称。",
+        "System One 概率只作风险线索，不是证据。每个问题必须给出 chapterNumber、category、severity、message、path、repairScope 和可核验的 evidence；path 指向具体 cards[index].field，evidence 必须引用当前或历史章卡中的 Delta/事件/事实。没有证据不得猜测，也不得把模型未告警当成确定无矛盾。决策审查必须对照 actorDecisions 的目标、已知轨道、候选选项和约束，不能只凭行动结果挑错。",
+        "知识阶段顺序固定为 unknown(0) < aware(1) < suspected(2) < believed(3) < confirmed(4)，refuted 是独立分支；aware→suspected、suspected→believed 都是前进而非回退。人物揭示 noticed 对应 knowledge aware，interpreted 对应 suspected/believed，confirmed 对应 confirmed；只有阶段实际下降才可判回退，不得把前进误判为回退。",
+        "candidateViolations 中的 warning 必须逐条复核：只有原文证据证明它是有效 callback、不同轨道、合法既有知识或具有新信息/新代价/新结果的推进，才可把对应 ruleId 放入 dismissedRuleIds；blocker 和结构缺失严禁驳回，不确定时保留，不得用审美喜好代替证据。",
         "只输出合法 JSON：",
         JSON.stringify({
           issues: [
@@ -788,14 +796,19 @@ export class EvaluationRoles {
               category: "actor_decision",
               severity: "warning",
               message: "具体问题",
+              path: "cards[0].actorDecisions[0]",
+              repairScope: "single_scene",
               evidence: "对应章卡摘要、行动或事实证据",
             },
           ],
+          dismissedRuleIds: ["仅填有充分证据驳回的 warning ruleId"],
           summary: "审查范围与未决风险概述",
         }),
       ].join("\n"),
       userPrompt: JSON.stringify({
         cards: input.cards,
+        candidateViolations: input.candidateViolations,
+        historicalCards: input.historicalCards,
         narrativeFocus: input.narrativeFocus,
         keyEventPolicies: input.keyEventPolicies,
         canonFacts: input.canonFacts,
@@ -809,9 +822,65 @@ export class EvaluationRoles {
       "discovery",
       "narrative_focus",
       "actor_decision",
+      "state_continuity",
+      "reveal_replay",
     ]);
     const chapterNumbers = new Set(input.cards.map((card) => card.chapterNumber));
-    const issues = (Array.isArray(parsed.issues) ? parsed.issues : [])
+    const issuePayload: unknown = parsed.issues;
+    const rawIssueList = Array.isArray(issuePayload)
+      ? issuePayload
+      : Array.isArray((issuePayload as { issues?: unknown } | undefined)?.issues)
+        ? (issuePayload as { issues: unknown[] }).issues
+        : issuePayload && typeof issuePayload === "object" &&
+            (issuePayload as { chapterNumber?: unknown }).chapterNumber !== undefined
+          ? [issuePayload]
+          : [];
+    const rawIssues = rawIssueList.map((rawIssue) => {
+      const issue = rawIssue as Record<string, unknown>;
+      return {
+        ...issue,
+        chapterNumber: Number(issue.chapterNumber),
+        category: (() => {
+          const aliases: Record<string, string> = {
+            location_discovery: "discovery",
+            discovery_basis: "discovery",
+            location_basis: "discovery",
+            state_regression: "state_continuity",
+            knowledge_state: "state_continuity",
+            knowledge_regression: "state_continuity",
+            relationship_regression: "state_continuity",
+            reveal_structure: "reveal_replay",
+            reader_or_character_reveal_repetition: "reveal_replay",
+            reader_reveal_repetition: "reveal_replay",
+            character_reveal_repetition: "reveal_replay",
+            reveal_repetition: "reveal_replay",
+            reveal_hierarchy: "reveal_replay",
+            reveal_hierarchy_inversion: "reveal_replay",
+            reveal_stage_inversion: "reveal_replay",
+            decision_basis: "actor_decision",
+            missed_opportunity: "actor_decision",
+            character_agency: "actor_decision",
+            key_event_function: "key_event",
+            key_event_realization: "key_event",
+            pov_focus: "narrative_focus",
+            narrative_pov: "narrative_focus",
+          };
+          const normalized = String(issue.category ?? "").trim().toLowerCase();
+          return (aliases[normalized] ?? normalized) as PlanningSemanticIssue["category"];
+        })(),
+        severity: String(issue.severity ?? "").trim().toLowerCase(),
+        message: issue.message,
+        evidence: issue.evidence,
+        path: issue.path,
+        repairScope:
+          issue.repairScope === "objective_patch" ||
+          issue.repairScope === "structural_replan" ||
+          issue.repairScope === "single_scene"
+            ? issue.repairScope
+            : undefined,
+      };
+    });
+    const issues = rawIssues
       .filter(
         (issue) =>
           chapterNumbers.has(issue.chapterNumber) &&
@@ -819,16 +888,52 @@ export class EvaluationRoles {
           String(issue.message ?? "").trim() &&
           String(issue.evidence ?? "").trim(),
       )
-      .map((issue) => ({
+      .map((issue): PlanningSemanticIssue => ({
         chapterNumber: issue.chapterNumber,
         category: issue.category,
         severity: issue.severity === "blocker" ? "blocker" as const : "warning" as const,
         message: String(issue.message).trim().slice(0, 300),
         evidence: String(issue.evidence).trim().slice(0, 500),
+        path: String(issue.path ?? "").trim().slice(0, 160) || undefined,
+        repairScope:
+          issue.repairScope === "objective_patch"
+            ? "objective_patch"
+            : issue.repairScope === "structural_replan"
+              ? "structural_replan"
+              : "single_scene",
       }));
+    const malformedCount = rawIssues.length - issues.length;
+    if (malformedCount > 0) {
+      issues.push({
+        chapterNumber: input.cards[0]?.chapterNumber ?? 1,
+        category: "state_continuity",
+        severity: "blocker",
+        message: `独立审计返回了 ${malformedCount} 条缺少合法章号、类别或证据的问题，禁止静默丢弃`,
+        evidence: JSON.stringify(rawIssues).slice(0, 500),
+        path: "audit.issues",
+        repairScope: "structural_replan",
+      });
+    }
+    const candidateWarnings = new Map(
+      (input.candidateViolations ?? [])
+        .filter((violation) => violation.severity === "warning")
+        .map((violation) => [violation.ruleId, violation] as const),
+    );
+    const dismissedRuleIds = Array.from(
+      new Set(
+        (Array.isArray(parsed.dismissedRuleIds) ? parsed.dismissedRuleIds : [])
+          .map(String)
+          .filter(
+            (ruleId) =>
+              candidateWarnings.has(ruleId) &&
+              DISMISSIBLE_OUTLINE_WARNING_RULES.has(ruleId),
+          ),
+      ),
+    );
     return {
       reviewedChapterCount: input.cards.length,
       issues,
+      dismissedRuleIds,
       summary: String(parsed.summary ?? "").trim().slice(0, 500),
     };
   }

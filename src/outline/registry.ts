@@ -1,9 +1,12 @@
+import { projectPlanningState } from "./planning-state.js";
 import type {
   ArcPlan,
   ChapterOutlineCard,
   CrystallizedBlueprintDraft,
   GenreBeatTemplate,
   OutlineRegistry,
+  RevealLifecycleStage,
+  RevealProgressUpdate,
   StateDeltaSpec,
 } from "../domain/index.js";
 
@@ -180,6 +183,15 @@ export function sanitizeDeltaAgainstFacets(
     typeof rest.toState === "string" && rest.toState.trim().length > 0
       ? rest.toState.trim()
       : `${(rest.costOrTrigger ?? "触发变化后状态").slice(0, 28)}`;
+
+  if (rest.facetKey === "acquaintance" && rest.dimension === "facet") {
+    return {
+      ...rest,
+      dimension: "relationship",
+      fromState: cleanFrom,
+      toState: cleanTo,
+    };
+  }
 
   if (
     rest.dimension === "facet" &&
@@ -387,6 +399,51 @@ export function normalizeDraftWithOutlineRegistry(
   return { registry, arcIdMap, deltaIdMap };
 }
 
+function deriveLegacyRevealUpdates(
+  card: ChapterOutlineCard,
+): RevealProgressUpdate[] | undefined {
+  if (!card.revealTopicKey || card.revealUpdates?.length) {
+    return card.revealUpdates;
+  }
+  const knowledgeDeltas = (card.plannedDeltas ?? []).filter(
+    (delta) => delta.dimension === "knowledge" && delta.toStateKey,
+  );
+  if (knowledgeDeltas.length === 0) return undefined;
+  const rank: Record<string, number> = {
+    seeded: 0,
+    noticed: 1,
+    interpreted: 2,
+    confirmed: 3,
+  };
+  const stageFor = (stateKey: string): RevealLifecycleStage => {
+    if (stateKey === "confirmed") return "confirmed";
+    if (stateKey === "aware") return "noticed";
+    if (stateKey === "suspected" || stateKey === "believed") return "interpreted";
+    return "seeded";
+  };
+  let readerStageAfter: RevealLifecycleStage = "seeded";
+  const sourceEventKeys = new Set<string>();
+  const characterProgress = knowledgeDeltas.map((delta) => {
+    const stageAfter = stageFor(delta.toStateKey!);
+    if ((rank[stageAfter] ?? 0) > (rank[readerStageAfter] ?? 0)) {
+      readerStageAfter = stageAfter;
+    }
+    const sourceEventKey = delta.causedByEventKeys?.[0];
+    if (sourceEventKey) sourceEventKeys.add(sourceEventKey);
+    return {
+      entityId: delta.subjectId,
+      stageAfter,
+      ...(sourceEventKey ? { sourceEventKey } : {}),
+    };
+  });
+  return [{
+    topicKey: card.revealTopicKey,
+    readerStageAfter,
+    characterProgress,
+    ...(sourceEventKeys.size > 0 ? { sourceEventKeys: Array.from(sourceEventKeys) } : {}),
+  }];
+}
+
 /**
  * Binds model-generated chapter cards onto host-owned arcIds, deltaIds,
  * and controlled revealTopicKey / setpieceKey entries in OutlineRegistry.
@@ -395,6 +452,7 @@ export function bindCardsToOutlineRegistry(
   cards: ChapterOutlineCard[],
   targetArcs: ArcPlan[],
   registry: OutlineRegistry,
+  options?: { registeredFacetKeys?: Set<string> },
 ): ChapterOutlineCard[] {
   const arcDeltaById = new Map<string, StateDeltaSpec>(
     targetArcs.flatMap((a) =>
@@ -407,17 +465,27 @@ export function bindCardsToOutlineRegistry(
       (a) => ch >= a.chapterRange[0] && ch <= a.chapterRange[1],
     );
 
-  return cards.map((card) => {
+  const boundCards = cards.map((card) => {
     const matchedArc = arcByChapter(card.chapterNumber);
     const canonicalArcId = matchedArc?.arcId ?? card.arcId;
     const volNum = matchedArc?.volumeNumber ?? 1;
 
-    const boundDeltas = (card.plannedDeltas ?? []).map((d) => {
+    const boundDeltas = (card.plannedDeltas ?? []).map((rawDelta) => {
+      const d = sanitizeDeltaAgainstFacets(rawDelta, options?.registeredFacetKeys);
       const trimmedId = (d.id ?? "").trim();
       if (knownArcDeltaIds.has(trimmedId)) {
         const arcDelta = arcDeltaById.get(trimmedId);
         return {
           ...d,
+          ...(arcDelta?.trackKey && !d.trackKey
+            ? { trackKey: arcDelta.trackKey }
+            : {}),
+          ...(arcDelta?.fromStateKey && !d.fromStateKey
+            ? { fromStateKey: arcDelta.fromStateKey }
+            : {}),
+          ...(arcDelta?.toStateKey && !d.toStateKey
+            ? { toStateKey: arcDelta.toStateKey }
+            : {}),
           ...(arcDelta?.fulfillsMilestoneIds?.length
             ? { fulfillsMilestoneIds: arcDelta.fulfillsMilestoneIds }
             : {}),
@@ -434,11 +502,15 @@ export function bindCardsToOutlineRegistry(
       };
     });
 
+    const revealUpdates = deriveLegacyRevealUpdates(card)?.map((update) => ({
+      ...update,
+      topicKey: registerRevealTopic(registry, update.topicKey, { status: "planned" }),
+    }));
     const revealTopicKey = card.revealTopicKey?.trim()
       ? registerRevealTopic(registry, card.revealTopicKey.trim(), {
           status: "planned",
         })
-      : undefined;
+      : revealUpdates?.[0]?.topicKey;
 
     const setpieceKey = card.setpieceKey?.trim()
       ? registerSetpiece(
@@ -470,7 +542,11 @@ export function bindCardsToOutlineRegistry(
       arcId: canonicalArcId,
       plannedDeltas: boundDeltas,
       ...(revealTopicKey ? { revealTopicKey } : {}),
+      ...(revealUpdates ? { revealUpdates } : {}),
       ...(setpieceKey ? { setpieceKey } : {}),
     };
   });
+  const projection = projectPlanningState({ cards: boundCards, registry });
+  registry.revealTopics = projection.revealTopics;
+  return boundCards;
 }

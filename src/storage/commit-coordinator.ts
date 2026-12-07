@@ -687,6 +687,12 @@ export class CanonCommitCoordinator {
       if (!run) {
         throw new Error(`Blueprint run not found: ${runId}`);
       }
+      if ((run.dryRunCards?.length ?? 0) > 0) {
+        const cardsHash = sha256Hex(JSON.stringify(run.dryRunCards));
+        if (!run.semanticAudit?.passed || run.semanticAudit.cardsHash !== cardsHash) {
+          throw new Error("规划语义审计缺失、未通过或候选已变化，禁止提交蓝图。");
+        }
+      }
 
       if (options?.rewindToChapter !== undefined) {
         this.rewindCanonToChapter(
@@ -931,10 +937,6 @@ export class CanonCommitCoordinator {
           const fromCard = cardGenderById.get(entity.id);
           if (fromCard) {
             entity.gender = fromCard;
-          } else if (/^\s*[【\[]\s*男\s*[】\]]/.test(entity.briefCard)) {
-            entity.gender = "male";
-          } else if (/^\s*[【\[]\s*女\s*[】\]]/.test(entity.briefCard)) {
-            entity.gender = "female";
           }
         }
         // Hub-safe volume scoping:

@@ -8,6 +8,7 @@ import type {
   BlueprintRunRecord,
   BlueprintRunStage,
   BlueprintTriggerSource,
+  ChapterOutlineCard,
   CanonConflictReport,
   ComplexityTriageReport,
   ConflictResolutionChoice,
@@ -36,13 +37,16 @@ import {
   evaluateBlueprintComplexity,
   evaluateGenesisSlotGate,
   evaluateVolumePatternOverlap,
-  extractRequestedMinCast,
   extractVolumeMechanicTerms,
   getGenreBeatTemplate,
+  mergeRepairedChapterCards,
   normalizeDraftWithOutlineRegistry,
   normalizeKeyEventPolicies,
+  normalizeCharacterSimRequirements,
   normalizeNarrativeFocus,
   normalizeTimeTransitions,
+  renderPlanningTrackLedger,
+  selectTargetedRepairArcs,
   sizeAndSplitArcs,
   stampArcWithRegistry,
 } from "../outline/index.js";
@@ -54,11 +58,17 @@ import {
   type OutboxProjector,
 } from "../storage/index.js";
 import type { EngineEventBus } from "./event-bus.js";
+import {
+  evaluateOutlineCandidateSemantics,
+  normalizeCandidateSemantics,
+  semanticIssuesToDryRunViolations,
+} from "./outline-candidate-gate.js";
 
 export class BlueprintStateMachine {
   private readonly styleScanner = new ProseStyleScanner();
   /** Staged OutlineRegistry per active blueprint runId until ACID commit */
   private readonly stagedRegistries = new Map<string, OutlineRegistry>();
+  private readonly revalidatingRuns = new Set<string>();
 
   constructor(
     private readonly store: NovelSqliteStore,
@@ -144,9 +154,7 @@ export class BlueprintStateMachine {
       "expansive";
 
     let templateId =
-      options.templateId ??
-      this.config.genesis?.defaultTemplateId ??
-      "romance_v1";
+      options.templateId ?? this.config.genesis?.defaultTemplateId;
 
     // Semantic seed triage via System One decision model (overrides brittle keyword regex when confident)
     const semanticTriage =
@@ -167,6 +175,11 @@ export class BlueprintStateMachine {
             : semanticTriage.archetype === "dialectic_arena_summit"
               ? "dialectic_arena_v1"
               : "general_ensemble_v1";
+    }
+    if (!templateId) {
+      throw new Error(
+        "尚未确定题材节拍包：请显式选择 templateId，或启用 System One 完成高置信分诊。",
+      );
     }
 
     const normalizedExplicitSkills =
@@ -572,10 +585,6 @@ export class BlueprintStateMachine {
               const fromCard = newCardGenderById.get(ent.id);
               if (fromCard) {
                 ent.gender = fromCard;
-              } else if (/^\s*[【\[]\s*男\s*[】\]]/.test(ent.briefCard)) {
-                ent.gender = "male";
-              } else if (/^\s*[【\[]\s*女\s*[】\]]/.test(ent.briefCard)) {
-                ent.gender = "female";
               }
             }
           }
@@ -744,12 +753,13 @@ export class BlueprintStateMachine {
           maxConsecutiveSameStage,
           signal,
           {
-            targetArcs: draft.arcPlans.slice(0, 2),
+            targetArcs: draft.arcPlans.slice(0, 1),
             planningSnapshot,
             outlineRegistry: stagedRegistry,
             volumePlan: draft.volumePlans[0],
           },
         );
+        if (run.stage === "NEEDS_HUMAN") return run;
 
         return await this.finalizeCrystallizedDraft(run, draft, signal);
       }
@@ -877,10 +887,7 @@ export class BlueprintStateMachine {
         }
 
         // 2) Expand characters & character structured dossiers (schema-driven: supports `character_loadout`, `delegate_profile`, or any custom json_object facet)
-        const requestedMinCast = Math.max(
-          extractRequestedMinCast(seedInput),
-          triage.requestedMinCast,
-        );
+        const requestedMinCast = triage.requestedMinCast;
         const charDossierFacet = draft.facetRegistry.find(
           (f) =>
             f.valueType === "json_object" &&
@@ -888,8 +895,9 @@ export class BlueprintStateMachine {
         );
         const requiresLegacyLoadout =
           charDossierFacet?.facetKey === "character_loadout" &&
-          (template.templateId === "general_ensemble_v1" ||
-            /技能列表|物品列表|门派特性|完整配置/.test(seedInput));
+          (triage.workstreams
+            ? triage.workstreams.requiresPerCharLoadoutProb >= 0.75
+            : template.templateId === "general_ensemble_v1");
         const requiresGenericCharDossier = Boolean(
           charDossierFacet && !requiresLegacyLoadout,
         );
@@ -989,11 +997,12 @@ export class BlueprintStateMachine {
         maxConsecutiveSameStage,
         signal,
         {
-          targetArcs: draft.arcPlans.slice(0, 2),
+          targetArcs: draft.arcPlans.slice(0, 1),
           outlineRegistry: stagedRegistry,
           volumePlan: draft.volumePlans[0],
         },
       );
+      if (run.stage === "NEEDS_HUMAN") return run;
 
       // 4. CRYSTALLIZING -> REAUDITING_CANON -> PREFLIGHT_REVIEW
       return await this.finalizeCrystallizedDraft(run, draft, signal);
@@ -1068,7 +1077,45 @@ export class BlueprintStateMachine {
     this.store.saveBlueprintRun(run);
 
     try {
-      if (!(run.dryRunReport?.passed && (run.dryRunCards?.length ?? 0) > 0)) {
+      if (
+        run.stage === "AUDITING_OUTLINE_SEMANTICS" &&
+        run.dryRunReport?.passed &&
+        (run.dryRunCards?.length ?? 0) > 0
+      ) {
+        run.semanticAudit = await this.evaluateSemanticCandidate(
+          run,
+          draft,
+          run.dryRunCards,
+          signal,
+          run.dryRunReport.violations,
+        );
+        this.store.saveBlueprintRun(run);
+        if (run.semanticAudit.passed) {
+          if (run.mode === "arc_planning") {
+            this.transitionStage(run, "PREFLIGHT_REVIEW");
+            return await this.approveAndCommit(run.runId);
+          }
+          const finalized = await this.finalizeCrystallizedDraft(run, draft, signal);
+          if (
+            run.interactionMode === "autopilot_test" &&
+            finalized.stage === "PREFLIGHT_REVIEW"
+          ) {
+            return await this.approveAndCommit(finalized.runId);
+          }
+          return finalized;
+        }
+        if ((run.dryRunReport.attempts ?? 0) >= 3) {
+          this.transitionStage(run, "NEEDS_HUMAN");
+          return run;
+        }
+      }
+      const reusableCandidate =
+        run.stage !== "NEEDS_HUMAN" &&
+        run.dryRunReport?.passed &&
+        (run.dryRunCards?.length ?? 0) > 0 &&
+        run.semanticAudit?.passed === true &&
+        run.semanticAudit.cardsHash === sha256Hex(JSON.stringify(run.dryRunCards));
+      if (!reusableCandidate) {
         const planningSnapshot =
           run.mode === "genesis"
             ? undefined
@@ -1083,13 +1130,14 @@ export class BlueprintStateMachine {
           maxConsecutiveSameStage,
           signal,
           {
-            targetArcs: draft.arcPlans.slice(0, 2),
+            targetArcs: draft.arcPlans.slice(0, 1),
             planningSnapshot,
             outlineRegistry: normRes.registry,
             volumePlan: draft.volumePlans[0],
           },
         );
       }
+      if (run.stage === "NEEDS_HUMAN") return run;
       if (run.mode === "arc_planning") {
         this.transitionStage(run, "PREFLIGHT_REVIEW");
         return await this.approveAndCommit(run.runId);
@@ -1395,6 +1443,50 @@ export class BlueprintStateMachine {
     return truthBible;
   }
 
+  private assertSemanticCommitReady(run: BlueprintRunRecord): void {
+    if ((run.dryRunCards?.length ?? 0) === 0) return;
+    const cardsHash = sha256Hex(JSON.stringify(run.dryRunCards));
+    if (!run.semanticAudit?.passed || run.semanticAudit.cardsHash !== cardsHash) {
+      throw new Error("规划语义审计缺失、未通过或候选已变化，禁止提交蓝图。");
+    }
+  }
+
+  private async evaluateSemanticCandidate(
+    run: BlueprintRunRecord,
+    draft: CrystallizedBlueprintDraft,
+    cards: BlueprintRunRecord["dryRunCards"],
+    signal?: AbortSignal,
+    candidateViolations?: DryRunViolation[],
+  ) {
+    const safeCards = cards ?? [];
+    const participantIds = new Set(
+      safeCards.flatMap((card) => [
+        ...(card.participantIds ?? []),
+        ...(card.focusCastIds ?? []),
+      ]),
+    );
+    const canonFacts = this.store
+      .listTemporalFacts({ atChapter: run.baseChapter })
+      .filter((fact) => participantIds.has(fact.subjectId))
+      .slice(-40);
+    return evaluateOutlineCandidateSemantics({
+      cards: safeCards,
+      historicalCards: this.store
+        .getOutlineChapterCards()
+        .filter((card) => card.chapterNumber < (safeCards[0]?.chapterNumber ?? 1)),
+      narrativeFocus: draft.authorProfile.narrativeFocus,
+      keyEventPolicies: draft.authorProfile.keyEventPolicies,
+      candidateViolations,
+      canonFacts,
+      overrides: run.semanticOverrides,
+      allowHumanOverride:
+        draft.authorProfile.planningSemanticPolicy?.allowHumanOverride ?? true,
+      roleRunner: this.roleRunner,
+      decisionProvider: this.decisionProvider,
+      signal,
+    });
+  }
+
   private async runDryOutlineGate(
     run: BlueprintRunRecord,
     draft: CrystallizedBlueprintDraft,
@@ -1413,7 +1505,7 @@ export class BlueprintStateMachine {
     const targetArcs =
       options?.targetArcs && options.targetArcs.length > 0
         ? options.targetArcs
-        : draft.arcPlans.slice(0, 2);
+        : draft.arcPlans.slice(0, 1);
     const leadIds = (draft.authorProfile.characterCards ?? [])
       .filter((c) => c.roleType === "protagonist" || c.roleType === "love_interest")
       .map((c) => c.entityId);
@@ -1473,19 +1565,61 @@ export class BlueprintStateMachine {
         maxTotalTokens: 600,
       }).text;
 
-    let repairViolations: DryRunViolation[] | undefined;
+    let repairViolations: DryRunViolation[] | undefined =
+      run.semanticAudit && !run.semanticAudit.passed
+        ? semanticIssuesToDryRunViolations(run.semanticAudit.issues)
+        : undefined;
     let previousCardsSummary: string | undefined;
 
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    let bestCandidate: {
+      cards: ChapterOutlineCard[];
+      report: NonNullable<BlueprintRunRecord["dryRunReport"]>;
+      score: number;
+    } | undefined;
+    const firstAttempt = this.revalidatingRuns.has(run.runId)
+      ? Math.min(3, (run.dryRunReport?.attempts ?? 0) + 1)
+      : (run.dryRunReport?.attempts ?? 0) + 1;
+    if (run.dryRunCards && run.dryRunReport) {
+      bestCandidate = {
+        cards: structuredClone(run.dryRunCards),
+        report: structuredClone(run.dryRunReport),
+        score: run.dryRunReport.violations.reduce(
+          (score, violation) => score + (violation.severity === "blocker" ? 100 : 1),
+          0,
+        ),
+      };
+    }
+    if (firstAttempt > 3 && !this.revalidatingRuns.has(run.runId)) {
+      this.transitionStage(run, "NEEDS_HUMAN");
+      return;
+    }
+    for (let attempt = firstAttempt; attempt <= 3; attempt++) {
       this.transitionStage(run, "DRY_RUNNING_OUTLINE");
+      run.semanticAudit = undefined;
       const workingRegistry = structuredClone(baseRegistry);
-      const rawCards = await this.roleRunner.runOutlineDryRunner({
+      const targetedRepair = selectTargetedRepairArcs({
+        targetArcs,
+        previousCards: run.dryRunCards ?? [],
+        repairViolations,
+      });
+      const planningTrackLedger = renderPlanningTrackLedger([
+        ...this.store
+          .getOutlineChapterCards()
+          .filter((card) => card.chapterNumber < (targetArcs[0]?.chapterRange[0] ?? 1)),
+        ...(run.dryRunCards ?? []),
+      ]);
+      const generatedBatchCards = this.revalidatingRuns.has(run.runId)
+        ? []
+        : await this.roleRunner.runOutlineDryRunner({
         draft,
         template,
-        targetArcs,
+        targetArcs: targetedRepair.arcs,
+        skipDeltaIds: targetedRepair.skipDeltaIds,
         startStoryTime: options?.planningSnapshot?.currentStoryTime,
         repairViolations,
         previousCardsSummary,
+        planningTrackLedger,
+        previousCandidateCards: run.dryRunCards,
         planningSnapshot: options?.planningSnapshot,
         outlineRegistry: workingRegistry,
         retiredStageIds,
@@ -1493,11 +1627,29 @@ export class BlueprintStateMachine {
         signal,
         onStream: this.emitStream(run.runId),
       });
+      const generatedCards = mergeRepairedChapterCards(
+        run.dryRunCards ?? [],
+        generatedBatchCards,
+      );
 
+      const normalization = await normalizeCandidateSemantics({
+        cards: generatedCards,
+        registry: baseRegistry,
+        historicalCards: this.store
+          .getOutlineChapterCards()
+          .filter((card) => card.chapterNumber < (targetArcs[0]?.chapterRange[0] ?? 1)),
+        decisionProvider: this.decisionProvider,
+        signal,
+      });
       const boundCards = bindCardsToOutlineRegistry(
-        rawCards,
+        normalization.cards,
         targetArcs,
         workingRegistry,
+        {
+          registeredFacetKeys: new Set(
+            (draft.facetRegistry ?? []).map((facet) => facet.facetKey),
+          ),
+        },
       );
 
       const minTargetCh = targetArcs[0]?.chapterRange[0] ?? 1;
@@ -1524,11 +1676,16 @@ export class BlueprintStateMachine {
         previousCard: prevCommittedCard,
       });
 
-      const cards = normalizeNarrativeFocus(
-        normalizeTimeTransitions(boundCards, prevCommittedCard),
+      const cards = normalizeCharacterSimRequirements(
+        normalizeNarrativeFocus(
+          normalizeTimeTransitions(
+          boundCards,
+          prevCommittedCard,
+          draft.authorProfile.stageCatalog,
+        ),
         draft.authorProfile.narrativeFocus,
         spatialGateOptions.protagonistEntityId,
-      );
+      ));
       const report = checkOutlineDryRun(cards, targetArcs, template, {
         maxConsecutiveSameStage,
         stagePolicy:
@@ -1540,6 +1697,9 @@ export class BlueprintStateMachine {
         deceasedEntityIds,
         facetRegistry: draft.facetRegistry,
         outlineRegistry: baseRegistry,
+        historicalCards: this.store
+          .getOutlineChapterCards()
+          .filter((card) => card.chapterNumber < minTargetCh),
         carryoverDeltas: options?.planningSnapshot?.carryoverDeltas,
         volumePlan: effectiveVolumePlan,
         enforceArcDeltaAllocation: options?.enforceArcDeltaAllocation ?? true,
@@ -1557,15 +1717,41 @@ export class BlueprintStateMachine {
           atChapter: run.baseChapter,
         }),
       });
+      report.violations.push(...normalization.violations);
       report.attempts = attempt;
 
       run.dryRunCards = cards;
+      if (report.passed) {
+        this.transitionStage(run, "AUDITING_OUTLINE_SEMANTICS");
+        run.semanticAudit = await this.evaluateSemanticCandidate(
+          run,
+          draft,
+          cards,
+          signal,
+          report.violations,
+        );
+        if (run.semanticAudit.passed) {
+          run.dryRunReport = report;
+          this.stagedRegistries.set(run.runId, workingRegistry);
+          this.store.saveBlueprintRun(run);
+          return;
+        }
+        report.violations.push(
+          ...semanticIssuesToDryRunViolations(run.semanticAudit.issues),
+        );
+      }
       run.dryRunReport = report;
       this.store.saveBlueprintRun(run);
-
-      if (report.passed) {
-        this.stagedRegistries.set(run.runId, workingRegistry);
-        return;
+      const candidateScore = report.violations.reduce(
+        (score, violation) => score + (violation.severity === "blocker" ? 100 : 1),
+        0,
+      );
+      if (!bestCandidate || candidateScore < bestCandidate.score) {
+        bestCandidate = {
+          cards: structuredClone(cards),
+          report: structuredClone(report),
+          score: candidateScore,
+        };
       }
 
       repairViolations = report.violations.filter((v) => v.severity === "blocker");
@@ -1579,6 +1765,18 @@ export class BlueprintStateMachine {
         )
         .join(" | ");
       if (attempt === 3) {
+        if (run.semanticAudit && !run.semanticAudit.passed) {
+          this.transitionStage(run, "NEEDS_HUMAN");
+          this.eventBus.emit({
+            type: "gate.human_required",
+            runKind: "blueprint",
+            runId: run.runId,
+            reason: "OUTLINE_SEMANTIC_REVIEW",
+            summary: `规划语义审计仍有 ${run.semanticAudit.issues.length} 条未解决问题，禁止提交`,
+            timestamp: Date.now(),
+          });
+          return;
+        }
         // Deterministic safe self-healing for pure jump-seam closure leftovers (e.g. across parallel_cutaway)
         const unclosedJumpBlockers = repairViolations.filter(
           (v) => v.ruleId === "TIME_JUMP_UNCLOSED_PREV_HOOK" && v.chapterNumber,
@@ -1620,14 +1818,48 @@ export class BlueprintStateMachine {
           if (recheck.passed) {
             run.dryRunCards = healedCards;
             run.dryRunReport = recheck;
-            this.stagedRegistries.set(run.runId, workingRegistry);
-            this.store.saveBlueprintRun(run);
+            this.transitionStage(run, "AUDITING_OUTLINE_SEMANTICS");
+            run.semanticAudit = await this.evaluateSemanticCandidate(
+              run,
+              draft,
+              healedCards,
+              signal,
+              recheck.violations,
+            );
+            if (run.semanticAudit.passed) {
+              this.stagedRegistries.set(run.runId, workingRegistry);
+              this.store.saveBlueprintRun(run);
+              return;
+            }
+            this.transitionStage(run, "NEEDS_HUMAN");
             return;
           }
         }
-        throw new Error(
-          `大纲预演门禁连续 3 轮未通过：${repairViolations.map((v) => v.message).join("；")}`,
-        );
+        if (bestCandidate) {
+          run.dryRunCards = bestCandidate.cards;
+          run.dryRunReport = {
+            ...bestCandidate.report,
+            attempts: report.attempts,
+          };
+          if (
+            run.semanticAudit &&
+            run.semanticAudit.cardsHash !== sha256Hex(JSON.stringify(run.dryRunCards))
+          ) {
+            run.semanticAudit = undefined;
+          }
+        }
+        const finalViolations = bestCandidate?.report?.violations ?? repairViolations;
+        run.lastError = `大纲预演门禁连续 3 轮未通过：${finalViolations.map((v) => v.message).join("；")}`;
+        this.transitionStage(run, "NEEDS_HUMAN");
+        this.eventBus.emit({
+          type: "gate.human_required",
+          runKind: "blueprint",
+          runId: run.runId,
+          reason: "OUTLINE_SEMANTIC_REVIEW",
+          summary: run.lastError,
+          timestamp: Date.now(),
+        });
+        return;
       }
     }
   }
@@ -1805,6 +2037,7 @@ export class BlueprintStateMachine {
           },
         );
       }
+      if (run.stage === "NEEDS_HUMAN") return run;
 
       return await this.finalizeCrystallizedDraft(run, draft, signal);
     } catch (err) {
@@ -2165,6 +2398,7 @@ export class BlueprintStateMachine {
     if (!run.crystallizedDraft) {
       throw new Error(`蓝图流程 ${runId} 缺少 crystallizedDraft。`);
     }
+    this.assertSemanticCommitReady(run);
     if (
       run.semanticTriage &&
       !run.crystallizedDraft.authorProfile.narrativeFocus
@@ -2688,16 +2922,6 @@ export class BlueprintStateMachine {
             }
             continue;
           }
-          if (
-            ent.type === "character" &&
-            (!ent.gender || ent.gender === "unspecified")
-          ) {
-            if (/^\s*[【\[]\s*男\s*[】\]]/.test(ent.briefCard)) {
-              ent.gender = "male";
-            } else if (/^\s*[【\[]\s*女\s*[】\]]/.test(ent.briefCard)) {
-              ent.gender = "female";
-            }
-          }
           newEntities.push(ent);
           if (ent.canonicalName.trim()) {
             anyNameToEntity.set(dupKey, { id: ent.id, lifecycle: ent.lifecycle });
@@ -2943,8 +3167,10 @@ export class BlueprintStateMachine {
           enforceArcDeltaAllocation: true,
         },
       );
+      if (run.stage === "NEEDS_HUMAN") return run;
 
       run.crystallizedDraft = draft;
+      this.assertSemanticCommitReady(run);
       this.transitionStage(run, "COMMITTING_BLUEPRINT");
       const finalRegistry = this.stagedRegistries.get(run.runId) ?? nextRegistry;
       const committed = this.store.commitBlueprintRun(run.runId, draft, {
@@ -3122,6 +3348,65 @@ export class BlueprintStateMachine {
       signal,
     );
     return { balanceSheet, run };
+  }
+
+  async revalidateCurrentCandidate(
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<BlueprintRunRecord> {
+    this.revalidatingRuns.add(runId);
+    try {
+      return await this.resumeFromDryRun(runId, signal);
+    } finally {
+      this.revalidatingRuns.delete(runId);
+    }
+  }
+
+  async resolveOutlineSemanticReview(
+    runId: string,
+    overrides: Array<{
+      fingerprint: string;
+      reason: string;
+      approvedBy: "author" | "simulated_author";
+    }>,
+    signal?: AbortSignal,
+  ): Promise<BlueprintRunRecord> {
+    const run = this.requireRun(runId);
+    if (run.stage !== "NEEDS_HUMAN" || !run.semanticAudit || !run.crystallizedDraft) {
+      throw new Error("当前蓝图没有待裁决的规划语义问题。");
+    }
+    if (!run.crystallizedDraft.authorProfile.planningSemanticPolicy?.allowHumanOverride) {
+      throw new Error("本书为严格规划语义模式，不允许 override，必须修复候选章卡。");
+    }
+    const validFingerprints = new Set(
+      run.semanticAudit.issues
+        .filter((issue) => issue.severity === "warning")
+        .map((issue) => issue.fingerprint),
+    );
+    const now = Date.now();
+    const accepted = overrides.map((override) => {
+      if (!validFingerprints.has(override.fingerprint) || override.reason.trim().length < 6) {
+        throw new Error("override 必须对应当前 warning fingerprint，并提供至少 6 字裁决理由。");
+      }
+      return { ...override, createdAt: now };
+    });
+    const byFingerprint = new Map(
+      (run.semanticOverrides ?? []).map((override) => [override.fingerprint, override] as const),
+    );
+    for (const override of accepted) byFingerprint.set(override.fingerprint, override);
+    run.semanticOverrides = Array.from(byFingerprint.values());
+    run.semanticAudit = await this.evaluateSemanticCandidate(
+      run,
+      run.crystallizedDraft,
+      run.dryRunCards,
+      signal,
+    );
+    this.store.saveBlueprintRun(run);
+    if (!run.semanticAudit.passed) {
+      this.transitionStage(run, "NEEDS_HUMAN");
+      return run;
+    }
+    return await this.resumeFromDryRun(runId, signal);
   }
 
   abortRun(runId: string): BlueprintRunRecord {

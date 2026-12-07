@@ -138,3 +138,32 @@
 3. **异步可重建（Derived Index）**：
    - 每条源文本绑定 `content_hash` 与 `embedding_status ('pending' | 'ready')` 及 `model_signature`。
    - **主提交事务绝不等待 Embedding API**；中断或切换模型后，下次启动自动补算所有 `pending` 或签名不匹配的记录，随时可全量安全重建。
+
+
+---
+
+## 5. 规划语义轨道与 Projection 隔离（v8.3）
+
+### 5.1 承重事实的结构化表示
+
+- `PlanningEventSpec`：章内规划事件，含稳定 `eventKey`、行动者、概要、`onscreen | reported_offscreen`、来源/见证人与可选 `shockType`。幕外变化必须有来源事件或在场报告者。
+- `StateDeltaSpec` 在保留可读 `fromState/toState/costOrTrigger` 的同时，以 `trackKey + fromStateKey/toStateKey + causedByEventKeys` 作为机器验收依据。自由文本不再是状态链的唯一事实。
+- 知识轨道按“主题 + 知情者”独立记录 `unknown/aware/suspected/believed/confirmed/refuted` 及来源；关系将通用相遇历史 `unmet/acquainted/identified` 与书级信任、亲密等动态 Facet 分离。
+- `OutlineRegistry.revealTopics` 同时保存读者六阶段与各人物阶段。读者已确认不能退回公审；另一人物后来知情只推进人物轨，不算读者重播。
+- `actorDecisions` 保存目标、当时知识、现实选项、所选行动、约束和结果事件；`keyEventRealization` 保存书级功能、输入/输出轨道、因果事件链与目标 Delta。
+
+`src/outline/planning-state.ts` 负责逐章纯函数投影，`src/pipeline/outline-candidate-gate.ts` 负责语义归一、System One 风险扫描、独立审计、issue fingerprint 与人工裁决。候选 cards hash 变化后旧审计立即失效。
+
+### 5.2 `OutlineProjectionState`
+
+纯规划 benchmark 不写正文 Canon，而在 SQLite `singleton_meta.accepted_outline_projection` 保存：
+
+- 每章独立 `runId`、projection 章记录与 digest；
+- `projectedDeltas`（`basis = "outline_projection"`）与投影事实有效期；
+- 投影伏笔、timeline events 与实体 lifecycle 覆盖。
+
+只有存在该记录时，章节游标、故事时间、事实和 ActiveIndex 才从 projection 读取；普通书籍仍读取 Canon。`ArcReconciliationReport` 与 `VolumeReconciliationReport` 以 `evidenceBasis = observed | projected` 区分证据来源。projection PASS 仅表示规划自洽，不代表正文已兑现。
+
+### 5.3 正则与旧数据边界
+
+ID、路径、JSON、标点、引文定位和客观文本统计可使用正则；题材、生死、揭示、关系、动作、道具状态不得由正则或词表推断。自由月份/时钟解析集中在 `src/domain/legacy-time.ts`，仅供迁移；新链只读 `calendarMonth/elapsedMinutes/periodOrder`，旧文本不得在运行时升级为新事实。
