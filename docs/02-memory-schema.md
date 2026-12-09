@@ -142,17 +142,18 @@
 
 ---
 
-## 5. 规划语义轨道与 Projection 隔离（v8.3）
+## 5. 规划语义轨道、宿主状态机与 Projection 隔离（v8.4）
 
-### 5.1 承重事实的结构化表示
+### 5.1 宿主状态机与轻量章卡表示
 
-- `PlanningEventSpec`：章内规划事件，含稳定 `eventKey`、行动者、概要、`onscreen | reported_offscreen`、来源/见证人与可选 `shockType`。幕外变化必须有来源事件或在场报告者。
-- `StateDeltaSpec` 在保留可读 `fromState/toState/costOrTrigger` 的同时，以 `trackKey + fromStateKey/toStateKey + causedByEventKeys` 作为机器验收依据。自由文本不再是状态链的唯一事实。
-- 知识轨道按“主题 + 知情者”独立记录 `unknown/aware/suspected/believed/confirmed/refuted` 及来源；关系将通用相遇历史 `unmet/acquainted/identified` 与书级信任、亲密等动态 Facet 分离。
-- `OutlineRegistry.revealTopics` 同时保存读者六阶段与各人物阶段。读者已确认不能退回公审；另一人物后来知情只推进人物轨，不算读者重播。
-- `actorDecisions` 保存目标、当时知识、现实选项、所选行动、约束和结果事件；`keyEventRealization` 保存书级功能、输入/输出轨道、因果事件链与目标 Delta。
+大纲期坚持**“宿主当状态机、模型做编剧”**，仅在章卡保留轻量结构，把微观事件图与决策树留给单章 `Director` / `CharacterChoiceSimulation`：
 
-`src/outline/planning-state.ts` 负责逐章纯函数投影，`src/pipeline/outline-candidate-gate.ts` 负责语义归一、System One 风险扫描、独立审计、issue fingerprint 与人工裁决。候选 cards hash 变化后旧审计立即失效。
+- **轻量 `ChapterOutlineCard`**：保留时间坐标、舞台、出场/POV、剧情摘要、目标 `plannedDeltas`、`revealUpdates`（仅读者轨）、`requiresCharacterSim`、`shockType`、`keyEventKey` 与一句话 `keyEventBeatNote`。历史可选字段 `planningEvents` / `actorDecisions` / `keyEventRealization` 已退出大纲生成契约（类型层面保留可选仅作旧库兼容）。
+- **宿主自动接续前态与轨道主键（`src/outline/planning-state.ts`）**：`hydrateAndProjectPlanningState` 为纯函数（绝不就地改写输入卡片或注册表）。模型只需声明目标增量（`toState / toStateKey`、`costOrTrigger`、`trackKey`），宿主基于 `currentFacts + historicalCards` 逐章回填 `fromState / fromStateKey`（轨道首次建立时保留模型写的初始描述性 `fromState`），并按规范主键追踪：`facet` 为 `(subjectId, facetKey)`，`knowledge/belief` 为 `(dimension, subjectId, trackKey)`，`relationship` 强制填写 `objectId + facetKey`（通用相遇历史 `acquaintance`：`unmet/acquainted/identified` 与书级动态关系如 `trust` 严格分轨）。
+- **人物认知单源化 + 读者轨独立防重播**：`knowledge` 轨道按 `unknown < aware < suspected < believed < confirmed`（`refuted` 独立分支）单调推进，且作为**人物认知唯一权威源**，由宿主按 `aware→noticed / suspected|believed→interpreted / confirmed→confirmed` 自动派生 `OutlineRegistry.revealTopics[].characterStages`；`revealUpdates` 只管理**读者六阶**（`seeded < noticed < interpreted < confirmed < acted_upon < metabolized`）。读者已确认不可退回公审，其他人物后续知情只推进人物轨。
+- **字段级补丁与世界快照（`src/outline/card-patch.ts`）**：修复阶段严禁整章重生成或浅合并复活已删字段，统一使用白名单字段级 Patch（`setFields / clearFields / upsertDeltas / removeDeltaIds / upsertRevealUpdates / removeRevealTopicKeys`），未点名章节逐字节保持原样；同时由 `renderPlanningWorldSnapshot` 编译当前幕逐章世界与知情快照供独立语义复核与 Patcher 消费。
+
+`src/pipeline/outline-candidate-gate.ts` 统一开书/跨卷/滚幕/Lookahead 的候选归一（空池跳过 System One、按 `dimension` 分池去重、`new_topic` 仅在 `< 0.55` 时告警）、宿主状态机投影、确定性门禁与独立四靶点语义审计。候选 cards hash 变化后旧审计立即失效。
 
 ### 5.2 `OutlineProjectionState`
 

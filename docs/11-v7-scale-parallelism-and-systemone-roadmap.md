@@ -175,7 +175,7 @@ T-04 v2 实测确认：字面冷却会被换皮绕过，局部自由润色会制
 
 ---
 
-## 十、v8 演进规划入口：500+ 章分形大纲闭环与跨模型硬契约（设计定稿 · 待实施）
+## 十、v8 演进规划入口：500+ 章分形大纲闭环与跨模型硬契约（已实施 · 详见 docs/08 第 12 节）
 
 针对 500+ 章长程大纲暴露的规划断层（16~30 章后无幕生成器与未接线的跨卷立项）、滚动排片上下文失明、缺少计划↔实际幕末对账、`amendment` 跳过门禁残留旧卡/旧幕，以及跨模型软契约导致的语义漂移问题，已定稿 **方案 A（分形骨架 + 卷/幕滚动闭环 + `pi-schema` 硬契约 + 宿主受控 `OutlineRegistry` + 独立 `outlinePlanner` 角色）**。
 
@@ -203,3 +203,14 @@ System One 在规划链中只承担两类工作：把换词的新旧主题映射
 正则继续服务 JSON/ID/引文/标点/客观文本统计，但不再决定题材、生死、揭示、关系、动作和道具事实。旧时间文本只在 `legacy-time.ts` 迁移边界解析。
 
 开书、跨卷、滚幕与 Lookahead 共享 `outline-candidate-gate`。所有已知 blocker/warning 默认阻断；人工 override 仅处理当前 warning fingerprint 并留痕。T-07 严格模式禁止 override，使用带 runId 的 `OutlineProjectionState`，最终 PASS 仅表示规划投影通过，不表示正文质量通过。
+
+---
+
+## 十三、宿主状态机、轻量章卡与分离门禁（v8.4 · 已实施）
+
+针对 v8.3 单次巨型嵌套章卡导致的自激结构错误、整章重写踩踏与单预算耗尽问题，v8.4 落实**“宿主当状态机、模型做编剧”**架构重构（详见 `docs/08-outline-and-genesis-v2.md` 第 12.11 节）：
+
+1. **轻量章卡 + 宿主状态机（`src/outline/planning-state.ts`）**：大纲章卡退出微观 `planningEvents` / `actorDecisions` / `keyEventRealization`（留给单章 `Director` / `CharacterChoiceSimulation`），仅保留目标增量、`requiresCharacterSim`、`shockType`、`keyEventKey` 与 `keyEventBeatNote`；前态 `fromState / fromStateKey` 由纯函数 `hydrateAndProjectPlanningState` 基于 `currentFacts + historicalCards` 自动接续（保留轨道首建的描述性 `fromState`），`knowledge` Delta 成为人物认知唯一权威源并自动派生 `revealTopics[].characterStages`，`revealUpdates` 只管读者轨。
+2. **单阶段有界多轮会话（`ScopedAgentSession`）**：在 `src/agents/agent-invoker.ts` 引入带检查点回滚的单阶段多轮会话（开书 `LayerExpander` 2 轮拆解、单幕 4 章/批 `OutlineDryRunner` + Stage 1 修复）吃满 Prompt Cache，同时保留跨章/跨阶段真隔离，并挂载 `onSchemaFailure` 诊断落盘。
+3. **双阶段预算分离 + 白名单字段级 Patch（`src/outline/card-patch.ts`）**：Stage 1 确定性结构门禁先用同会话字段级 Patch（最多 3 轮）清零全部 blocker 与不可驳回 warning（含 `ACTION_COOLDOWN_VIOLATED`），清零后才进入 Stage 2 独立幕末四靶点语义复核 + 干净隔离 `OutlineCardPatcher`（最多 4 轮复核 / 3 轮 Patch，可见违规章与邻接章完整 JSON，严禁整章重写与浅合并复活旧字段）。
+4. **O(1) 规划快照校准**：`PlanningCanonSnapshot` 将 `keyEventPolicies` 裁剪至当前卷/章窗，默认常数硬预算从 `4500` 校准至 `7500 tokens`，确保反派与核心舞台不被过度压缩截断。

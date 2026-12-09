@@ -22,14 +22,16 @@ import {
   createInitialOutlineRegistry,
   evaluateTimeBudgetDrift,
   getGenreBeatTemplate,
-  mergeRepairedChapterCards,
+  applyChapterCardPatches,
+  hydrateAndProjectPlanningState,
   normalizeCharacterSimRequirements,
   normalizeNarrativeFocus,
   normalizeTimeTransitions,
   reconcileArcOutcome,
   reconcileVolumeOutcome,
   registerRevealTopic,
-  selectTargetedRepairArcs,
+  renderPlanningTrackLedger,
+  renderPlanningWorldSnapshot,
 } from "../outline/index.js";
 import type {
   NovelSqliteStore,
@@ -53,8 +55,9 @@ import {
 import type { BlueprintStateMachine } from "./blueprint-machine.js";
 import {
   evaluateOutlineCandidateSemantics,
+  getStage1DeterministicRepairViolations,
+  hasUndismissibleDeterministicIssues,
   normalizeCandidateSemantics,
-  semanticIssuesToDryRunViolations,
 } from "./outline-candidate-gate.js";
 import { ChapterPipelineHelpers } from "./chapter-helpers.js";
 import {
@@ -1806,54 +1809,71 @@ export class ChapterStateMachine {
       allEntities.filter((e) => e.lifecycle === "deceased").map((e) => e.id),
     );
 
-    let repairViolations;
-    let previousCardsSummary: string | undefined;
-    let previousCandidateCards: ChapterOutlineCard[] = [];
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    const historicalCards = this.store
+      .getOutlineChapterCards()
+      .filter((card) => card.chapterNumber < targetArc.chapterRange[0]);
+    const prevCommittedCard =
+      chapterNumber > 1
+        ? this.store.getOutlineChapterCard(chapterNumber - 1)
+        : undefined;
+    const spatialGateOptions = buildSpatialGateOptions({
+      characterCards: authorProfile.characterCards,
+      existingEntities: allEntities,
+      seedEntities: draftSnapshot.seedEntities,
+      stageCatalog: authorProfile.stageCatalog,
+      activeStages: planningSnapshot.activeStages,
+      previousCard: prevCommittedCard,
+    });
+    const characterEntityIds = new Set(
+      allEntities.filter((entity) => entity.type === "character").map((entity) => entity.id),
+    );
+    const antagonistCards = (authorProfile.characterCards ?? []).filter(
+      (c) => c.roleType === "antagonist",
+    );
+    const antagonistProfiles = antagonistCards.map((c) => ({
+      id: c.entityId,
+      name: c.name,
+      want: c.want,
+      stakes: c.stakes,
+      briefCard: allEntities.find((e) => e.id === c.entityId)?.briefCard,
+    }));
+    const currentFacts = this.store.listTemporalFacts({
+      atChapter: chapterNumber - 1,
+    });
+    const activeStagesForPatch = Array.from(
+      new Map(
+        [
+          ...(planningSnapshot.activeStages ?? []),
+          ...(authorProfile.stageCatalog ?? []),
+        ]
+          .filter((s) => Boolean(s?.entityId))
+          .map((s) => [s.entityId, s] as const),
+      ).values(),
+    );
+    const allowedStageIdsForPatch =
+      targetArc.stageRotation?.allowedStageIds?.length
+        ? targetArc.stageRotation.allowedStageIds
+        : Array.from(knownStageIds);
+    const availableArcDeltaIdsForPatch = (targetArc.requiredDeltas ?? []).map((d) => ({
+      arcId: targetArc.arcId,
+      id: d.id,
+      dimension: d.dimension,
+      ...(d.facetKey ? { facetKey: d.facetKey } : {}),
+      subjectId: d.subjectId,
+      ...(d.objectId ? { objectId: d.objectId } : {}),
+      toState: d.toState,
+      irreversibility: d.irreversibility,
+      costOrTrigger: d.costOrTrigger,
+      ...(d.trackKey ? { trackKey: d.trackKey } : {}),
+      ...(d.toStateKey ? { toStateKey: d.toStateKey } : {}),
+    }));
+
+    const evaluateCandidate = async (rawCards: ChapterOutlineCard[]) => {
       const workingRegistry = structuredClone(baseRegistry);
-      const targetedRepair = selectTargetedRepairArcs({
-        targetArcs: [targetArc],
-        previousCards: previousCandidateCards,
-        repairViolations,
-      });
-      const generatedBatchCards = await this.roleRunner.runOutlineDryRunner({
-        draft: draftSnapshot,
-        template,
-        targetArcs: targetedRepair.arcs,
-        skipDeltaIds: targetedRepair.skipDeltaIds,
-        startStoryTime: prevChapter?.exitAnchor.storyTime,
-        repairViolations,
-        previousCardsSummary,
-        previousCandidateCards,
-        unintroducedCharacterIds:
-          unintroducedCharacterIds.length > 0
-            ? unintroducedCharacterIds
-            : undefined,
-        steeringPatch: this.store.getNextArcSteeringPatch(),
-        narrativeObligations: this.store
-          .getNarrativeObligations()
-          .filter(
-            (o) =>
-              (o.status === "open" ||
-                o.status === "scheduled" ||
-                o.status === "addressed") &&
-              o.dueByChapter >= targetArc.chapterRange[0] - 2,
-          ),
-        planningSnapshot,
-        outlineRegistry: workingRegistry,
-        signal,
-        onStream: runId ? (delta) => this.emitStreamDelta(runId, delta) : undefined,
-      });
-      const generatedCards = mergeRepairedChapterCards(
-        previousCandidateCards,
-        generatedBatchCards,
-      );
       const normalization = await normalizeCandidateSemantics({
-        cards: generatedCards,
+        cards: rawCards,
         registry: baseRegistry,
-        historicalCards: this.store
-          .getOutlineChapterCards()
-          .filter((card) => card.chapterNumber < targetArc.chapterRange[0]),
+        historicalCards,
         decisionProvider: this.decisionProvider,
         signal,
       });
@@ -1867,29 +1887,27 @@ export class ChapterStateMachine {
           ),
         },
       );
-      const spatialGateOptions = buildSpatialGateOptions({
-        characterCards: authorProfile.characterCards,
-        existingEntities: allEntities,
-        seedEntities: draftSnapshot.seedEntities,
-        stageCatalog: authorProfile.stageCatalog,
-        activeStages: planningSnapshot.activeStages,
-        previousCard:
-          chapterNumber > 1
-            ? this.store.getOutlineChapterCard(chapterNumber - 1)
-            : undefined,
-      });
-      const cards = normalizeCharacterSimRequirements(
+      const normalizedCards = normalizeCharacterSimRequirements(
         normalizeNarrativeFocus(
           normalizeTimeTransitions(
-          boundCards,
-          chapterNumber > 1
-            ? this.store.getOutlineChapterCard(chapterNumber - 1)
-            : undefined,
-          authorProfile.stageCatalog,
+            boundCards,
+            prevCommittedCard,
+            authorProfile.stageCatalog,
+          ),
+          authorProfile.narrativeFocus,
+          spatialGateOptions.protagonistEntityId,
         ),
-        authorProfile.narrativeFocus,
-        spatialGateOptions.protagonistEntityId,
-      ));
+      );
+      const projection = hydrateAndProjectPlanningState({
+        cards: normalizedCards,
+        historicalCards,
+        registry: workingRegistry,
+        facetRegistry: draftSnapshot.facetRegistry,
+        keyEventPolicies: authorProfile.keyEventPolicies,
+        currentFacts,
+      });
+      workingRegistry.revealTopics = projection.revealTopics;
+      const cards = projection.cards;
       const report = checkOutlineDryRun(cards, [targetArc], template, {
         maxConsecutiveSameStage:
           this.config.genesis?.maxConsecutiveSameStage ?? 2,
@@ -1906,55 +1924,117 @@ export class ChapterStateMachine {
         deceasedEntityIds,
         facetRegistry: draftSnapshot.facetRegistry,
         outlineRegistry: baseRegistry,
-        historicalCards: this.store
-          .getOutlineChapterCards()
-          .filter((card) => card.chapterNumber < targetArc.chapterRange[0]),
+        historicalCards,
         carryoverDeltas: planningSnapshot.carryoverDeltas,
         volumePlan: targetVolumePlan,
         enforceArcDeltaAllocation: true,
         ...spatialGateOptions,
         keyEventPolicies: authorProfile.keyEventPolicies,
         narrativeFocus: authorProfile.narrativeFocus,
-        characterEntityIds: new Set(
-          allEntities
-            .filter((entity) => entity.type === "character")
-            .map((entity) => entity.id),
-        ),
+        characterEntityIds,
         stageCatalog: authorProfile.stageCatalog,
-        currentFacts: this.store.listTemporalFacts({
-          atChapter: chapterNumber - 1,
-        }),
+        currentFacts,
+        precomputedProjection: projection,
       });
-
       report.violations.push(...normalization.violations);
-      let semanticAudit;
-      if (report.passed) {
-        const participantIds = new Set(
-          cards.flatMap((card) => [
-            ...(card.participantIds ?? []),
-            ...(card.focusCastIds ?? []),
-          ]),
-        );
-        semanticAudit = await evaluateOutlineCandidateSemantics({
-          cards,
-          historicalCards: this.store
-            .getOutlineChapterCards()
-            .filter((card) => card.chapterNumber < targetArc.chapterRange[0]),
-          narrativeFocus: authorProfile.narrativeFocus,
-          keyEventPolicies: authorProfile.keyEventPolicies,
-          candidateViolations: report.violations,
-          canonFacts: this.store
-            .listTemporalFacts({ atChapter: chapterNumber - 1 })
-            .filter((fact) => participantIds.has(fact.subjectId))
-            .slice(-40),
-          allowHumanOverride: false,
-          roleRunner: this.roleRunner,
-          decisionProvider: this.decisionProvider,
-          signal,
-        });
-      }
-      if (semanticAudit?.passed && report.passed) {
-        workingRegistry.updatedAtChapter = chapterNumber - 1;
+      report.passed = !report.violations.some((v) => v.severity === "blocker");
+      const worldSnapshot = renderPlanningWorldSnapshot({
+        cards,
+        historicalCards,
+        projection,
+        entities: allEntities,
+        stageCatalog: authorProfile.stageCatalog,
+        antagonistEntityIds: antagonistCards.map((c) => c.entityId),
+      });
+      return { cards, workingRegistry, report, worldSnapshot };
+    };
+
+    const generated = await this.roleRunner.runOutlineDryRunnerWithSession({
+      draft: draftSnapshot,
+      template,
+      targetArcs: [targetArc],
+      startStoryTime: prevChapter?.exitAnchor.storyTime,
+      planningTrackLedger: renderPlanningTrackLedger(historicalCards),
+      unintroducedCharacterIds:
+        unintroducedCharacterIds.length > 0
+          ? unintroducedCharacterIds
+          : undefined,
+      steeringPatch: this.store.getNextArcSteeringPatch(),
+      narrativeObligations: this.store
+        .getNarrativeObligations()
+        .filter(
+          (o) =>
+            (o.status === "open" ||
+              o.status === "scheduled" ||
+              o.status === "addressed") &&
+            o.dueByChapter >= targetArc.chapterRange[0] - 2,
+        ),
+      planningSnapshot,
+      outlineRegistry: structuredClone(baseRegistry),
+      signal,
+      onStream: runId ? (delta) => this.emitStreamDelta(runId, delta) : undefined,
+    });
+
+    let state = await evaluateCandidate(generated.cards);
+    // Stage 1: up to 2 in-session lightweight structural patch rounds
+    for (let s1 = 1; s1 <= 2 && hasUndismissibleDeterministicIssues(state.report.violations); s1++) {
+      const s1Violations = getStage1DeterministicRepairViolations(state.report.violations);
+      const patchRes = await this.roleRunner.runOutlineCardPatcher({
+        cards: state.cards,
+        violations: s1Violations.map((v) => ({
+          ruleId: v.ruleId,
+          chapterNumber: v.chapterNumber,
+          severity: v.severity,
+          message: v.message,
+        })),
+        worldSnapshot: state.worldSnapshot,
+        allowedStageIds: allowedStageIdsForPatch,
+        activeStages: activeStagesForPatch,
+        availableArcDeltaIds: availableArcDeltaIdsForPatch,
+        characterIds: Array.from(characterEntityIds).filter((id) => !deceasedEntityIds.has(id)),
+        facetRegistry: draftSnapshot.facetRegistry,
+        keyEventPolicies: authorProfile.keyEventPolicies,
+        session: generated.session,
+        signal,
+        onStream: runId ? (delta) => this.emitStreamDelta(runId, delta) : undefined,
+      });
+      const applied = applyChapterCardPatches(state.cards, patchRes.patches);
+      state = await evaluateCandidate(applied.cards);
+    }
+
+    if (hasUndismissibleDeterministicIssues(state.report.violations)) {
+      const unresolved = getStage1DeterministicRepairViolations(state.report.violations);
+      throw new Error(
+        `幕 ${targetArc.arcId} 滚动章卡确定性门禁未通过：${unresolved.map((v) => `[${v.ruleId}] ${v.message}`).join("；")}`,
+      );
+    }
+
+    // Stage 2: up to 2 semantic audit + clean isolated patch rounds
+    for (let semAttempt = 1; semAttempt <= 2; semAttempt++) {
+      const participantIds = new Set(
+        state.cards.flatMap((card) => [
+          ...(card.participantIds ?? []),
+          ...(card.focusCastIds ?? []),
+        ]),
+      );
+      const semanticAudit = await evaluateOutlineCandidateSemantics({
+        cards: state.cards,
+        historicalCards,
+        worldSnapshot: state.worldSnapshot,
+        antagonistProfiles: antagonistProfiles.length > 0 ? antagonistProfiles : undefined,
+        narrativeFocus: authorProfile.narrativeFocus,
+        keyEventPolicies: authorProfile.keyEventPolicies,
+        candidateViolations: state.report.violations,
+        canonFacts: currentFacts
+          .filter((fact) => participantIds.has(fact.subjectId))
+          .slice(-40),
+        allowHumanOverride: false,
+        roleRunner: this.roleRunner,
+        decisionProvider: this.decisionProvider,
+        signal,
+      });
+      if (semanticAudit.passed && state.report.passed) {
+        state.workingRegistry.updatedAtChapter = chapterNumber - 1;
         if (options?.lookahead) {
           this.store.upsertOutlineLookaheadCandidate(
             {
@@ -1965,8 +2045,8 @@ export class ChapterStateMachine {
               ...(prevChapter?.contentHash
                 ? { sourceChapterHash: prevChapter.contentHash }
                 : {}),
-              cards,
-              outlineRegistry: workingRegistry,
+              cards: state.cards,
+              outlineRegistry: state.workingRegistry,
               semanticAudit,
               createdAt: Date.now(),
             },
@@ -1974,29 +2054,42 @@ export class ChapterStateMachine {
           );
           return;
         }
-        this.store.upsertOutlineChapterCards(cards, chapterNumber - 1);
-        this.store.saveOutlineRegistry(workingRegistry, chapterNumber - 1);
-        this.scheduleOutlineObligations(cards, chapterNumber - 1);
+        this.store.upsertOutlineChapterCards(state.cards, chapterNumber - 1);
+        this.store.saveOutlineRegistry(state.workingRegistry, chapterNumber - 1);
+        this.scheduleOutlineObligations(state.cards, chapterNumber - 1);
         return;
       }
-      if (semanticAudit && !semanticAudit.passed) {
-        report.violations.push(
-          ...semanticIssuesToDryRunViolations(semanticAudit.issues),
+      if (semAttempt === 2) {
+        throw new Error(
+          `幕 ${targetArc.arcId} 滚动章卡语义复核连续 2 轮未通过：${semanticAudit.issues.map((i) => `[${i.category}] Ch.${i.chapterNumber} ${i.message}`).join("；")}`,
         );
       }
-
-      previousCandidateCards = cards;
-      repairViolations = report.violations.filter((v) => v.severity === "blocker");
-      previousCardsSummary = cards
-        .map(
-          (c) =>
-            `Ch.${c.chapterNumber}: int=${c.emotionTarget?.intensity ?? "?"}, role=${c.pacingRole ?? "?"}, stage=${c.stageId}, day=${c.targetStoryTime?.day ?? "?"}, open=${c.openingMode ?? "?"}, end=${c.endingMode ?? "?"}`,
-        )
-        .join(" | ");
-      if (attempt === 2) {
-        // v8 hard gate: NEVER persist failed outline cards silently!
+      const patchRes = await this.roleRunner.runOutlineCardPatcher({
+        cards: state.cards,
+        violations: semanticAudit.issues.map((issue) => ({
+          ruleId: `SEMANTIC_${issue.category.toUpperCase()}`,
+          chapterNumber: issue.chapterNumber,
+          severity: issue.severity,
+          path: issue.path,
+          message: issue.message,
+          evidence: issue.evidence,
+        })),
+        worldSnapshot: state.worldSnapshot,
+        allowedStageIds: allowedStageIdsForPatch,
+        activeStages: activeStagesForPatch,
+        availableArcDeltaIds: availableArcDeltaIdsForPatch,
+        characterIds: Array.from(characterEntityIds).filter((id) => !deceasedEntityIds.has(id)),
+        facetRegistry: draftSnapshot.facetRegistry,
+        keyEventPolicies: authorProfile.keyEventPolicies,
+        signal,
+        onStream: runId ? (delta) => this.emitStreamDelta(runId, delta) : undefined,
+      });
+      const applied = applyChapterCardPatches(state.cards, patchRes.patches);
+      state = await evaluateCandidate(applied.cards);
+      if (hasUndismissibleDeterministicIssues(state.report.violations)) {
+        const unresolved = getStage1DeterministicRepairViolations(state.report.violations);
         throw new Error(
-          `幕 ${targetArc.arcId} 滚动章卡门禁连续 2 轮未通过：${repairViolations.map((v) => `[${v.ruleId}] ${v.message}`).join("；")}`,
+          `幕 ${targetArc.arcId} 语义补丁后出现确定性违规：${unresolved.map((v) => `[${v.ruleId}] ${v.message}`).join("；")}`,
         );
       }
     }
@@ -2070,6 +2163,7 @@ export class ChapterStateMachine {
       observedDeltasInArc,
       activeEntities: this.store.listEntities(),
       activeFacts: this.store.listTemporalFacts({ atChapter: chapterNumber }),
+      facetRegistry: this.store.getFacetRegistry(),
       latestStoryTime: storyTime,
       timeBudgetHardDrift: timeDrift.severity === "hard_drift",
       reconciledAtChapter: chapterNumber,
@@ -2103,6 +2197,7 @@ export class ChapterStateMachine {
       observedDeltasInVolume,
       activeEntities: this.store.listEntities(),
       activeFacts: this.store.listTemporalFacts({ atChapter: chapterNumber }),
+      facetRegistry: this.store.getFacetRegistry(),
       latestStoryTime: storyTime,
       timeBudgetHardDrift: timeDrift.severity === "hard_drift",
       reconciledAtChapter: chapterNumber,

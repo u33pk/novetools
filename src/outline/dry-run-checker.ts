@@ -1,4 +1,7 @@
-import { projectPlanningState } from "./planning-state.js";
+import {
+  hydrateAndProjectPlanningState,
+  type PlanningStateProjection,
+} from "./planning-state.js";
 import type {
   ArcPlan,
   ChapterOutlineCard,
@@ -66,6 +69,8 @@ export function checkOutlineDryRun(
     characterEntityIds?: Set<string>;
     stageCatalog?: StageLocationSpec[];
     currentFacts?: TemporalFactRecord[];
+    /** Optional pre-computed pure host projection to avoid duplicate projection work */
+    precomputedProjection?: PlanningStateProjection;
   },
 ): DryRunOutlineReport {
   const violations: DryRunViolation[] = [];
@@ -883,6 +888,31 @@ export function checkOutlineDryRun(
       options.facetRegistry.map((f) => [f.facetKey, f]),
     );
     const lastFacetStateByKey = new Map<string, { state: string; chapter: number }>();
+    for (const fact of options.currentFacts ?? []) {
+      if (fact.validToChapter !== null || !fact.predicate.startsWith("custom_facet:")) continue;
+      const rawVal =
+        fact.value ??
+        (fact as unknown as { objectValue?: unknown }).objectValue;
+      if (rawVal === undefined || rawVal === null) continue;
+      const val = (typeof rawVal === "string" ? rawVal : String(rawVal)).trim();
+      if (!val || val === "undefined" || val === "null") continue;
+      const facetKey = fact.predicate.slice("custom_facet:".length);
+      lastFacetStateByKey.set(`${fact.subjectId}::${fact.objectEntityId ?? ""}::${facetKey}`, {
+        state: val,
+        chapter: fact.validFromChapter,
+      });
+    }
+    for (const hCard of [...(options.historicalCards ?? [])].sort(
+      (a, b) => a.chapterNumber - b.chapterNumber,
+    )) {
+      for (const hDelta of hCard.plannedDeltas ?? []) {
+        if (hDelta.dimension !== "facet" || !hDelta.facetKey) continue;
+        lastFacetStateByKey.set(
+          `${hDelta.subjectId}::${hDelta.objectId ?? ""}::${hDelta.facetKey}`,
+          { state: hDelta.toState, chapter: hCard.chapterNumber },
+        );
+      }
+    }
 
     for (const card of sortedCards) {
       for (const delta of card.plannedDeltas ?? []) {
@@ -910,7 +940,7 @@ export function checkOutlineDryRun(
               chapterNumber: card.chapterNumber,
               arcId: card.arcId,
               severity: "blocker",
-              message: `第 ${card.chapterNumber} 章 Facet "${delta.facetKey}" 状态 "${delta.fromState} -> ${delta.toState}" 越界，合法有序档位仅限：[${facet.orderedValues.join(", ")}]`,
+              message: `第 ${card.chapterNumber} 章 Delta "${delta.id}" (facet="${delta.facetKey}") 状态 "${delta.fromState} -> ${delta.toState}" 越界，合法有序档位仅限：[${facet.orderedValues.join(", ")}]（dimension="facet" 时 toState 与 toStateKey 必须精确填写上述枚举值之一，具体经过请写进 costOrTrigger，严禁把中文长句写进 toState）`,
             });
           } else {
             const chainKey = `${delta.subjectId}::${delta.objectId ?? ""}::${delta.facetKey}`;
@@ -1024,8 +1054,17 @@ export function checkOutlineDryRun(
     const allCardDeltaIds = new Set<string>(
       sortedCards.flatMap((c) => (c.plannedDeltas ?? []).map((d) => d.id)),
     );
+    const unwrapTail = (s: string | undefined): string => {
+      const t = s?.trim() ?? "";
+      return t.includes(":") ? (t.split(":").pop()?.trim() || t) : t;
+    };
+    const normAllocFacet = (d: StateDeltaSpec): string => {
+      if (d.dimension !== "facet" && d.dimension !== "relationship") return "";
+      const f = d.facetKey?.trim() ?? "";
+      return !f || f === d.dimension ? "" : f;
+    };
     const deltaAllocationSignature = (d: StateDeltaSpec): string =>
-      `${d.subjectId}::${d.dimension}::${d.facetKey ?? ""}::${d.objectId ?? ""}::${d.toState}`;
+      `${d.subjectId}::${d.dimension}::${normAllocFacet(d)}::${d.objectId ?? ""}::${unwrapTail(d.toStateKey) || d.toState}`;
     const allCardDeltaSignatures = new Set<string>(
       sortedCards.flatMap((c) =>
         (c.plannedDeltas ?? []).map(deltaAllocationSignature),
@@ -1040,7 +1079,7 @@ export function checkOutlineDryRun(
           !allCardDeltaIds.has(d.id) &&
           !allCardDeltaSignatures.has(deltaAllocationSignature(d)),
       );
-      if (hardReqs.length > 0 && unallocated.length > Math.floor(hardReqs.length * 0.35)) {
+      if (hardReqs.length > 0 && unallocated.length > 0) {
         violations.push({
           ruleId: "ARC_REQUIRED_DELTA_ALLOCATION",
           arcId: arc.arcId,
@@ -1338,17 +1377,22 @@ export function checkOutlineDryRun(
       }
       return false;
     };
+    const historicalDeltas: StateDeltaSpec[] = (options.historicalCards ?? []).flatMap(
+      (card) => card.plannedDeltas ?? [],
+    );
     const initiallyUnlocked = new Set<string>();
     for (const stage of options.stageCatalog) {
       if (
         !stage.discoveryPredicates?.length ||
-        stage.discoveryPredicates.every((assertion) => predicateSatisfied(assertion, []))
+        stage.discoveryPredicates.every((assertion) =>
+          predicateSatisfied(assertion, historicalDeltas),
+        )
       ) {
         initiallyUnlocked.add(stage.entityId);
       }
     }
     const unlockedStageIds = new Set(initiallyUnlocked);
-    const processedDeltas: StateDeltaSpec[] = [];
+    const processedDeltas: StateDeltaSpec[] = [...historicalDeltas];
     let previousStageId: string | undefined;
     let previousStoryMinutes: number | undefined;
     for (const card of sortedCards) {
@@ -1562,19 +1606,16 @@ export function checkOutlineDryRun(
     }
   }
 
-  const planningProjection = projectPlanningState({
-    cards: sortedCards,
-    historicalCards: options?.historicalCards,
-    ...(options?.outlineRegistry ? { registry: options.outlineRegistry } : {}),
-    ...(options?.keyEventPolicies ? { keyEventPolicies: options.keyEventPolicies } : {}),
-    additionalKnownTrackKeys: new Set(
-      arcs.flatMap((arc) =>
-        (arc.requiredDeltas ?? [])
-          .map((delta) => delta.trackKey)
-          .filter((key): key is string => Boolean(key)),
-      ),
-    ),
-  });
+  const planningProjection =
+    options?.precomputedProjection ??
+    hydrateAndProjectPlanningState({
+      cards: sortedCards,
+      historicalCards: options?.historicalCards,
+      ...(options?.outlineRegistry ? { registry: options.outlineRegistry } : {}),
+      ...(options?.facetRegistry ? { facetRegistry: options.facetRegistry } : {}),
+      ...(options?.keyEventPolicies ? { keyEventPolicies: options.keyEventPolicies } : {}),
+      ...(options?.currentFacts ? { currentFacts: options.currentFacts } : {}),
+    });
   violations.push(...planningProjection.violations);
 
   const hasBlocker = violations.some((v) => v.severity === "blocker");

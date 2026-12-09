@@ -213,6 +213,33 @@ export function extractStructuredJson<T>(rawText: string, label: string): T {
       const res = tryParseWithRepairs(slice);
       if (res.ok) return res.value;
 
+      // Pure delimiter balance check: if strings & arrays are cleanly closed and only 1..2
+      // trailing `}` braces were omitted at the end of a complete object, try closing them.
+      let inStr = false;
+      let esc = false;
+      let braceDepth = 0;
+      let bracketDepth = 0;
+      for (const ch of res.sanitized) {
+        if (esc) {
+          esc = false;
+          continue;
+        }
+        if (inStr) {
+          if (ch === "\\") esc = true;
+          else if (ch === '"') inStr = false;
+          continue;
+        }
+        if (ch === '"') inStr = true;
+        else if (ch === "{") braceDepth += 1;
+        else if (ch === "}") braceDepth -= 1;
+        else if (ch === "[") bracketDepth += 1;
+        else if (ch === "]") bracketDepth -= 1;
+      }
+      if (!inStr && bracketDepth === 0 && braceDepth >= 1 && braceDepth <= 2) {
+        const closedRes = tryParseWithRepairs(res.sanitized + "}".repeat(braceDepth));
+        if (closedRes.ok) return closedRes.value;
+      }
+
       const msg = res.err instanceof Error ? res.err.message : String(res.err);
       const posMatch = /position\s+(\d+)/i.exec(msg);
       const pos = posMatch ? Number(posMatch[1]) : -1;

@@ -1,4 +1,3 @@
-import { projectPlanningState } from "./planning-state.js";
 import type {
   ArcPlan,
   ChapterOutlineCard,
@@ -176,9 +175,7 @@ export function sanitizeDeltaAgainstFacets(
     direction?: string;
   };
   const cleanFrom =
-    typeof rest.fromState === "string" && rest.fromState.trim().length > 0
-      ? rest.fromState.trim()
-      : `未发生前状态(${rest.dimension})`;
+    typeof rest.fromState === "string" ? rest.fromState.trim() : "";
   const cleanTo =
     typeof rest.toState === "string" && rest.toState.trim().length > 0
       ? rest.toState.trim()
@@ -491,9 +488,9 @@ export function bindCardsToOutlineRegistry(
             : {}),
         };
       }
-      // If model explicitly tagged NEW_LOCAL or invented a non-matching local bridge delta, allocate host ID
+      // Preserve existing host-allocated IDs (`d_v1_a01_001` or `d_ch4_001`) so patch rounds stay stable
       const canonicalId =
-        trimmedId && /^d_v\d+_a\d+_\d+$/.test(trimmedId)
+        trimmedId && /^(?:d_v\d+_a\d+_\d+|d_ch\d+_\d+)$/.test(trimmedId)
           ? trimmedId
           : allocateDeltaId(registry, `d_ch${card.chapterNumber}`);
       return {
@@ -546,7 +543,5 @@ export function bindCardsToOutlineRegistry(
       ...(setpieceKey ? { setpieceKey } : {}),
     };
   });
-  const projection = projectPlanningState({ cards: boundCards, registry });
-  registry.revealTopics = projection.revealTopics;
   return boundCards;
 }

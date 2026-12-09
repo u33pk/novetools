@@ -259,10 +259,13 @@ export interface ObservedStateDelta {
   plannedDeltaId?: string;
   dimension: StateDeltaDimension;
   facetKey?: string;
+  trackKey?: string;
   subjectId: string;
   objectId?: string;
   fromState: string;
   toState: string;
+  fromStateKey?: string;
+  toStateKey?: string;
   irreversibility: DeltaIrreversibility;
   fulfillsMilestoneIds?: string[];
   evidenceQuote: string;
@@ -518,6 +521,8 @@ export interface ChapterOutlineCard {
   revealTopicKey?: string;
   /** Book-defined key event governed by NarrativeKeyEventPolicy. */
   keyEventKey?: string;
+  /** Concise narrative note explaining how this chapter's key event fulfills its declared cognitive/plot function. */
+  keyEventBeatNote?: string;
   planningEvents?: PlanningEventSpec[];
   revealUpdates?: RevealProgressUpdate[];
   actorDecisions?: PlanningActorDecision[];

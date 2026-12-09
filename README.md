@@ -25,7 +25,8 @@
 - **三层客观评测体系（`src/quality/book-evaluator.ts`）**：确定性硬指标底座（40%）+ 基准 7.0 证据锚定扣分制 Rubric（60%）+ 木桶硬封顶律，根治 LLM 主观光环极化。
 
 ### 4. 全提案制立项、对抗编剧室与中途变轨冲突排雷（Genesis v2 & Writers' Room）
-- **立项孵化与复杂度自适应（Genesis）**：支持 `proposal_first`（全提案制 + 一键确认）、`autopilot_test`（隔离 `SimulatedAuthorAgent` 真实协商模拟）与 `guided` 模式，经 `GenesisSlotGate` 确定性门禁、`SAMPLING_PROSE` 样章试笔与 `DRY_RUNNING_OUTLINE` 章卡预演；复杂群像/双阴谋/硬规则题材自动进入最多 2 轮封闭对抗编剧室（`WRITERS_ROOM`：`Showrunner` 单写者 + 势力军师 + 盲测侦探），产出严格隔离于写手窗口的《机制与真相圣经（`TruthBibleRecord`）》。
+- **立项孵化、分形大纲与复杂度自适应（Genesis & v8.4 Outline）**：支持 `proposal_first`（全提案制 + 一键确认）、`autopilot_test`（隔离 `SimulatedAuthorAgent` 真实协商模拟）与 `guided` 模式，经 `GenesisSlotGate`、`SAMPLING_PROSE` 样章试笔与 `outline-candidate-gate` 统一验收。复杂立项按工作流分诊进入最多 2 轮封闭对抗编剧室（`WRITERS_ROOM`）产出严格隔离的《机制与真相圣经（`TruthBibleRecord`）》；大纲章卡采用**宿主状态机 + 轻量章卡 + 分离门禁 + 字段级 Patch**（宿主自动回填 `fromState/fromStateKey` 并从 `knowledge` Delta 单源派生人物揭示进度，确定性结构修复与独立幕末四靶点语义复核分预算隔离）。
+- **按需题材工艺 Skill（`src/skills/`）**：特定题材结构与反套路知识外置为 `skills/genres/<id>/SKILL.md`，按 `genesis / planning / writing / audit` 四阶段切片按需加载，守住核心引擎题材无关红线。
 - **中途变轨（Amendment）与时间偏离互锁**：创作中途可随时暂停并插入新脑洞、编辑修改要求，或由时间预算漂移自动锁定触发 `Amendment`，强制经 `CanonReAuditor` 对照 `1..N` 章扫描硬冲突并三选一裁决（**修改提案** / **剧情圆场桥段 Diegetic Bridge** / **带快照归档的受控回滚**）。
 
 ### 5. 哑光暗色极简桌面工作台（Matte Dark Cockpit GUI）
@@ -54,7 +55,7 @@ pnpm run build
 首次运行会自动在项目根目录下生成 `.nove/config.json`（也可参考 [`.nove/config.example.json`](.nove/config.example.json)），或者启动 GUI 后直接在左下角 **【05 引擎】** 页面中可视化配置并热重载：
 - 支持 `anthropic`、`openai`、`opencode-go`、`deepseek`、`openrouter`、`custom_openai` 等供应商；
 - 支持配置自定义请求头（例如 `opencode-go` 的 `"x-opencode-session": "{{sessionId}}"` 动态会话占位符）；
-- **10 大隔离 Agent 角色**（`ideation` / `simulatedAuthor` / `crystallizer` / `canonReAuditor` / `director` / `writer` / `styleEditor` / `auditor` / `extractor` / `dreamer`）可独立分配模型、思考等级（`thinkingLevel`）与采样参数；
+- **11 大隔离 Agent 角色**（`ideation` / `simulatedAuthor` / `crystallizer` / `outlinePlanner` / `canonReAuditor` / `director` / `writer` / `styleEditor` / `auditor` / `extractor` / `dreamer`）可独立分配模型、思考等级（`thinkingLevel`）与采样参数；
 - **System One 决策层（`decision`）**：支持标准 `/v1/systemone` 协议（如 OpenCode Go 托管的 `jev-1.14` / `gemini-decision-1` / `gpt-6-luna-decision` 或自托管开源 `laya`），断网或未启用时优雅降级；
 - **Embedding 衍生索引层**：支持任意 OpenAI 兼容向量端点（如 `qwen3-embedding-8b`、`bge-m3` 等），且异步执行绝不阻塞主事务落库。
 
@@ -69,8 +70,9 @@ pnpm run gui:web
 
 ### 5. 类型检查与端到端验证脚本
 ```bash
-# TypeScript 严格类型检查与编译
+# TypeScript 严格类型检查、编译与规划状态机单测
 pnpm run typecheck && pnpm run build
+node --test scripts/test-outline-state-machine.mjs
 
 # 多题材（scifi / romance / thriller / xianxia）去 AI 味端到端创作实测
 node scripts/e2e-multigenre-prose.mjs scifi
@@ -86,16 +88,17 @@ node scripts/e2e-multigenre-prose.mjs romance
 ```text
 src/
 ├── domain/        # 纯类型契约：五层记忆结构、StateDelta、三轨契约、状态机枚举、配置与 IPC 契约（零外部依赖）
-├── outline/       # 纯确定性大纲引擎：题材节拍包（romance_v1 / general_ensemble_v1）、复杂度分诊、SlotGate、ArcSizer、TimeBudget、DryRun 与冷却账本
+├── outline/       # 纯确定性大纲引擎：题材节拍包（romance_v1 / solo_progression_v1 / general_ensemble_v1 / dialectic_arena_v1）、宿主状态机（planning-state）、字段级 Patch（card-patch）、pi-schema 硬契约（outline-schemas）、受控注册表（registry）、SlotGate、ArcSizer、TimeBudget、幕卷对账（reconciler）与 DryRunChecker
+├── skills/        # 按需题材工艺 Skill 加载器（GenreSkillRegistry）：四阶段切片加载 skills/genres/<id>/SKILL.md 与项目覆盖
 ├── storage/       # SQLite WAL 持久化、Staging 检查点、单写者 ACID 提交、Outbox Markdown 投影
 ├── embedding/     # 独立 EmbeddingProvider、Tier A/B 分层向量与 FTS5 混合检索
 ├── decision/      # 可插拔 System One 非自回归决策层（标准 /v1/systemone 协议，兼容 jev-1.14 / laya）
 ├── memory/        # 时序事实查询、伏笔 6 阶账本、确定性硬冲突校验器（Verifier）、ActiveIndex（含余波/过期时钟）构建
 ├── quality/       # 2015 前经典真人小说样文库、ProseStyleScanner 纯代码度量器、安全局部修文阀（SafeStylePatch）与三层客观评测引擎
-├── context/       # ContextCompiler：跨章干净上下文编译、三轨导演输入、角色分级披露与自然语言作家备忘录
+├── context/       # ContextCompiler：跨章干净上下文编译、O(1) PlanningCanonSnapshot、三轨导演输入、角色分级披露与自然语言作家备忘录
 ├── tools/         # 写手受控只读语义工具集（lookup_entity / search_memory / read_chapter_excerpt / explore_classic_samples）
-├── agents/        # 基于 pi-agent-core 与 pi-ai 封装的 10 大隔离角色运行器（含对抗编剧室与角色抉择预演）
-├── pipeline/      # 书级互锁状态机：Blueprint（立项/编剧室/变轨）、Chapter（单章完整流水线）、Dreaming（跨卷休眠）
+├── agents/        # 基于 pi-agent-core 与 pi-ai 封装的 11 大隔离角色运行器（含 ScopedAgentSession 单阶段有界多轮、对抗编剧室与角色抉择预演）
+├── pipeline/      # 书级互锁状态机：Blueprint（立项/编剧室/滚幕/跨卷/变轨）、outline-candidate-gate（统一候选验收）、Chapter（单章完整流水线）、Dreaming（跨卷休眠）、Evaluation（异构盲审）
 ├── app/           # 核心宿主门面（NovelEngineHost）、多书工作空间管理器（BookWorkspaceManager）、配置加载
 └── gui/           # Electron 主进程、Preload 安全桥、统一 JSON-RPC 路由与哑光暗色极简前端工作台
 ```
@@ -112,7 +115,7 @@ src/
 - [`docs/05-genesis-and-amendment.md`](docs/05-genesis-and-amendment.md) — 开书立项孵化（Genesis）与中途改纲冲突重审（Amendment）
 - [`docs/06-prose-quality.md`](docs/06-prose-quality.md) — 文风治理、2015 前真人小说样文对齐与局部手术刀去 AI 味工程方案
 - [`docs/07-gui-architecture.md`](docs/07-gui-architecture.md) — Electron GUI 空间层级（`L0 ~ L3`）与“哑光暗色 · 安静驾驶舱”视觉规范
-- [`docs/08-outline-and-genesis-v2.md`](docs/08-outline-and-genesis-v2.md) — 状态变化驱动大纲引擎（v2~v4.5）、时间跨度排片与对抗编剧室规范
+- [`docs/08-outline-and-genesis-v2.md`](docs/08-outline-and-genesis-v2.md) — 状态变化驱动大纲引擎（v2~v8.4）、时间跨度排片、对抗编剧室、500+ 章分形骨架与宿主状态机/字段级 Patch 规范
 - [`docs/09-objective-evaluation-system.md`](docs/09-objective-evaluation-system.md) — 三层客观评测体系与多 Agent 证据校准审计规范
 - [`docs/10-three-track-narrative-engine.md`](docs/10-three-track-narrative-engine.md) — 三轨叙事引擎（P0~P2）、System One 语义决策层与 v6.5 补丁规范
 - [`docs/11-v7-scale-parallelism-and-systemone-roadmap.md`](docs/11-v7-scale-parallelism-and-systemone-roadmap.md) — v7 演进规划：流水线并行提速（`P-1~P-4`）、System One 进阶扩展（`S-1~S-5`）与 1000 章分形规模底座（**已实施**）
@@ -120,3 +123,4 @@ src/
 - [`docs/13-director-brief-gate-validation.md`](docs/13-director-brief-gate-validation.md) — DirectorBriefGate 实测复核、误报修复、三模型两章对照与 Director 保留/换型依据
 - [`docs/14-director-challenge.md`](docs/14-director-challenge.md) — 高风险章“主 Director + 挑战者”机制、字段验真、有限预算，以及六章 A/B 实测成本与默认关闭结论
 - [`docs/15-showrunner-selection.md`](docs/15-showrunner-selection.md) — Showrunner / TruthBible 单变量选型协议、T-03 三模型实测与后续 ArcPlan 选型边界
+- [`docs/17-experimental-small-model-divergence-and-jev-reranking.md`](docs/17-experimental-small-model-divergence-and-jev-reranking.md) — [实验性 · 暂未采纳] 小模型高熵发散与 System One (`jev`) 组合探索备忘

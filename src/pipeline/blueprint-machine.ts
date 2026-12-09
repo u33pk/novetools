@@ -30,6 +30,7 @@ import type { TypedDecisionProvider } from "../decision/index.js";
 import type { DerivedEmbeddingIndexer } from "../embedding/index.js";
 import type { MemoryService } from "../memory/index.js";
 import {
+  applyChapterCardPatches,
   bindCardsToOutlineRegistry,
   buildSpatialGateOptions,
   checkOutlineDryRun,
@@ -39,16 +40,17 @@ import {
   evaluateVolumePatternOverlap,
   extractVolumeMechanicTerms,
   getGenreBeatTemplate,
-  mergeRepairedChapterCards,
+  hydrateAndProjectPlanningState,
   normalizeDraftWithOutlineRegistry,
   normalizeKeyEventPolicies,
   normalizeCharacterSimRequirements,
   normalizeNarrativeFocus,
   normalizeTimeTransitions,
   renderPlanningTrackLedger,
-  selectTargetedRepairArcs,
+  renderPlanningWorldSnapshot,
   sizeAndSplitArcs,
   stampArcWithRegistry,
+  type PlanningStateProjection,
 } from "../outline/index.js";
 import { ProseStyleScanner } from "../quality/index.js";
 import {
@@ -60,6 +62,8 @@ import {
 import type { EngineEventBus } from "./event-bus.js";
 import {
   evaluateOutlineCandidateSemantics,
+  getStage1DeterministicRepairViolations,
+  hasUndismissibleDeterministicIssues,
   normalizeCandidateSemantics,
   semanticIssuesToDryRunViolations,
 } from "./outline-candidate-gate.js";
@@ -366,6 +370,11 @@ export class BlueprintStateMachine {
     const chosen =
       run.pitchOptions.find((p) => p.pitchId === pitchId) ?? run.pitchOptions[0]!;
     run.selectedPitchId = chosen.pitchId;
+    // Clear stale dry-run artifacts whenever selectPitch expands a brand-new blueprint draft
+    // (e.g. after a Pre-flight revision request), while preserving resumeFromDryRun semantics.
+    run.dryRunCards = undefined;
+    run.dryRunReport = undefined;
+    run.semanticAudit = undefined;
     if (feedback && feedback.trim().length > 0) {
       run.dialogueHistory.push({
         role: "author",
@@ -1104,7 +1113,7 @@ export class BlueprintStateMachine {
           }
           return finalized;
         }
-        if ((run.dryRunReport.attempts ?? 0) >= 3) {
+        if ((run.dryRunReport.attempts ?? 0) >= 4) {
           this.transitionStage(run, "NEEDS_HUMAN");
           return run;
         }
@@ -1457,6 +1466,7 @@ export class BlueprintStateMachine {
     cards: BlueprintRunRecord["dryRunCards"],
     signal?: AbortSignal,
     candidateViolations?: DryRunViolation[],
+    worldSnapshot?: string,
   ) {
     const safeCards = cards ?? [];
     const participantIds = new Set(
@@ -1469,11 +1479,50 @@ export class BlueprintStateMachine {
       .listTemporalFacts({ atChapter: run.baseChapter })
       .filter((fact) => participantIds.has(fact.subjectId))
       .slice(-40);
+    const historicalCards = this.store
+      .getOutlineChapterCards()
+      .filter((card) => card.chapterNumber < (safeCards[0]?.chapterNumber ?? 1));
+    const existingEntities = this.store.listEntities();
+    const allEntities = [...existingEntities, ...draft.seedEntities];
+    const antagonistCards = (draft.authorProfile.characterCards ?? []).filter(
+      (c) => c.roleType === "antagonist",
+    );
+    const antagonistProfiles = antagonistCards.map((c) => ({
+      id: c.entityId,
+      name: c.name,
+      want: c.want,
+      stakes: c.stakes,
+      briefCard: allEntities.find((e) => e.id === c.entityId)?.briefCard,
+    }));
+    const effectiveSnapshot =
+      worldSnapshot ??
+      (() => {
+        const proj = hydrateAndProjectPlanningState({
+          cards: safeCards,
+          historicalCards,
+          registry: this.stagedRegistries.get(run.runId) ?? this.store.getOutlineRegistry(),
+          facetRegistry: draft.facetRegistry,
+          keyEventPolicies: draft.authorProfile.keyEventPolicies,
+          currentFacts:
+            run.baseChapter === 0
+              ? [...draft.seedFacts, ...this.store.listTemporalFacts({ atChapter: 0 })]
+              : this.store.listTemporalFacts({ atChapter: run.baseChapter }),
+        });
+        return renderPlanningWorldSnapshot({
+          cards: proj.cards,
+          historicalCards,
+          projection: proj,
+          entities: allEntities,
+          stageCatalog: draft.authorProfile.stageCatalog,
+          antagonistEntityIds: antagonistCards.map((c) => c.entityId),
+        });
+      })();
+
     return evaluateOutlineCandidateSemantics({
       cards: safeCards,
-      historicalCards: this.store
-        .getOutlineChapterCards()
-        .filter((card) => card.chapterNumber < (safeCards[0]?.chapterNumber ?? 1)),
+      historicalCards,
+      worldSnapshot: effectiveSnapshot,
+      antagonistProfiles: antagonistProfiles.length > 0 ? antagonistProfiles : undefined,
       narrativeFocus: draft.authorProfile.narrativeFocus,
       keyEventPolicies: draft.authorProfile.keyEventPolicies,
       candidateViolations,
@@ -1565,79 +1614,81 @@ export class BlueprintStateMachine {
         maxTotalTokens: 600,
       }).text;
 
-    let repairViolations: DryRunViolation[] | undefined =
-      run.semanticAudit && !run.semanticAudit.passed
-        ? semanticIssuesToDryRunViolations(run.semanticAudit.issues)
-        : undefined;
-    let previousCardsSummary: string | undefined;
+    const minTargetCh = targetArcs[0]?.chapterRange[0] ?? 1;
+    const historicalCards = this.store
+      .getOutlineChapterCards()
+      .filter((card) => card.chapterNumber < minTargetCh);
+    const existingWorkingTitles = new Set<string>([
+      ...this.store
+        .listChapters()
+        .filter((c) => c.chapterNumber < minTargetCh)
+        .map((c) => c.title),
+      ...historicalCards.map((c) => c.workingTitle),
+    ]);
+    const prevCommittedCard =
+      minTargetCh > 1 ? this.store.getOutlineChapterCard(minTargetCh - 1) : undefined;
+    const spatialGateOptions = buildSpatialGateOptions({
+      characterCards: draft.authorProfile.characterCards,
+      existingEntities,
+      seedEntities: draft.seedEntities,
+      stageCatalog: draft.authorProfile.stageCatalog,
+      activeStages: options?.planningSnapshot?.activeStages,
+      previousCard: prevCommittedCard,
+    });
+    const allEntities = [...existingEntities, ...draft.seedEntities];
+    const characterEntityIds = new Set(
+      allEntities.filter((e) => e.type === "character").map((e) => e.id),
+    );
+    const antagonistEntityIds = (draft.authorProfile.characterCards ?? [])
+      .filter((c) => c.roleType === "antagonist")
+      .map((c) => c.entityId);
+    const activeStagesForPatch = Array.from(
+      new Map(
+        [
+          ...(options?.planningSnapshot?.activeStages ?? []),
+          ...(draft.authorProfile.stageCatalog ?? []),
+        ]
+          .filter((s) => s?.entityId && !retiredStageIds.has(s.entityId))
+          .map((s) => [s.entityId, s] as const),
+      ).values(),
+    );
+    const allowedStageIdsForPatch = Array.from(
+      new Set(targetArcs.flatMap((a) => a.stageRotation?.allowedStageIds ?? [])),
+    );
+    const availableArcDeltaIdsForPatch = targetArcs.flatMap((a) =>
+      (a.requiredDeltas ?? []).map((d) => ({
+        arcId: a.arcId,
+        id: d.id,
+        dimension: d.dimension,
+        ...(d.facetKey ? { facetKey: d.facetKey } : {}),
+        subjectId: d.subjectId,
+        ...(d.objectId ? { objectId: d.objectId } : {}),
+        toState: d.toState,
+        irreversibility: d.irreversibility,
+        costOrTrigger: d.costOrTrigger,
+        ...(d.trackKey ? { trackKey: d.trackKey } : {}),
+        ...(d.toStateKey ? { toStateKey: d.toStateKey } : {}),
+      })),
+    );
+    const currentFacts =
+      run.baseChapter === 0
+        ? [...draft.seedFacts, ...this.store.listTemporalFacts({ atChapter: 0 })]
+        : this.store.listTemporalFacts({ atChapter: run.baseChapter });
 
-    let bestCandidate: {
+    const evaluateDeterministicCandidate = async (
+      rawCards: ChapterOutlineCard[],
+    ): Promise<{
       cards: ChapterOutlineCard[];
+      workingRegistry: OutlineRegistry;
+      projection: PlanningStateProjection;
       report: NonNullable<BlueprintRunRecord["dryRunReport"]>;
-      score: number;
-    } | undefined;
-    const firstAttempt = this.revalidatingRuns.has(run.runId)
-      ? Math.min(3, (run.dryRunReport?.attempts ?? 0) + 1)
-      : (run.dryRunReport?.attempts ?? 0) + 1;
-    if (run.dryRunCards && run.dryRunReport) {
-      bestCandidate = {
-        cards: structuredClone(run.dryRunCards),
-        report: structuredClone(run.dryRunReport),
-        score: run.dryRunReport.violations.reduce(
-          (score, violation) => score + (violation.severity === "blocker" ? 100 : 1),
-          0,
-        ),
-      };
-    }
-    if (firstAttempt > 3 && !this.revalidatingRuns.has(run.runId)) {
-      this.transitionStage(run, "NEEDS_HUMAN");
-      return;
-    }
-    for (let attempt = firstAttempt; attempt <= 3; attempt++) {
-      this.transitionStage(run, "DRY_RUNNING_OUTLINE");
-      run.semanticAudit = undefined;
+      worldSnapshot: string;
+    }> => {
       const workingRegistry = structuredClone(baseRegistry);
-      const targetedRepair = selectTargetedRepairArcs({
-        targetArcs,
-        previousCards: run.dryRunCards ?? [],
-        repairViolations,
-      });
-      const planningTrackLedger = renderPlanningTrackLedger([
-        ...this.store
-          .getOutlineChapterCards()
-          .filter((card) => card.chapterNumber < (targetArcs[0]?.chapterRange[0] ?? 1)),
-        ...(run.dryRunCards ?? []),
-      ]);
-      const generatedBatchCards = this.revalidatingRuns.has(run.runId)
-        ? []
-        : await this.roleRunner.runOutlineDryRunner({
-        draft,
-        template,
-        targetArcs: targetedRepair.arcs,
-        skipDeltaIds: targetedRepair.skipDeltaIds,
-        startStoryTime: options?.planningSnapshot?.currentStoryTime,
-        repairViolations,
-        previousCardsSummary,
-        planningTrackLedger,
-        previousCandidateCards: run.dryRunCards,
-        planningSnapshot: options?.planningSnapshot,
-        outlineRegistry: workingRegistry,
-        retiredStageIds,
-        skillGuidance: dryRunSkillGuidance || undefined,
-        signal,
-        onStream: this.emitStream(run.runId),
-      });
-      const generatedCards = mergeRepairedChapterCards(
-        run.dryRunCards ?? [],
-        generatedBatchCards,
-      );
-
       const normalization = await normalizeCandidateSemantics({
-        cards: generatedCards,
+        cards: rawCards,
         registry: baseRegistry,
-        historicalCards: this.store
-          .getOutlineChapterCards()
-          .filter((card) => card.chapterNumber < (targetArcs[0]?.chapterRange[0] ?? 1)),
+        historicalCards,
         decisionProvider: this.decisionProvider,
         signal,
       });
@@ -1651,42 +1702,28 @@ export class BlueprintStateMachine {
           ),
         },
       );
-
-      const minTargetCh = targetArcs[0]?.chapterRange[0] ?? 1;
-      const existingWorkingTitles = new Set<string>([
-        ...this.store
-          .listChapters()
-          .filter((c) => c.chapterNumber < minTargetCh)
-          .map((c) => c.title),
-        ...this.store
-          .getOutlineChapterCards()
-          .filter((c) => c.chapterNumber < minTargetCh)
-          .map((c) => c.workingTitle),
-      ]);
-      const prevCommittedCard =
-        minTargetCh > 1
-          ? this.store.getOutlineChapterCard(minTargetCh - 1)
-          : undefined;
-      const spatialGateOptions = buildSpatialGateOptions({
-        characterCards: draft.authorProfile.characterCards,
-        existingEntities,
-        seedEntities: draft.seedEntities,
-        stageCatalog: draft.authorProfile.stageCatalog,
-        activeStages: options?.planningSnapshot?.activeStages,
-        previousCard: prevCommittedCard,
-      });
-
-      const cards = normalizeCharacterSimRequirements(
+      const normalizedCards = normalizeCharacterSimRequirements(
         normalizeNarrativeFocus(
           normalizeTimeTransitions(
-          boundCards,
-          prevCommittedCard,
-          draft.authorProfile.stageCatalog,
+            boundCards,
+            prevCommittedCard,
+            draft.authorProfile.stageCatalog,
+          ),
+          draft.authorProfile.narrativeFocus,
+          spatialGateOptions.protagonistEntityId,
         ),
-        draft.authorProfile.narrativeFocus,
-        spatialGateOptions.protagonistEntityId,
-      ));
-      const report = checkOutlineDryRun(cards, targetArcs, template, {
+      );
+      const projection = hydrateAndProjectPlanningState({
+        cards: normalizedCards,
+        historicalCards,
+        registry: workingRegistry,
+        facetRegistry: draft.facetRegistry,
+        keyEventPolicies: draft.authorProfile.keyEventPolicies,
+        currentFacts,
+      });
+      workingRegistry.revealTopics = projection.revealTopics;
+      const hydratedCards = projection.cards;
+      const report = checkOutlineDryRun(hydratedCards, targetArcs, template, {
         maxConsecutiveSameStage,
         stagePolicy:
           draft.authorProfile.stagePolicy ?? template.structuralRules.stagePolicy,
@@ -1697,9 +1734,7 @@ export class BlueprintStateMachine {
         deceasedEntityIds,
         facetRegistry: draft.facetRegistry,
         outlineRegistry: baseRegistry,
-        historicalCards: this.store
-          .getOutlineChapterCards()
-          .filter((card) => card.chapterNumber < minTargetCh),
+        historicalCards,
         carryoverDeltas: options?.planningSnapshot?.carryoverDeltas,
         volumePlan: effectiveVolumePlan,
         enforceArcDeltaAllocation: options?.enforceArcDeltaAllocation ?? true,
@@ -1707,149 +1742,221 @@ export class BlueprintStateMachine {
         ...spatialGateOptions,
         keyEventPolicies: draft.authorProfile.keyEventPolicies,
         narrativeFocus: draft.authorProfile.narrativeFocus,
-        characterEntityIds: new Set(
-          [...existingEntities, ...draft.seedEntities]
-            .filter((entity) => entity.type === "character")
-            .map((entity) => entity.id),
-        ),
+        characterEntityIds,
         stageCatalog: draft.authorProfile.stageCatalog,
-        currentFacts: this.store.listTemporalFacts({
-          atChapter: run.baseChapter,
-        }),
+        currentFacts,
+        precomputedProjection: projection,
       });
       report.violations.push(...normalization.violations);
-      report.attempts = attempt;
+      report.passed = !report.violations.some((v) => v.severity === "blocker");
+      const worldSnapshot = renderPlanningWorldSnapshot({
+        cards: hydratedCards,
+        historicalCards,
+        projection,
+        entities: allEntities,
+        stageCatalog: draft.authorProfile.stageCatalog,
+        antagonistEntityIds,
+      });
+      return {
+        cards: hydratedCards,
+        workingRegistry,
+        projection,
+        report,
+        worldSnapshot,
+      };
+    };
 
-      run.dryRunCards = cards;
-      if (report.passed) {
-        this.transitionStage(run, "AUDITING_OUTLINE_SEMANTICS");
-        run.semanticAudit = await this.evaluateSemanticCandidate(
-          run,
-          draft,
-          cards,
-          signal,
-          report.violations,
-        );
-        if (run.semanticAudit.passed) {
-          run.dryRunReport = report;
-          this.stagedRegistries.set(run.runId, workingRegistry);
-          this.store.saveBlueprintRun(run);
-          return;
+    const runStage1DeterministicCleanse = async (
+      initialState: Awaited<ReturnType<typeof evaluateDeterministicCandidate>>,
+      maxPatchRounds: number,
+      session?: Awaited<
+        ReturnType<IsolatedRoleAgentRunner["runOutlineDryRunnerWithSession"]>
+      >["session"],
+    ): Promise<Awaited<ReturnType<typeof evaluateDeterministicCandidate>>> => {
+      let state = initialState;
+      for (let round = 1; round <= maxPatchRounds; round++) {
+        if (!hasUndismissibleDeterministicIssues(state.report.violations)) {
+          return state;
         }
-        report.violations.push(
-          ...semanticIssuesToDryRunViolations(run.semanticAudit.issues),
+        const stage1Violations = getStage1DeterministicRepairViolations(
+          state.report.violations,
         );
-      }
-      run.dryRunReport = report;
-      this.store.saveBlueprintRun(run);
-      const candidateScore = report.violations.reduce(
-        (score, violation) => score + (violation.severity === "blocker" ? 100 : 1),
-        0,
-      );
-      if (!bestCandidate || candidateScore < bestCandidate.score) {
-        bestCandidate = {
-          cards: structuredClone(cards),
-          report: structuredClone(report),
-          score: candidateScore,
-        };
-      }
-
-      repairViolations = report.violations.filter((v) => v.severity === "blocker");
-      if (repairViolations.length === 0) {
-        repairViolations = report.violations;
-      }
-      previousCardsSummary = cards
-        .map(
-          (c) =>
-            `Ch.${c.chapterNumber}《${c.workingTitle}》: int=${c.emotionTarget?.intensity ?? "?"}, role=${c.pacingRole ?? "?"}, stage=${c.stageId}, day=${c.targetStoryTime?.day ?? "?"}, cast=${(c.participantIds ?? []).length}, open=${c.openingMode ?? "?"}, end=${c.endingMode ?? "?"}, actions=[${(c.signatureActionTags ?? []).join(",")}]`,
-        )
-        .join(" | ");
-      if (attempt === 3) {
-        if (run.semanticAudit && !run.semanticAudit.passed) {
-          this.transitionStage(run, "NEEDS_HUMAN");
-          this.eventBus.emit({
-            type: "gate.human_required",
-            runKind: "blueprint",
-            runId: run.runId,
-            reason: "OUTLINE_SEMANTIC_REVIEW",
-            summary: `规划语义审计仍有 ${run.semanticAudit.issues.length} 条未解决问题，禁止提交`,
-            timestamp: Date.now(),
-          });
-          return;
-        }
-        // Deterministic safe self-healing for pure jump-seam closure leftovers (e.g. across parallel_cutaway)
-        const unclosedJumpBlockers = repairViolations.filter(
-          (v) => v.ruleId === "TIME_JUMP_UNCLOSED_PREV_HOOK" && v.chapterNumber,
-        );
-        if (
-          unclosedJumpBlockers.length > 0 &&
-          unclosedJumpBlockers.length === repairViolations.length
-        ) {
-          const fixChNums = new Set(
-            unclosedJumpBlockers.map((v) => v.chapterNumber!),
+        // Fast deterministic safe self-healing for pure jump-seam closure leftovers
+        const unclosedJumpOnly =
+          stage1Violations.length > 0 &&
+          stage1Violations.every(
+            (v) => v.ruleId === "TIME_JUMP_UNCLOSED_PREV_HOOK" && Boolean(v.chapterNumber),
           );
-          const healedCards = cards.map((c) =>
+        if (unclosedJumpOnly) {
+          const fixChNums = new Set(stage1Violations.map((v) => v.chapterNumber!));
+          const healed = state.cards.map((c) =>
             fixChNums.has(c.chapterNumber)
               ? { ...c, endingMode: "quiet_cut" as const }
               : c,
           );
-          const recheck = checkOutlineDryRun(
-            healedCards,
-            targetArcs,
-            template,
-            {
-              maxConsecutiveSameStage,
-              stagePolicy:
-                draft.authorProfile.stagePolicy ??
-                template.structuralRules.stagePolicy,
-              motifBudget: draft.authorProfile.motifBudget,
-              leadEntityIds: leadIds,
-              knownEntityIds,
-              knownStageIds,
-              deceasedEntityIds,
-              facetRegistry: draft.facetRegistry,
-              outlineRegistry: baseRegistry,
-              carryoverDeltas: options?.planningSnapshot?.carryoverDeltas,
-              volumePlan: effectiveVolumePlan,
-              enforceArcDeltaAllocation: options?.enforceArcDeltaAllocation ?? true,
-            },
-          );
-          recheck.attempts = attempt;
-          if (recheck.passed) {
-            run.dryRunCards = healedCards;
-            run.dryRunReport = recheck;
-            this.transitionStage(run, "AUDITING_OUTLINE_SEMANTICS");
-            run.semanticAudit = await this.evaluateSemanticCandidate(
-              run,
-              draft,
-              healedCards,
-              signal,
-              recheck.violations,
-            );
-            if (run.semanticAudit.passed) {
-              this.stagedRegistries.set(run.runId, workingRegistry);
-              this.store.saveBlueprintRun(run);
-              return;
-            }
-            this.transitionStage(run, "NEEDS_HUMAN");
-            return;
+          state = await evaluateDeterministicCandidate(healed);
+          if (!hasUndismissibleDeterministicIssues(state.report.violations)) {
+            return state;
           }
         }
-        if (bestCandidate) {
-          run.dryRunCards = bestCandidate.cards;
-          run.dryRunReport = {
-            ...bestCandidate.report,
-            attempts: report.attempts,
-          };
-          if (
-            run.semanticAudit &&
-            run.semanticAudit.cardsHash !== sha256Hex(JSON.stringify(run.dryRunCards))
-          ) {
-            run.semanticAudit = undefined;
-          }
-        }
-        const finalViolations = bestCandidate?.report?.violations ?? repairViolations;
-        run.lastError = `大纲预演门禁连续 3 轮未通过：${finalViolations.map((v) => v.message).join("；")}`;
+        const patchResult = await this.roleRunner.runOutlineCardPatcher({
+          cards: state.cards,
+          violations: stage1Violations.map((v) => ({
+            ruleId: v.ruleId,
+            chapterNumber: v.chapterNumber,
+            severity: v.severity,
+            message: v.message,
+          })),
+          worldSnapshot: state.worldSnapshot,
+          allowedStageIds:
+            allowedStageIdsForPatch.length > 0
+              ? allowedStageIdsForPatch
+              : Array.from(knownStageIds),
+          activeStages: activeStagesForPatch,
+          availableArcDeltaIds: availableArcDeltaIdsForPatch,
+          characterIds: Array.from(characterEntityIds).filter(
+            (id) => !deceasedEntityIds.has(id),
+          ),
+          facetRegistry: draft.facetRegistry,
+          keyEventPolicies: draft.authorProfile.keyEventPolicies,
+          session,
+          signal,
+          onStream: this.emitStream(run.runId),
+        });
+        const applied = applyChapterCardPatches(state.cards, patchResult.patches);
+        state = await evaluateDeterministicCandidate(applied.cards);
+      }
+      return state;
+    };
+
+    // Revalidation path: re-run deterministic + semantic audit on existing cards without consuming generation rounds
+    if (this.revalidatingRuns.has(run.runId)) {
+      if (!run.dryRunCards?.length) {
+        this.transitionStage(run, "NEEDS_HUMAN");
+        return;
+      }
+      const state = await evaluateDeterministicCandidate(run.dryRunCards);
+      state.report.attempts = run.dryRunReport?.attempts ?? 1;
+      run.dryRunCards = state.cards;
+      run.dryRunReport = state.report;
+      if (hasUndismissibleDeterministicIssues(state.report.violations)) {
+        run.lastError = `重验存在确定性结构问题：${getStage1DeterministicRepairViolations(state.report.violations).map((v) => v.message).join("；")}`;
+        this.transitionStage(run, "NEEDS_HUMAN");
+        return;
+      }
+      this.transitionStage(run, "AUDITING_OUTLINE_SEMANTICS");
+      run.semanticAudit = await this.evaluateSemanticCandidate(
+        run,
+        draft,
+        state.cards,
+        signal,
+        state.report.violations,
+        state.worldSnapshot,
+      );
+      if (run.semanticAudit.passed) {
+        this.stagedRegistries.set(run.runId, state.workingRegistry);
+        this.store.saveBlueprintRun(run);
+        return;
+      }
+      run.lastError = `重验仍有 ${run.semanticAudit.issues.length} 条规划语义问题`;
+      this.transitionStage(run, "NEEDS_HUMAN");
+      return;
+    }
+
+    const maxSemanticAttempts = 5;
+    const existingAttempts = run.dryRunReport?.attempts ?? 0;
+    if (existingAttempts >= maxSemanticAttempts) {
+      this.transitionStage(run, "NEEDS_HUMAN");
+      return;
+    }
+
+    // Step 1: Initial lean generation (or resume from existing dryRunCards matching targetArcs)
+    this.transitionStage(run, "DRY_RUNNING_OUTLINE");
+    run.semanticAudit = undefined;
+    let activeSession:
+      | Awaited<ReturnType<IsolatedRoleAgentRunner["runOutlineDryRunnerWithSession"]>>["session"]
+      | undefined;
+    const expectedChapters = new Set<number>();
+    for (const arc of targetArcs) {
+      for (let ch = arc.chapterRange[0]; ch <= arc.chapterRange[1]; ch++) {
+        expectedChapters.add(ch);
+      }
+    }
+    const existingCardsMatchRange =
+      (run.dryRunCards?.length ?? 0) === expectedChapters.size &&
+      (run.dryRunCards ?? []).every((c) => expectedChapters.has(c.chapterNumber));
+    let initialCards: ChapterOutlineCard[];
+    if (existingCardsMatchRange && run.dryRunCards?.length) {
+      initialCards = structuredClone(run.dryRunCards);
+    } else {
+      const planningTrackLedger = renderPlanningTrackLedger(historicalCards);
+      const generated = await this.roleRunner.runOutlineDryRunnerWithSession({
+        draft,
+        template,
+        targetArcs,
+        startStoryTime: options?.planningSnapshot?.currentStoryTime,
+        planningTrackLedger,
+        planningSnapshot: options?.planningSnapshot,
+        outlineRegistry: structuredClone(baseRegistry),
+        retiredStageIds,
+        skillGuidance: dryRunSkillGuidance || undefined,
+        signal,
+        onStream: this.emitStream(run.runId),
+      });
+      initialCards = generated.cards;
+      activeSession = generated.session;
+    }
+
+    // Stage 1: Dedicated deterministic structural gate (up to 3 lightweight field-level patch rounds;
+    // NEVER calls LLM semantic audit until Stage 1 has 0 blockers and 0 undismissible warnings)
+    let state = await evaluateDeterministicCandidate(initialCards);
+    state = await runStage1DeterministicCleanse(state, 3, activeSession);
+
+    run.dryRunCards = state.cards;
+    state.report.attempts = Math.max(1, existingAttempts + 1);
+    run.dryRunReport = state.report;
+    this.store.saveBlueprintRun(run);
+
+    if (hasUndismissibleDeterministicIssues(state.report.violations)) {
+      const unresolved = getStage1DeterministicRepairViolations(state.report.violations);
+      run.lastError = `大纲确定性门禁经字段级修复仍未通过：${unresolved.map((v) => v.message).join("；")}`;
+      this.transitionStage(run, "NEEDS_HUMAN");
+      this.eventBus.emit({
+        type: "gate.human_required",
+        runKind: "blueprint",
+        runId: run.runId,
+        reason: "OUTLINE_SEMANTIC_REVIEW",
+        summary: run.lastError,
+        timestamp: Date.now(),
+      });
+      return;
+    }
+
+    // Stage 2: Dedicated independent end-of-arc semantic audit + clean isolated field-level patcher (up to 4 audits / 3 patch rounds)
+    const startSemanticAttempt = Math.max(1, existingAttempts + 1);
+    for (let semAttempt = startSemanticAttempt; semAttempt <= maxSemanticAttempts; semAttempt++) {
+      this.transitionStage(run, "AUDITING_OUTLINE_SEMANTICS");
+      run.semanticAudit = await this.evaluateSemanticCandidate(
+        run,
+        draft,
+        state.cards,
+        signal,
+        state.report.violations,
+        state.worldSnapshot,
+      );
+      state.report.attempts = semAttempt;
+      run.dryRunCards = state.cards;
+      run.dryRunReport = state.report;
+      this.store.saveBlueprintRun(run);
+
+      if (run.semanticAudit.passed) {
+        this.stagedRegistries.set(run.runId, state.workingRegistry);
+        this.store.saveBlueprintRun(run);
+        return;
+      }
+
+      if (semAttempt === maxSemanticAttempts) {
+        run.lastError = `规划语义复核经 ${maxSemanticAttempts} 轮仍有 ${run.semanticAudit.issues.length} 条未解决问题，禁止提交`;
         this.transitionStage(run, "NEEDS_HUMAN");
         this.eventBus.emit({
           type: "gate.human_required",
@@ -1861,6 +1968,59 @@ export class BlueprintStateMachine {
         });
         return;
       }
+
+      // Clean isolated field-level patcher (session=undefined to prevent self-anchoring)
+      this.transitionStage(run, "DRY_RUNNING_OUTLINE");
+      const semanticViolations = run.semanticAudit.issues.map((issue) => ({
+        ruleId: `SEMANTIC_${issue.category.toUpperCase()}`,
+        chapterNumber: issue.chapterNumber,
+        severity: issue.severity,
+        path: issue.path,
+        message: issue.message,
+        evidence: issue.evidence,
+      }));
+      const patchRes = await this.roleRunner.runOutlineCardPatcher({
+        cards: state.cards,
+        violations: semanticViolations,
+        worldSnapshot: state.worldSnapshot,
+        allowedStageIds:
+          allowedStageIdsForPatch.length > 0
+            ? allowedStageIdsForPatch
+            : Array.from(knownStageIds),
+        activeStages: activeStagesForPatch,
+        availableArcDeltaIds: availableArcDeltaIdsForPatch,
+        characterIds: Array.from(characterEntityIds).filter(
+          (id) => !deceasedEntityIds.has(id),
+        ),
+        facetRegistry: draft.facetRegistry,
+        keyEventPolicies: draft.authorProfile.keyEventPolicies,
+        signal,
+        onStream: this.emitStream(run.runId),
+      });
+      const applied = applyChapterCardPatches(state.cards, patchRes.patches);
+      state = await evaluateDeterministicCandidate(applied.cards);
+      // If the semantic patch introduced a deterministic flaw, cleanse it cleanly before re-auditing
+      if (hasUndismissibleDeterministicIssues(state.report.violations)) {
+        state = await runStage1DeterministicCleanse(state, 2, undefined);
+      }
+      if (hasUndismissibleDeterministicIssues(state.report.violations)) {
+        const unresolved = getStage1DeterministicRepairViolations(state.report.violations);
+        run.dryRunCards = state.cards;
+        run.dryRunReport = { ...state.report, attempts: semAttempt };
+        run.semanticAudit = undefined;
+        run.lastError = `语义修复后出现未消除的确定性问题：${unresolved.map((v) => v.message).join("；")}`;
+        this.transitionStage(run, "NEEDS_HUMAN");
+        this.eventBus.emit({
+          type: "gate.human_required",
+          runKind: "blueprint",
+          runId: run.runId,
+          reason: "OUTLINE_SEMANTIC_REVIEW",
+          summary: run.lastError,
+          timestamp: Date.now(),
+        });
+        return;
+      }
+      run.semanticAudit = undefined;
     }
   }
 

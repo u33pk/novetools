@@ -125,6 +125,18 @@ export class IsolatedRoleAgentRunner {
     return this.genesis.runOutlineDryRunner(...args);
   }
 
+  runOutlineDryRunnerWithSession(
+    ...args: Parameters<GenesisBlueprintRoles["runOutlineDryRunnerWithSession"]>
+  ): ReturnType<GenesisBlueprintRoles["runOutlineDryRunnerWithSession"]> {
+    return this.genesis.runOutlineDryRunnerWithSession(...args);
+  }
+
+  runOutlineCardPatcher(
+    ...args: Parameters<GenesisBlueprintRoles["runOutlineCardPatcher"]>
+  ): ReturnType<GenesisBlueprintRoles["runOutlineCardPatcher"]> {
+    return this.genesis.runOutlineCardPatcher(...args);
+  }
+
   runArcPlanner(
     ...args: Parameters<GenesisBlueprintRoles["runArcPlanner"]>
   ): ReturnType<GenesisBlueprintRoles["runArcPlanner"]> {

@@ -227,10 +227,18 @@ export function evaluateGenesisSlotGate(
     .filter((f) => !facetKeys.has(f.facetKey))
     .map((f) => f.facetKey);
   const vol1 = draft.volumePlans.find((v) => v.volumeNumber === 1) ?? draft.volumePlans[0];
+  const validVolRange =
+    Array.isArray(vol1?.chapterRange) &&
+    vol1.chapterRange.length === 2 &&
+    Number.isInteger(vol1.chapterRange[0]) &&
+    Number.isInteger(vol1.chapterRange[1]) &&
+    vol1.chapterRange[0] >= 1 &&
+    vol1.chapterRange[1] >= vol1.chapterRange[0];
   const spine = profile.narrativeSpine ?? draft.bookRoadmap.narrativeSpine;
   const templateBound =
     missingTemplateFacets.length === 0 &&
     Boolean(vol1) &&
+    validVolRange &&
     Boolean(spine && spine.spineBeats.length >= 4);
   checks.push({
     slotId: "genre_beat_binding",
@@ -238,7 +246,7 @@ export function evaluateGenesisSlotGate(
     passed: templateBound,
     detail: templateBound
       ? `已注入全部必需 Facet 与第 1 卷脊柱节拍 (${spine!.spineBeats.length} 节点)`
-      : `缺失模板 Facet [${missingTemplateFacets.join(", ")}] 或第 1 卷脊柱节拍`,
+      : `缺失模板 Facet [${missingTemplateFacets.join(", ")}]、第 1 卷合法 chapterRange 或脊柱节拍`,
   });
 
   // 7. Arc 1..2 StateDelta budgets, timeSpanBudget & span <= maxChaptersPerArc

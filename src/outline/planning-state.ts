@@ -1,22 +1,38 @@
 import type {
   ChapterOutlineCard,
   DryRunViolation,
+  EntityRecord,
+  FacetDefinition,
   KnowledgeLifecycleStage,
   NarrativeKeyEventPolicy,
   OutlineRegistry,
   RevealLifecycleStage,
   RevealProgressUpdate,
+  StageLocationSpec,
   StateDeltaSpec,
+  TemporalFactRecord,
 } from "../domain/index.js";
 
-interface TrackPoint {
+export interface TrackPoint {
+  dimension: StateDeltaSpec["dimension"];
+  subjectId: string;
+  objectId?: string;
+  facetKey?: string;
+  trackKey: string;
   stateKey: string;
   toState: string;
   chapterNumber: number;
   deltaId: string;
 }
 
-const KNOWLEDGE_RANK: Record<string, number> = {
+export interface PlanningStateProjection {
+  cards: ChapterOutlineCard[];
+  tracks: Record<string, TrackPoint>;
+  revealTopics: OutlineRegistry["revealTopics"];
+  violations: DryRunViolation[];
+}
+
+export const KNOWLEDGE_RANK: Record<string, number> = {
   unknown: 0,
   aware: 1,
   suspected: 2,
@@ -24,43 +40,7 @@ const KNOWLEDGE_RANK: Record<string, number> = {
   confirmed: 4,
 };
 
-function normalizeForwardDelta(
-  delta: StateDeltaSpec,
-  previous: TrackPoint | undefined,
-): void {
-  if (!previous || !delta.trackKey || delta.fromStateKey === previous.stateKey) return;
-  let forward = false;
-  if (delta.dimension === "knowledge") {
-    forward =
-      (KNOWLEDGE_RANK[delta.toStateKey ?? ""] ?? -1) >
-      (KNOWLEDGE_RANK[previous.stateKey] ?? -1);
-  } else if (delta.dimension === "relationship" && delta.facetKey === "acquaintance") {
-    forward =
-      (ACQUAINTANCE_RANK[delta.toStateKey ?? ""] ?? -1) >
-      (ACQUAINTANCE_RANK[previous.stateKey] ?? -1);
-  }
-  if (forward) {
-    delta.fromStateKey = previous.stateKey;
-    delta.fromState = previous.toState;
-  }
-}
-
-export interface PlanningStateProjection {
-  tracks: Record<string, TrackPoint>;
-  revealTopics: OutlineRegistry["revealTopics"];
-  violations: DryRunViolation[];
-}
-
-const REVEAL_RANK: Record<RevealLifecycleStage, number> = {
-  seeded: 0,
-  noticed: 1,
-  interpreted: 2,
-  confirmed: 3,
-  acted_upon: 4,
-  metabolized: 5,
-};
-
-const KNOWLEDGE_STAGES = new Set<KnowledgeLifecycleStage>([
+export const KNOWLEDGE_STAGES = new Set<KnowledgeLifecycleStage>([
   "unknown",
   "aware",
   "suspected",
@@ -69,20 +49,70 @@ const KNOWLEDGE_STAGES = new Set<KnowledgeLifecycleStage>([
   "refuted",
 ]);
 
-const ACQUAINTANCE_RANK: Record<string, number> = {
+export const ACQUAINTANCE_RANK: Record<string, number> = {
   unmet: 0,
   acquainted: 1,
   identified: 2,
 };
 
-function storageKey(delta: StateDeltaSpec): string {
-  return [
-    delta.dimension,
-    delta.subjectId,
-    delta.objectId ?? "",
-    delta.facetKey ?? "",
-    delta.trackKey ?? "",
-  ].join("::");
+const ACQUAINTANCE_STAGES = new Set<string>(Object.keys(ACQUAINTANCE_RANK));
+
+/** Pure colon-delimiter token unwrap (e.g. "acquaintance:char_a:char_b:acquainted" -> "acquainted"). */
+function unwrapExactEnumToken(
+  raw: string | undefined,
+  validSet: ReadonlySet<string>,
+): string | undefined {
+  const trimmed = raw?.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  if (validSet.has(trimmed)) return trimmed;
+  if (trimmed.includes(":")) {
+    const tail = trimmed.split(":").pop()?.trim();
+    if (tail && validSet.has(tail)) return tail;
+  }
+  return undefined;
+}
+
+export const REVEAL_RANK: Record<RevealLifecycleStage, number> = {
+  seeded: 0,
+  noticed: 1,
+  interpreted: 2,
+  confirmed: 3,
+  acted_upon: 4,
+  metabolized: 5,
+};
+
+function normalizeTopicToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:rev_\d+_)+/i, "")
+    .replace(/^(?:reveal_|topic_)+/i, "")
+    .replace(/[\s\-—·/\\:：，。、“”"''()（）【】[\]]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+export function canonicalTrackStorageKey(delta: StateDeltaSpec): string {
+  if (delta.dimension === "facet") {
+    return delta.objectId
+      ? `facet::${delta.subjectId}::${delta.objectId}::${delta.facetKey ?? ""}`
+      : `facet::${delta.subjectId}::${delta.facetKey ?? ""}`;
+  }
+  if (delta.dimension === "relationship") {
+    return `relationship::${delta.subjectId}::${delta.objectId ?? ""}::${delta.facetKey ?? ""}`;
+  }
+  if (delta.dimension === "knowledge" || delta.dimension === "belief") {
+    return `${delta.dimension}::${delta.subjectId}::${delta.trackKey ?? ""}`;
+  }
+  return `${delta.dimension}::${delta.subjectId}::${delta.objectId ?? delta.trackKey ?? ""}`;
+}
+
+export function knowledgeStageToRevealStage(
+  stage: string | undefined,
+): RevealLifecycleStage | undefined {
+  if (stage === "aware") return "noticed";
+  if (stage === "suspected" || stage === "believed") return "interpreted";
+  if (stage === "confirmed") return "confirmed";
+  return undefined;
 }
 
 function initialReaderStage(
@@ -94,399 +124,437 @@ function initialReaderStage(
   return "seeded";
 }
 
-function eventKeys(card: ChapterOutlineCard): Set<string> {
-  return new Set((card.planningEvents ?? []).map((event) => event.eventKey));
-}
-
-function validateEvents(
-  card: ChapterOutlineCard,
-  violations: DryRunViolation[],
+function seedTracksFromCanonFacts(
+  tracks: Record<string, TrackPoint>,
+  currentFacts: TemporalFactRecord[] | undefined,
 ): void {
-  const seen = new Set<string>();
-  const participants = new Set(card.participantIds ?? []);
-  for (const event of card.planningEvents ?? []) {
-    if (seen.has(event.eventKey)) {
-      violations.push({
-        ruleId: "PLANNING_EVENT_DUPLICATE_ID",
-        chapterNumber: card.chapterNumber,
-        arcId: card.arcId,
-        severity: "blocker",
-        message: `第 ${card.chapterNumber} 章规划事件 ID "${event.eventKey}" 重复`,
-      });
-    }
-    seen.add(event.eventKey);
-    if (event.presentation === "onscreen") {
-      const absent = event.actorIds.filter((id) => !participants.has(id));
-      if (absent.length > 0) {
-        violations.push({
-          ruleId: "PLANNING_EVENT_ACTOR_NOT_PRESENT",
-          chapterNumber: card.chapterNumber,
-          arcId: card.arcId,
-          severity: "blocker",
-          message: `第 ${card.chapterNumber} 章事件 "${event.eventKey}" 的幕内行动者未进入 participantIds：${absent.join("、")}`,
-        });
+  if (!currentFacts?.length) return;
+  for (const fact of currentFacts) {
+    if (fact.validToChapter !== null) continue;
+    const rawVal =
+      fact.value ??
+      (fact as unknown as { objectValue?: unknown }).objectValue;
+    if (rawVal === undefined || rawVal === null) continue;
+    const val = (typeof rawVal === "string" ? rawVal : JSON.stringify(rawVal)).trim();
+    if (!val || val === "undefined" || val === "null") continue;
+    if (fact.predicate.startsWith("custom_facet:")) {
+      const facetKey = fact.predicate.slice("custom_facet:".length);
+      const storageKey = fact.objectEntityId
+        ? `facet::${fact.subjectId}::${fact.objectEntityId}::${facetKey}`
+        : `facet::${fact.subjectId}::${facetKey}`;
+      const point: TrackPoint = {
+        dimension: "facet",
+        subjectId: fact.subjectId,
+        ...(fact.objectEntityId ? { objectId: fact.objectEntityId } : {}),
+        facetKey,
+        trackKey: facetKey,
+        stateKey: val,
+        toState: val,
+        chapterNumber: fact.validFromChapter,
+        deltaId: fact.id,
+      };
+      tracks[storageKey] = point;
+      if (fact.objectEntityId) {
+        tracks[`relationship::${fact.subjectId}::${fact.objectEntityId}::${facetKey}`] = {
+          ...point,
+          dimension: "relationship",
+        };
       }
-    } else if (
-      (event.witnessOrReporterIds ?? []).length === 0 &&
-      (event.sourceEventKeys ?? []).length === 0
-    ) {
-      violations.push({
-        ruleId: "PLANNING_OFFSCREEN_SOURCE_MISSING",
-        chapterNumber: card.chapterNumber,
-        arcId: card.arcId,
-        severity: "blocker",
-        message: `第 ${card.chapterNumber} 章幕外事件 "${event.eventKey}" 缺少 witnessOrReporterIds 或 sourceEventKeys`,
-      });
-    } else {
-      const reporters = new Set(event.witnessOrReporterIds ?? []);
-      const hasDirectReporter = [...reporters].some((id) => participants.has(id));
-      if (!hasDirectReporter && (event.sourceEventKeys ?? []).length === 0) {
-        violations.push({
-          ruleId: "PLANNING_OFFSCREEN_REPORTER_NOT_PRESENT",
-          chapterNumber: card.chapterNumber,
-          arcId: card.arcId,
-          severity: "blocker",
-          message: `第 ${card.chapterNumber} 章幕外事件 "${event.eventKey}" 没有在场报告者，也没有来源事件`,
-        });
-      }
+    } else if (fact.predicate === "knows" && fact.objectEntityId) {
+      const trackKey = fact.objectEntityId;
+      const storageKey = `knowledge::${fact.subjectId}::${trackKey}`;
+      tracks[storageKey] = {
+        dimension: "knowledge",
+        subjectId: fact.subjectId,
+        objectId: fact.objectEntityId,
+        trackKey,
+        stateKey: "confirmed",
+        toState: val,
+        chapterNumber: fact.validFromChapter,
+        deltaId: fact.id,
+      };
+    } else if (fact.predicate === "relation" && fact.objectEntityId) {
+      const storageKey = `relationship::${fact.subjectId}::${fact.objectEntityId}::trust`;
+      tracks[storageKey] = {
+        dimension: "relationship",
+        subjectId: fact.subjectId,
+        objectId: fact.objectEntityId,
+        facetKey: "trust",
+        trackKey: `trust:${fact.objectEntityId}`,
+        stateKey: val,
+        toState: val,
+        chapterNumber: fact.validFromChapter,
+        deltaId: fact.id,
+      };
     }
   }
 }
 
-function validateKnowledgeTransition(
+function hydrateAndValidateDelta(
   delta: StateDeltaSpec,
-  previous: TrackPoint,
-  card: ChapterOutlineCard,
-  violations: DryRunViolation[],
-): void {
-  const from = delta.fromStateKey;
-  const to = delta.toStateKey;
-  if (!from || !to || !KNOWLEDGE_STAGES.has(from as KnowledgeLifecycleStage) || !KNOWLEDGE_STAGES.has(to as KnowledgeLifecycleStage)) {
-    violations.push({
-      ruleId: "PLANNING_KNOWLEDGE_STAGE_INVALID",
-      chapterNumber: card.chapterNumber,
-      arcId: card.arcId,
-      severity: "blocker",
-      message: `第 ${card.chapterNumber} 章知识 Delta "${delta.id}" 必须使用规范知识阶段`,
-    });
-    return;
-  }
-  if (to === "unknown" || (previous.stateKey === "confirmed" && !["confirmed", "refuted"].includes(to))) {
-    violations.push({
-      ruleId: "PLANNING_KNOWLEDGE_REGRESSION",
-      chapterNumber: card.chapterNumber,
-      arcId: card.arcId,
-      severity: "blocker",
-      message: `第 ${card.chapterNumber} 章知识 Delta "${delta.id}" 从 ${previous.stateKey} 非法退回 ${to}`,
-    });
-  }
-}
-
-function validateDelta(
-  delta: StateDeltaSpec,
-  card: ChapterOutlineCard,
-  previous: TrackPoint | undefined,
-  availableEventKeys: Set<string>,
-  violations: DryRunViolation[],
-): void {
-  const tracked =
-    delta.dimension === "knowledge" ||
-    delta.dimension === "relationship" ||
-    delta.dimension === "belief";
-  if (!tracked) return;
-  if (delta.dimension === "relationship" && !delta.objectId) {
-    violations.push({
-      ruleId: "PLANNING_RELATIONSHIP_TARGET_MISSING",
-      chapterNumber: card.chapterNumber,
-      arcId: card.arcId,
-      severity: "blocker",
-      message: `第 ${card.chapterNumber} 章关系 Delta "${delta.id}" 缺少 objectId（关系另一方），无法区分对不同人物的信任/相遇轨道`,
-    });
-  }
-  if (!delta.trackKey || !delta.fromStateKey || !delta.toStateKey) {
-    violations.push({
-      ruleId: "PLANNING_STATE_STRUCTURE_MISSING",
-      chapterNumber: card.chapterNumber,
-      arcId: card.arcId,
-      severity: "warning",
-      message: `第 ${card.chapterNumber} 章 ${delta.dimension} Delta "${delta.id}" 缺少 trackKey/fromStateKey/toStateKey，无法进行长程状态核验`,
-    });
-    return;
-  }
-  if ((delta.causedByEventKeys ?? []).length === 0) {
-    violations.push({
-      ruleId: "PLANNING_DELTA_CAUSE_MISSING",
-      chapterNumber: card.chapterNumber,
-      arcId: card.arcId,
-      severity: "warning",
-      message: `第 ${card.chapterNumber} 章 Delta "${delta.id}" 缺少 causedByEventKeys`,
-    });
-  }
-  for (const key of delta.causedByEventKeys ?? []) {
-    if (!availableEventKeys.has(key)) {
-      violations.push({
-        ruleId: "PLANNING_DELTA_CAUSE_UNKNOWN",
-        chapterNumber: card.chapterNumber,
-        arcId: card.arcId,
-        severity: "blocker",
-        message: `第 ${card.chapterNumber} 章 Delta "${delta.id}" 引用了不存在的规划事件 "${key}"`,
-      });
-    }
-  }
-  if (!previous) return;
-  if (previous.stateKey !== delta.fromStateKey) {
-    violations.push({
-      ruleId: "PLANNING_STATE_CHAIN_BREAK",
-      chapterNumber: card.chapterNumber,
-      arcId: card.arcId,
-      severity: "blocker",
-      message: `第 ${card.chapterNumber} 章 Delta "${delta.id}" 起点 "${delta.fromStateKey}" 与第 ${previous.chapterNumber} 章 Delta "${previous.deltaId}" 终点 "${previous.stateKey}" 不一致`,
-    });
-  }
-  if (delta.dimension === "knowledge") {
-    validateKnowledgeTransition(delta, previous, card, violations);
-  }
-  if (delta.dimension === "relationship" && delta.facetKey === "acquaintance") {
-    const previousRank = ACQUAINTANCE_RANK[previous.stateKey];
-    const nextRank = ACQUAINTANCE_RANK[delta.toStateKey ?? ""];
-    if (previousRank === undefined || nextRank === undefined || nextRank < previousRank) {
-      violations.push({
-        ruleId: "PLANNING_ACQUAINTANCE_REGRESSION",
-        chapterNumber: card.chapterNumber,
-        arcId: card.arcId,
-        severity: "blocker",
-        message: `第 ${card.chapterNumber} 章相遇历史从 ${previous.stateKey} 非法退回 ${delta.toStateKey}；信任变化应使用独立关系 Facet`,
-      });
-    }
-  }
-}
-
-function validateActorDecisions(
   card: ChapterOutlineCard,
   tracks: Record<string, TrackPoint>,
-  violations: DryRunViolation[],
-  additionalKnownTrackKeys?: Set<string>,
-): void {
-  const events = new Map(
-    (card.planningEvents ?? []).map((event) => [event.eventKey, event]),
-  );
-  const resultEventAncestors = new Set<string>();
-  const visitAncestors = (eventKey: string): void => {
-    for (const sourceKey of events.get(eventKey)?.sourceEventKeys ?? []) {
-      if (resultEventAncestors.has(sourceKey)) continue;
-      resultEventAncestors.add(sourceKey);
-      visitAncestors(sourceKey);
-    }
-  };
-  for (const decision of card.actorDecisions ?? []) {
-    visitAncestors(decision.resultEventKey);
-  }
-  const currentPriorTrackKeys = (card.plannedDeltas ?? [])
-    .filter(
-      (delta) =>
-        (delta.causedByEventKeys ?? []).length > 0 &&
-        (delta.causedByEventKeys ?? []).every((key) => resultEventAncestors.has(key)),
-    )
-    .map((delta) => delta.trackKey)
-    .filter((key): key is string => Boolean(key));
-  const knownTracks = new Set<string>([
-    ...Object.keys(tracks).map((key) => key.split("::").at(-1) as string),
-    ...currentPriorTrackKeys,
-    ...(additionalKnownTrackKeys ?? []),
-  ]);
-  const participants = new Set(card.participantIds ?? []);
-  for (const decision of card.actorDecisions ?? []) {
-    const optionKeys = new Set(decision.options.map((option) => option.optionKey));
-    if (!optionKeys.has(decision.selectedOptionKey)) {
-      violations.push({
-        ruleId: "ACTOR_DECISION_OPTION_UNKNOWN",
-        chapterNumber: card.chapterNumber,
-        arcId: card.arcId,
-        severity: "blocker",
-        message: `第 ${card.chapterNumber} 章 ${decision.actorId} 选择了不存在的选项 "${decision.selectedOptionKey}"`,
-      });
-    }
-    const resultEvent = events.get(decision.resultEventKey);
-    if (!resultEvent) {
-      violations.push({
-        ruleId: "ACTOR_DECISION_EVENT_UNKNOWN",
-        chapterNumber: card.chapterNumber,
-        arcId: card.arcId,
-        severity: "blocker",
-        message: `第 ${card.chapterNumber} 章 ${decision.actorId} 的决策引用不存在的结果事件 "${decision.resultEventKey}"`,
-      });
-    } else if (
-      resultEvent.presentation === "onscreen" &&
-      (!participants.has(decision.actorId) || !resultEvent.actorIds.includes(decision.actorId))
-    ) {
-      violations.push({
-        ruleId: "ACTOR_DECISION_ACTOR_MISMATCH",
-        chapterNumber: card.chapterNumber,
-        arcId: card.arcId,
-        severity: "blocker",
-        message: `第 ${card.chapterNumber} 章 ${decision.actorId} 不在其结果事件 "${decision.resultEventKey}" 的幕内行动者中`,
-      });
-    }
-    const unknownTracks = decision.knownTrackKeys.filter((key) => {
-      const unscoped = key.includes(":") ? key.split(":").at(-1) as string : key;
-      return !knownTracks.has(key) && !knownTracks.has(unscoped);
-    });
-    if (unknownTracks.length > 0) {
-      violations.push({
-        ruleId: "ACTOR_DECISION_KNOWLEDGE_UNKNOWN",
-        chapterNumber: card.chapterNumber,
-        arcId: card.arcId,
-        severity: "warning",
-        message: `第 ${card.chapterNumber} 章 ${decision.actorId} 的决策引用未建立知识轨道：${unknownTracks.join("、")}`,
-      });
-    }
-  }
-  if (card.requiresCharacterSim && (card.actorDecisions ?? []).length === 0) {
-    violations.push({
-      ruleId: "ACTOR_DECISION_REQUIRED",
-      chapterNumber: card.chapterNumber,
-      arcId: card.arcId,
-      severity: "warning",
-      message: `第 ${card.chapterNumber} 章标记了角色抉择预演，但没有 actorDecisions 提供目标、知识、选项和约束`,
-    });
-  }
-}
-
-function validateKeyEventRealization(
-  card: ChapterOutlineCard,
-  input: { keyEventPolicies?: NarrativeKeyEventPolicy[] },
-  violations: DryRunViolation[],
-): void {
-  if (!card.keyEventKey) return;
-  const policy = input.keyEventPolicies?.find(
-    (candidate) => candidate.eventKey === card.keyEventKey,
-  );
-  const realization = card.keyEventRealization;
-  if (!realization) {
-    if (policy?.requiredSceneFunctions?.length) {
-      violations.push({
-        ruleId: "KEY_EVENT_REALIZATION_MISSING",
-        chapterNumber: card.chapterNumber,
-        arcId: card.arcId,
-        severity: "blocker",
-        message: `第 ${card.chapterNumber} 章关键事件 "${card.keyEventKey}" 缺少功能兑现链`,
-      });
-    }
-    return;
-  }
-  const missingFunctions = (policy?.requiredSceneFunctions ?? []).filter(
-    (key) => !realization.functionKeys.includes(key),
-  );
-  if (missingFunctions.length > 0) {
-    violations.push({
-      ruleId: "KEY_EVENT_FUNCTION_MISSING",
-      chapterNumber: card.chapterNumber,
-      arcId: card.arcId,
-      severity: "blocker",
-      message: `第 ${card.chapterNumber} 章关键事件缺少声明功能：${missingFunctions.join("、")}`,
-    });
-  }
-  const events = new Map(
-    (card.planningEvents ?? []).map((event) => [event.eventKey, event]),
-  );
-  for (const key of realization.causalEventKeys) {
-    if (!events.has(key)) {
-      violations.push({
-        ruleId: "KEY_EVENT_CAUSAL_EVENT_UNKNOWN",
-        chapterNumber: card.chapterNumber,
-        arcId: card.arcId,
-        severity: "blocker",
-        message: `第 ${card.chapterNumber} 章关键事件引用不存在的因果事件 "${key}"`,
-      });
-    }
-  }
-  for (let index = 1; index < realization.causalEventKeys.length; index++) {
-    const eventKey = realization.causalEventKeys[index];
-    if (!eventKey) continue;
-    const event = events.get(eventKey);
-    const earlier = new Set(realization.causalEventKeys.slice(0, index));
-    if (event && !(event.sourceEventKeys ?? []).some((key) => earlier.has(key))) {
-      violations.push({
-        ruleId: "KEY_EVENT_CAUSAL_CHAIN_BREAK",
-        chapterNumber: card.chapterNumber,
-        arcId: card.arcId,
-        severity: "blocker",
-        message: `第 ${card.chapterNumber} 章事件 "${event.eventKey}" 未通过 sourceEventKeys 连接前序因果事件`,
-      });
-    }
-  }
-  const deltaIds = new Set((card.plannedDeltas ?? []).map((delta) => delta.id));
-  const deltaTrackKeys = new Set(
-    (card.plannedDeltas ?? []).map((delta) => delta.trackKey).filter(Boolean),
-  );
-  for (const id of realization.targetDeltaIds) {
-    if (!deltaIds.has(id)) {
-      violations.push({
-        ruleId: "KEY_EVENT_TARGET_DELTA_UNKNOWN",
-        chapterNumber: card.chapterNumber,
-        arcId: card.arcId,
-        severity: "blocker",
-        message: `第 ${card.chapterNumber} 章关键事件引用不存在的目标 Delta "${id}"`,
-      });
-    }
-  }
-  const missingOutputTracks = realization.outputTrackKeys.filter(
-    (key) => !deltaTrackKeys.has(key),
-  );
-  if (missingOutputTracks.length > 0) {
-    violations.push({
-      ruleId: "KEY_EVENT_OUTPUT_TRACK_UNKNOWN",
-      chapterNumber: card.chapterNumber,
-      arcId: card.arcId,
-      severity: "blocker",
-      message: `第 ${card.chapterNumber} 章关键事件输出轨道未落在本章 Delta：${missingOutputTracks.join("、")}`,
-    });
-  }
-  const participants = new Set(card.participantIds ?? []);
-  const absent = realization.participantIds.filter((id) => !participants.has(id));
-  if (absent.length > 0) {
-    violations.push({
-      ruleId: "KEY_EVENT_PARTICIPANT_NOT_PRESENT",
-      chapterNumber: card.chapterNumber,
-      arcId: card.arcId,
-      severity: "blocker",
-      message: `第 ${card.chapterNumber} 章关键事件兑现者未进入 participantIds：${absent.join("、")}`,
-    });
-  }
-}
-
-function applyRevealUpdate(
-  topics: OutlineRegistry["revealTopics"],
-  update: RevealProgressUpdate,
-  card: ChapterOutlineCard,
-  availableEventKeys: Set<string>,
+  facetsByKey: Map<string, FacetDefinition>,
   violations: DryRunViolation[],
   report: boolean,
 ): void {
-  let topic = topics.find((candidate) => candidate.topicKey === update.topicKey);
-  if (!topic) {
-    topic = {
-      topicKey: update.topicKey,
-      canonicalLabel: update.topicKey,
-      relatedForeshadowingIds: [],
-      status: "planned",
-      readerStage: "seeded",
-      characterStages: {},
-    };
-    topics.push(topic);
+  // Normalize canonical trackKey per dimension
+  if (delta.dimension === "facet" && delta.facetKey && !delta.trackKey) {
+    delta.trackKey = delta.facetKey;
   }
-  const readerBefore = initialReaderStage(topic);
-  for (const key of update.sourceEventKeys ?? []) {
-    if (report && !availableEventKeys.has(key)) {
+  if (delta.dimension === "relationship") {
+    if (report && !delta.objectId?.trim()) {
       violations.push({
-        ruleId: "REVEAL_SOURCE_EVENT_UNKNOWN",
+        ruleId: "PLANNING_RELATIONSHIP_TARGET_MISSING",
         chapterNumber: card.chapterNumber,
         arcId: card.arcId,
         severity: "blocker",
-        message: `第 ${card.chapterNumber} 章揭示 "${update.topicKey}" 引用不存在的事件 "${key}"`,
+        message: `第 ${card.chapterNumber} 章关系 Delta "${delta.id}" 缺少 objectId（关系另一方），无法区分对不同人物的相遇/信任轨道`,
       });
     }
+    if (report && !delta.facetKey?.trim()) {
+      violations.push({
+        ruleId: "PLANNING_RELATIONSHIP_FACET_MISSING",
+        chapterNumber: card.chapterNumber,
+        arcId: card.arcId,
+        severity: "blocker",
+        message: `第 ${card.chapterNumber} 章关系 Delta "${delta.id}" 缺少 facetKey（如 acquaintance 或 trust），相遇历史与动态信任必须分轨`,
+      });
+    }
+    if (delta.facetKey && delta.objectId) {
+      delta.trackKey = `${delta.facetKey}:${delta.objectId}`;
+    }
   }
+
+  const key = canonicalTrackStorageKey(delta);
+  const previous =
+    tracks[key] ??
+    (delta.dimension === "facet" && delta.objectId && delta.facetKey
+      ? tracks[`relationship::${delta.subjectId}::${delta.objectId}::${delta.facetKey}`]
+      : delta.dimension === "relationship" && delta.objectId && delta.facetKey
+        ? tracks[`facet::${delta.subjectId}::${delta.objectId}::${delta.facetKey}`]
+        : undefined);
+
+  if (delta.dimension === "knowledge") {
+    if (report && !delta.trackKey?.trim()) {
+      violations.push({
+        ruleId: "PLANNING_TRACK_KEY_MISSING",
+        chapterNumber: card.chapterNumber,
+        arcId: card.arcId,
+        severity: "blocker",
+        message: `第 ${card.chapterNumber} 章知识 Delta "${delta.id}" 缺少稳定 trackKey`,
+      });
+      return;
+    }
+    const toKey =
+      unwrapExactEnumToken(delta.toStateKey, KNOWLEDGE_STAGES) ??
+      unwrapExactEnumToken(delta.toState, KNOWLEDGE_STAGES);
+    if (!toKey || !KNOWLEDGE_STAGES.has(toKey as KnowledgeLifecycleStage)) {
+      if (report) {
+        violations.push({
+          ruleId: "PLANNING_KNOWLEDGE_STAGE_INVALID",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章知识 Delta "${delta.id}" 的 toStateKey="${delta.toStateKey ?? ""}" 必须是 [unknown|aware|suspected|believed|confirmed|refuted] 之一`,
+        });
+      }
+      return;
+    }
+    delta.toStateKey = toKey;
+    const prevKey = previous?.stateKey ?? "unknown";
+    const prevLabel = previous?.toState ?? (delta.fromState?.trim() || "未知");
+    // Host state machine authoritatively fills fromStateKey / fromState from previous point,
+    // while preserving author/patcher descriptive initial fromState when no prior delta exists.
+    delta.fromStateKey = prevKey;
+    delta.fromState = prevLabel;
+
+    if (report) {
+      if (toKey === "unknown") {
+        violations.push({
+          ruleId: "PLANNING_KNOWLEDGE_REGRESSION",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章知识轨道 "${delta.trackKey}" (${delta.subjectId}) 非法退回 unknown`,
+        });
+      } else if (previous) {
+        const prevDeltaTag = previous.deltaId ? ` Delta "${previous.deltaId}"` : "";
+        const prevExcerpt = previous.toState ? `（第 ${previous.chapterNumber} 章${prevDeltaTag}已建立：「${previous.toState.slice(0, 40)}」）` : "";
+        if (prevKey === "confirmed" && toKey !== "refuted") {
+          const fixHint =
+            previous.chapterNumber === card.chapterNumber
+              ? `（同章重复轨道：请用 removeDeltaIds: ["${delta.id}"] 删除冗余低阶条，或拆分为不同事实的新主题）`
+              : `（Delta "${delta.id}"${prevExcerpt}：已确认真相不可重复确认或退回；若 "${delta.id}" 为本幕必达 Delta，请改为降级或删除第 ${previous.chapterNumber} 章的先行${prevDeltaTag || " Delta"}，否则用 removeDeltaIds: ["${delta.id}"] 删除本条，切勿仅改 trackKey 名称绕过）`;
+          violations.push({
+            ruleId:
+              toKey === "confirmed"
+                ? "PLANNING_STATE_NOOP_REPEAT"
+                : "PLANNING_KNOWLEDGE_REGRESSION",
+            chapterNumber: card.chapterNumber,
+            arcId: card.arcId,
+            severity: "blocker",
+            message:
+              toKey === "confirmed"
+                ? `第 ${card.chapterNumber} 章知识轨道 "${delta.trackKey}" (${delta.subjectId}) 已在第 ${previous.chapterNumber} 章达到 confirmed，禁止重复确认${fixHint}`
+                : `第 ${card.chapterNumber} 章知识轨道 "${delta.trackKey}" (${delta.subjectId}) 从第 ${previous.chapterNumber} 章的 confirmed 非法退回 ${toKey}${fixHint}`,
+          });
+        } else {
+          const prevRank = KNOWLEDGE_RANK[prevKey];
+          const nextRank = KNOWLEDGE_RANK[toKey];
+          if (prevRank !== undefined && nextRank !== undefined) {
+            const nextStageHint =
+              prevKey === "aware"
+                ? "suspected/believed/confirmed"
+                : prevKey === "suspected"
+                  ? "believed/confirmed"
+                  : "confirmed";
+            const fixHint =
+              previous.chapterNumber === card.chapterNumber
+                ? `（同章重复轨道：请用 removeDeltaIds: ["${delta.id}"] 删除冗余条，或拆分为不同事实的新主题）`
+                : `（Delta "${delta.id}"${prevExcerpt}：请将 toStateKey 推进至更高阶段 [${nextStageHint}] 并写出新进展，或用 removeDeltaIds: ["${delta.id}"] 删除重复认知，切勿仅改 trackKey 名称绕过）`;
+            if (nextRank < prevRank) {
+              violations.push({
+                ruleId: "PLANNING_KNOWLEDGE_REGRESSION",
+                chapterNumber: card.chapterNumber,
+                arcId: card.arcId,
+                severity: "blocker",
+                message: `第 ${card.chapterNumber} 章知识轨道 "${delta.trackKey}" (${delta.subjectId}) 从第 ${previous.chapterNumber} 章的 ${prevKey} 非法退回 ${toKey}${fixHint}`,
+              });
+            } else if (nextRank === prevRank) {
+              violations.push({
+                ruleId: "PLANNING_STATE_NOOP_REPEAT",
+                chapterNumber: card.chapterNumber,
+                arcId: card.arcId,
+                severity: "blocker",
+                message: `第 ${card.chapterNumber} 章知识轨道 "${delta.trackKey}" (${delta.subjectId}) 停留在第 ${previous.chapterNumber} 章已建立的 ${prevKey}，未产生认知推进${fixHint}`,
+              });
+            }
+          }
+        }
+      }
+    }
+    tracks[key] = {
+      dimension: delta.dimension,
+      subjectId: delta.subjectId,
+      ...(delta.objectId ? { objectId: delta.objectId } : {}),
+      trackKey: delta.trackKey!,
+      stateKey: toKey,
+      toState: delta.toState,
+      chapterNumber: card.chapterNumber,
+      deltaId: delta.id,
+    };
+    return;
+  }
+
+  if (delta.dimension === "relationship") {
+    if (!delta.objectId?.trim() || !delta.facetKey?.trim()) return;
+    let toKey = (delta.toStateKey ?? delta.toState ?? "").trim().toLowerCase();
+    if (delta.facetKey === "acquaintance") {
+      toKey =
+        unwrapExactEnumToken(delta.toStateKey, ACQUAINTANCE_STAGES) ??
+        unwrapExactEnumToken(delta.toState, ACQUAINTANCE_STAGES) ??
+        toKey;
+    }
+    if (!toKey) {
+      if (report) {
+        violations.push({
+          ruleId: "PLANNING_STATE_TARGET_MISSING",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章关系 Delta "${delta.id}" 缺少 toStateKey/toState`,
+        });
+      }
+      return;
+    }
+    delta.toStateKey = toKey;
+    if (delta.facetKey === "acquaintance") {
+      const prevKey = previous?.stateKey ?? "unmet";
+      const prevLabel = previous?.toState ?? (delta.fromState?.trim() || "初始相识状态");
+      delta.fromStateKey = prevKey;
+      delta.fromState = prevLabel;
+      const prevRank = ACQUAINTANCE_RANK[prevKey];
+      const nextRank = ACQUAINTANCE_RANK[toKey];
+      if (report && (prevRank === undefined || nextRank === undefined || nextRank <= prevRank)) {
+        violations.push({
+          ruleId: "PLANNING_ACQUAINTANCE_REGRESSION",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章相遇历史 (${delta.subjectId}→${delta.objectId}) 从 ${prevKey} 到 ${toKey} 非法（必须严格沿 unmet→acquainted→identified 递增，信任波动请用 facetKey="trust"）`,
+        });
+      }
+    } else {
+      delta.fromStateKey = previous?.stateKey ?? delta.fromStateKey ?? "initial";
+      delta.fromState = previous?.toState ?? delta.fromState ?? "初始关系";
+      if (report && previous && toKey === previous.stateKey) {
+        violations.push({
+          ruleId: "PLANNING_STATE_NOOP_REPEAT",
+          chapterNumber: card.chapterNumber,
+          arcId: card.arcId,
+          severity: "blocker",
+          message: `第 ${card.chapterNumber} 章关系轨道 ${delta.facetKey} (${delta.subjectId}→${delta.objectId}) 停留在第 ${previous.chapterNumber} 章的 ${previous.stateKey}，无实质变化`,
+        });
+      }
+    }
+    tracks[key] = {
+      dimension: delta.dimension,
+      subjectId: delta.subjectId,
+      objectId: delta.objectId,
+      facetKey: delta.facetKey,
+      trackKey: delta.trackKey!,
+      stateKey: toKey,
+      toState: delta.toState,
+      chapterNumber: card.chapterNumber,
+      deltaId: delta.id,
+    };
+    return;
+  }
+
+  if (delta.dimension === "belief") {
+    if (report && !delta.trackKey?.trim()) {
+      violations.push({
+        ruleId: "PLANNING_TRACK_KEY_MISSING",
+        chapterNumber: card.chapterNumber,
+        arcId: card.arcId,
+        severity: "blocker",
+        message: `第 ${card.chapterNumber} 章信念 Delta "${delta.id}" 缺少稳定 trackKey`,
+      });
+      return;
+    }
+    const toKey = (delta.toStateKey ?? delta.toState ?? "").trim();
+    delta.toStateKey = toKey;
+    delta.fromStateKey = previous?.stateKey ?? delta.fromStateKey ?? "initial";
+    delta.fromState = previous?.toState ?? delta.fromState ?? "初始信念";
+    if (report && previous && toKey === previous.stateKey) {
+      violations.push({
+        ruleId: "PLANNING_STATE_NOOP_REPEAT",
+        chapterNumber: card.chapterNumber,
+        arcId: card.arcId,
+        severity: "blocker",
+        message: `第 ${card.chapterNumber} 章信念轨道 "${delta.trackKey}" (${delta.subjectId}) 停留在第 ${previous.chapterNumber} 章状态，无实质演进`,
+      });
+    }
+    tracks[key] = {
+      dimension: delta.dimension,
+      subjectId: delta.subjectId,
+      trackKey: delta.trackKey!,
+      stateKey: toKey,
+      toState: delta.toState,
+      chapterNumber: card.chapterNumber,
+      deltaId: delta.id,
+    };
+    return;
+  }
+
+  if (delta.dimension === "facet" && delta.facetKey) {
+    const facet = facetsByKey.get(delta.facetKey);
+    if (previous) {
+      delta.fromState = previous.toState;
+      delta.fromStateKey = previous.stateKey;
+    } else if (!delta.fromState?.trim() && facet?.orderedValues?.length) {
+      const toIdx = facet.orderedValues.indexOf(delta.toState);
+      delta.fromState =
+        toIdx > 0 ? facet.orderedValues[toIdx - 1]! : facet.orderedValues[0]!;
+      delta.fromStateKey = delta.fromState;
+    } else if (!delta.fromState?.trim()) {
+      delta.fromState = "初始状态";
+    }
+    delta.toStateKey = delta.toState;
+    tracks[key] = {
+      dimension: delta.dimension,
+      subjectId: delta.subjectId,
+      facetKey: delta.facetKey,
+      trackKey: delta.facetKey,
+      stateKey: delta.toState,
+      toState: delta.toState,
+      chapterNumber: card.chapterNumber,
+      deltaId: delta.id,
+    };
+    return;
+  }
+
+  // Other dimensions (location / possession / standing / vitality)
+  if (previous) {
+    delta.fromState = previous.toState;
+    delta.fromStateKey = previous.stateKey;
+  } else if (!delta.fromState?.trim()) {
+    delta.fromState = `变化前(${delta.dimension})`;
+  }
+  delta.toStateKey = delta.toStateKey ?? delta.toState;
+  tracks[key] = {
+    dimension: delta.dimension,
+    subjectId: delta.subjectId,
+    ...(delta.objectId ? { objectId: delta.objectId } : {}),
+    trackKey: delta.trackKey ?? delta.dimension,
+    stateKey: delta.toStateKey,
+    toState: delta.toState,
+    chapterNumber: card.chapterNumber,
+    deltaId: delta.id,
+  };
+}
+
+function findOrCreateRevealTopic(
+  topics: OutlineRegistry["revealTopics"],
+  rawKey: string,
+): OutlineRegistry["revealTopics"][number] {
+  const norm = normalizeTopicToken(rawKey);
+  const existing = topics.find(
+    (candidate) =>
+      candidate.topicKey === rawKey ||
+      normalizeTopicToken(candidate.topicKey) === norm ||
+      normalizeTopicToken(candidate.canonicalLabel) === norm,
+  );
+  if (existing) return existing;
+  const created: OutlineRegistry["revealTopics"][number] = {
+    topicKey: rawKey,
+    canonicalLabel: rawKey,
+    relatedForeshadowingIds: [],
+    status: "planned",
+    readerStage: "seeded",
+    characterStages: {},
+  };
+  topics.push(created);
+  return created;
+}
+
+function syncDerivedCharacterRevealFromKnowledge(
+  topics: OutlineRegistry["revealTopics"],
+  delta: StateDeltaSpec,
+  card: ChapterOutlineCard,
+): void {
+  if (delta.dimension !== "knowledge" || !delta.trackKey) return;
+  const stage = knowledgeStageToRevealStage(delta.toStateKey);
+  if (!stage) return;
+  const norm = normalizeTopicToken(delta.trackKey);
+  const topic = topics.find(
+    (candidate) =>
+      candidate.topicKey === delta.trackKey ||
+      normalizeTopicToken(candidate.topicKey) === norm ||
+      normalizeTopicToken(candidate.canonicalLabel) === norm,
+  );
+  if (!topic) return;
+  const characterStages = { ...(topic.characterStages ?? {}) };
+  const prev = characterStages[delta.subjectId];
+  if (!prev || REVEAL_RANK[stage] >= REVEAL_RANK[prev.stage]) {
+    characterStages[delta.subjectId] = {
+      stage,
+      chapterNumber: card.chapterNumber,
+    };
+  }
+  topic.characterStages = characterStages;
+}
+
+function applyReaderRevealUpdate(
+  topics: OutlineRegistry["revealTopics"],
+  update: RevealProgressUpdate,
+  card: ChapterOutlineCard,
+  violations: DryRunViolation[],
+  report: boolean,
+): void {
+  const topic = findOrCreateRevealTopic(topics, update.topicKey);
+  const readerBefore = initialReaderStage(topic);
   if (update.readerStageAfter) {
     const beforeRank = REVEAL_RANK[readerBefore];
     const afterRank = REVEAL_RANK[update.readerStageAfter];
@@ -518,148 +586,165 @@ function applyRevealUpdate(
       topic.confirmedChapter = card.chapterNumber;
     }
   }
-  const characterStages = { ...(topic.characterStages ?? {}) };
-  for (const progress of update.characterProgress ?? []) {
-    const previous = characterStages[progress.entityId];
-    if (
-      report &&
-      progress.sourceEventKey &&
-      !availableEventKeys.has(progress.sourceEventKey)
-    ) {
-      violations.push({
-        ruleId: "REVEAL_SOURCE_EVENT_UNKNOWN",
-        chapterNumber: card.chapterNumber,
-        arcId: card.arcId,
-        severity: "blocker",
-        message: `第 ${card.chapterNumber} 章人物揭示 "${update.topicKey}" 引用不存在的事件 "${progress.sourceEventKey}"`,
-      });
-    }
-    if (previous) {
-      const beforeRank = REVEAL_RANK[previous.stage];
-      const afterRank = REVEAL_RANK[progress.stageAfter];
-      if (report && afterRank < beforeRank) {
-        violations.push({
-          ruleId: "REVEAL_CHARACTER_STAGE_REGRESSION",
-          chapterNumber: card.chapterNumber,
-          arcId: card.arcId,
-          severity: "blocker",
-          message: `第 ${card.chapterNumber} 章 ${progress.entityId} 对 "${update.topicKey}" 的认知从 ${previous.stage} 退回 ${progress.stageAfter}`,
-        });
-      } else if (
-        report &&
-        beforeRank >= REVEAL_RANK.confirmed &&
-        afterRank <= REVEAL_RANK.confirmed
-      ) {
-        violations.push({
-          ruleId: "REVEAL_CHARACTER_REPLAY",
-          chapterNumber: card.chapterNumber,
-          arcId: card.arcId,
-          severity: "warning",
-          message: `第 ${card.chapterNumber} 章 ${progress.entityId} 对 "${update.topicKey}" 重复执行确认，未推进到行动或消化`,
-        });
+  // Backward-compatible validation if legacy characterProgress was supplied
+  if (update.characterProgress?.length) {
+    const characterStages = { ...(topic.characterStages ?? {}) };
+    for (const progress of update.characterProgress) {
+      const previous = characterStages[progress.entityId];
+      if (previous) {
+        const beforeRank = REVEAL_RANK[previous.stage];
+        const afterRank = REVEAL_RANK[progress.stageAfter];
+        if (report && afterRank < beforeRank) {
+          violations.push({
+            ruleId: "REVEAL_CHARACTER_STAGE_REGRESSION",
+            chapterNumber: card.chapterNumber,
+            arcId: card.arcId,
+            severity: "blocker",
+            message: `第 ${card.chapterNumber} 章 ${progress.entityId} 对 "${update.topicKey}" 的认知从 ${previous.stage} 退回 ${progress.stageAfter}`,
+          });
+        }
       }
+      characterStages[progress.entityId] = {
+        stage: progress.stageAfter,
+        chapterNumber: card.chapterNumber,
+      };
     }
-    characterStages[progress.entityId] = {
-      stage: progress.stageAfter,
-      chapterNumber: card.chapterNumber,
-      ...(progress.sourceEventKey ? { sourceEventKey: progress.sourceEventKey } : {}),
-    };
+    topic.characterStages = characterStages;
   }
-  topic.characterStages = characterStages;
 }
 
-export function projectPlanningState(input: {
+function validateKeyEventBeat(
+  card: ChapterOutlineCard,
+  keyEventPolicies: NarrativeKeyEventPolicy[] | undefined,
+  violations: DryRunViolation[],
+): void {
+  if (!card.keyEventKey) return;
+  const policy = keyEventPolicies?.find(
+    (candidate) => candidate.eventKey === card.keyEventKey,
+  );
+  if (
+    policy?.requiredSceneFunctions?.length &&
+    !card.keyEventBeatNote?.trim() &&
+    !card.keyEventRealization
+  ) {
+    violations.push({
+      ruleId: "KEY_EVENT_BEAT_NOTE_MISSING",
+      chapterNumber: card.chapterNumber,
+      arcId: card.arcId,
+      severity: "blocker",
+      message: `第 ${card.chapterNumber} 章关键事件 "${card.keyEventKey}" 缺少 keyEventBeatNote，请用 1~2 句话说明本章如何兑现声明功能 [${policy.requiredSceneFunctions.join("、")}]`,
+    });
+  }
+}
+
+/**
+ * Pure host state machine projection:
+ * - Never mutates caller's cards or registry
+ * - Hydrates `fromState` / `fromStateKey` authoritatively from historical + canon state
+ * - Derives per-character reveal stages single-source from `knowledge` deltas
+ * - Enforces monotonic progression on knowledge, acquaintance, and reader reveals
+ */
+export function hydrateAndProjectPlanningState(input: {
   cards: ChapterOutlineCard[];
   historicalCards?: ChapterOutlineCard[];
   registry?: OutlineRegistry;
+  facetRegistry?: FacetDefinition[];
   keyEventPolicies?: NarrativeKeyEventPolicy[];
-  additionalKnownTrackKeys?: Set<string>;
+  currentFacts?: TemporalFactRecord[];
 }): PlanningStateProjection {
   const tracks: Record<string, TrackPoint> = {};
   const revealTopics = structuredClone(input.registry?.revealTopics ?? []);
   const violations: DryRunViolation[] = [];
-  const candidateChapters = new Set(input.cards.map((card) => card.chapterNumber));
-  const allCards = [...(input.historicalCards ?? []), ...input.cards].sort(
+  const facetsByKey = new Map(
+    (input.facetRegistry ?? []).map((f) => [f.facetKey, f] as const),
+  );
+
+  seedTracksFromCanonFacts(tracks, input.currentFacts);
+
+  const clonedHistory = structuredClone(input.historicalCards ?? []);
+  const clonedCandidates = structuredClone(input.cards);
+  const candidateChapters = new Set(clonedCandidates.map((card) => card.chapterNumber));
+  const allCards = [...clonedHistory, ...clonedCandidates].sort(
     (left, right) => left.chapterNumber - right.chapterNumber,
   );
-  const previousEventChapters = new Map<string, Set<number>>();
 
   for (const card of allCards) {
     const report = candidateChapters.has(card.chapterNumber);
-    const availableEventKeys = eventKeys(card);
-    for (const [key, chapters] of previousEventChapters) {
-      if (chapters.size === 1) availableEventKeys.add(key);
-    }
     if (report) {
-      validateEvents(card, violations);
-      validateActorDecisions(card, tracks, violations, input.additionalKnownTrackKeys);
-      validateKeyEventRealization(card, input, violations);
+      validateKeyEventBeat(card, input.keyEventPolicies, violations);
     }
-    for (const delta of card.plannedDeltas ?? []) {
-      if (report) {
-        normalizeForwardDelta(delta, tracks[storageKey(delta)]);
-        validateDelta(delta, card, tracks[storageKey(delta)], availableEventKeys, violations);
-      }
-      if (delta.trackKey && delta.toStateKey) {
-        tracks[storageKey(delta)] = {
-          stateKey: delta.toStateKey,
-          toState: delta.toState,
-          chapterNumber: card.chapterNumber,
-          deltaId: delta.id,
-        };
-      }
+    // Apply reader reveals first so matching reveal topics exist for single-source character sync
+    for (const update of card.revealUpdates ?? []) {
+      applyReaderRevealUpdate(revealTopics, update, card, violations, report);
     }
     if (report && card.revealTopicKey && (card.revealUpdates ?? []).length === 0) {
       violations.push({
         ruleId: "REVEAL_STRUCTURE_MISSING",
         chapterNumber: card.chapterNumber,
         arcId: card.arcId,
-        severity: "warning",
-        message: `第 ${card.chapterNumber} 章仍只有 revealTopicKey，缺少读者/人物双轨 revealUpdates`,
+        severity: "blocker",
+        message: `第 ${card.chapterNumber} 章标了 revealTopicKey="${card.revealTopicKey}"，必须同章提供 revealUpdates（含 topicKey 与 readerStageAfter）`,
       });
     }
-    for (const update of card.revealUpdates ?? []) {
-      applyRevealUpdate(revealTopics, update, card, availableEventKeys, violations, report);
-    }
-    for (const event of card.planningEvents ?? []) {
-      const chapters = previousEventChapters.get(event.eventKey) ?? new Set<number>();
-      chapters.add(card.chapterNumber);
-      previousEventChapters.set(event.eventKey, chapters);
+    for (const delta of card.plannedDeltas ?? []) {
+      hydrateAndValidateDelta(delta, card, tracks, facetsByKey, violations, report);
+      syncDerivedCharacterRevealFromKnowledge(revealTopics, delta, card);
     }
   }
-  return { tracks, revealTopics, violations };
+
+  return {
+    cards: clonedCandidates.sort((a, b) => a.chapterNumber - b.chapterNumber),
+    tracks,
+    revealTopics,
+    violations,
+  };
+}
+
+/** Backwards-compatible pure alias */
+export function projectPlanningState(input: {
+  cards: ChapterOutlineCard[];
+  historicalCards?: ChapterOutlineCard[];
+  registry?: OutlineRegistry;
+  facetRegistry?: FacetDefinition[];
+  keyEventPolicies?: NarrativeKeyEventPolicy[];
+  currentFacts?: TemporalFactRecord[];
+  additionalKnownTrackKeys?: Set<string>;
+}): PlanningStateProjection {
+  return hydrateAndProjectPlanningState(input);
 }
 
 /**
- * Renders a compact full-history ledger of knowledge/relationship/belief tracks
- * so planners and repairers can continue from real endpoints instead of
- * regressing or replaying earlier reveals.
+ * Renders a compact full-history ledger of knowledge/relationship/belief/facet tracks
+ * so planners and patchers know every exact endpoint without guessing.
  */
 export function renderPlanningTrackLedger(
   cards: ChapterOutlineCard[],
   options: { maxTracks?: number; maxPointsPerTrack?: number; maxChars?: number } = {},
 ): string {
-  const maxTracks = options.maxTracks ?? 32;
+  const maxTracks = options.maxTracks ?? 40;
   const maxPointsPerTrack = options.maxPointsPerTrack ?? 4;
-  const maxChars = options.maxChars ?? 3600;
+  const maxChars = options.maxChars ?? 4200;
   const groups = new Map<string, { label: string; points: string[] }>();
   for (const card of [...cards].sort((left, right) => left.chapterNumber - right.chapterNumber)) {
     for (const delta of card.plannedDeltas ?? []) {
-      if (!delta.trackKey) continue;
       if (
         delta.dimension !== "knowledge" &&
         delta.dimension !== "relationship" &&
-        delta.dimension !== "belief"
+        delta.dimension !== "belief" &&
+        delta.dimension !== "facet"
       ) {
         continue;
       }
-      const key = storageKey(delta);
-      const group = groups.get(key) ?? {
-        label: `${delta.dimension}｜${delta.subjectId}${delta.objectId ? `→${delta.objectId}` : ""}｜track=${delta.trackKey}`,
-        points: [],
-      };
+      const key = canonicalTrackStorageKey(delta);
+      const label =
+        delta.dimension === "relationship"
+          ? `relationship(${delta.facetKey ?? "?"})｜${delta.subjectId}→${delta.objectId ?? "?"}`
+          : delta.dimension === "facet"
+            ? `facet(${delta.facetKey ?? "?"})｜${delta.subjectId}`
+            : `${delta.dimension}｜${delta.subjectId}｜track=${delta.trackKey ?? "?"}`;
+      const group = groups.get(key) ?? { label, points: [] };
       group.points.push(
-        `Ch.${card.chapterNumber}: ${delta.fromStateKey ?? "?"}→${delta.toStateKey ?? "?"}（${String(delta.toState ?? "").slice(0, 56)}）`,
+        `Ch.${card.chapterNumber}: ${delta.fromStateKey ?? delta.fromState ?? "?"}→${delta.toStateKey ?? delta.toState ?? "?"}（${String(delta.toState ?? "").slice(0, 48)}）`,
       );
       groups.set(key, group);
     }
@@ -673,4 +758,108 @@ export function renderPlanningTrackLedger(
     }
   }
   return lines.join("\n").slice(0, maxChars);
+}
+
+/**
+ * Compiles a deterministic world & knowledge state snapshot for the independent
+ * end-of-arc semantic auditor (and patcher), eliminating manual state arithmetic by LLMs.
+ */
+export function renderPlanningWorldSnapshot(input: {
+  cards: ChapterOutlineCard[];
+  historicalCards?: ChapterOutlineCard[];
+  projection: PlanningStateProjection;
+  entities?: EntityRecord[];
+  stageCatalog?: StageLocationSpec[];
+  antagonistEntityIds?: string[];
+}): string {
+  const nameOf = new Map(
+    (input.entities ?? []).map((e) => [e.id, `${e.canonicalName}(${e.id})`] as const),
+  );
+  const stageNameOf = new Map(
+    (input.stageCatalog ?? []).map((s) => [s.entityId, `${s.name}(${s.entityId})`] as const),
+  );
+  const labelEntity = (id: string): string => nameOf.get(id) ?? id;
+  const labelStage = (id: string): string => stageNameOf.get(id) ?? id;
+
+  const lines: string[] = [];
+
+  // 1. Per-character knowledge & facet & relationship endpoints
+  const bySubject = new Map<string, TrackPoint[]>();
+  for (const point of Object.values(input.projection.tracks)) {
+    const list = bySubject.get(point.subjectId) ?? [];
+    list.push(point);
+    bySubject.set(point.subjectId, list);
+  }
+  lines.push("【一、截至本幕末各角色确定性状态与知情边界（宿主状态机计算）】");
+  for (const [subjectId, points] of bySubject.entries()) {
+    const facets = points
+      .filter((p) => p.dimension === "facet")
+      .map((p) => `${p.facetKey}=${p.toState}(Ch.${p.chapterNumber})`);
+    const knows = points
+      .filter((p) => p.dimension === "knowledge")
+      .map((p) => `${p.trackKey}:${p.stateKey}(Ch.${p.chapterNumber}，「${p.toState.slice(0, 32)}」)`);
+    const rels = points
+      .filter((p) => p.dimension === "relationship")
+      .map((p) => `${p.facetKey}→${labelEntity(p.objectId ?? "?")}:${p.stateKey}(Ch.${p.chapterNumber})`);
+    const parts = [
+      facets.length ? `阶位/属性=[${facets.join("；")}]` : "",
+      knows.length ? `已知情报=[${knows.join("；")}]` : "",
+      rels.length ? `关系=[${rels.join("；")}]` : "",
+    ].filter(Boolean);
+    if (parts.length > 0) {
+      lines.push(`- ${labelEntity(subjectId)}：${parts.join(" | ")}`);
+    }
+  }
+
+  // 2. Reader reveal table
+  if (input.projection.revealTopics.length > 0) {
+    lines.push("\n【二、读者揭示进度表（宿主单源派生）】");
+    for (const topic of input.projection.revealTopics) {
+      const chars = Object.entries(topic.characterStages ?? {})
+        .map(([eid, st]) => `${labelEntity(eid)}=${st.stage}(Ch.${st.chapterNumber})`)
+        .join("、");
+      lines.push(
+        `- ${topic.topicKey}：读者阶段=${topic.readerStage ?? topic.status}${topic.confirmedChapter ? `(Ch.${topic.confirmedChapter}确认)` : ""}${chars ? `｜人物认知=[${chars}]` : ""}`,
+      );
+    }
+  }
+
+  // 3. Antagonist & critical decision chapters spotlight
+  const antagonistSet = new Set(input.antagonistEntityIds ?? []);
+  const criticalChapters = input.cards.filter(
+    (card) =>
+      card.requiresCharacterSim ||
+      Boolean(card.keyEventKey) ||
+      (card.shockType && card.shockType !== "none") ||
+      (card.participantIds ?? []).some((id) => antagonistSet.has(id)),
+  );
+  if (criticalChapters.length > 0) {
+    lines.push("\n【三、本幕重点复核章（关键抉择 / 关键事件 / 反派出场）】");
+    for (const card of criticalChapters) {
+      const tags = [
+        card.requiresCharacterSim ? "关键抉择" : "",
+        card.keyEventKey ? `关键事件:${card.keyEventKey}` : "",
+        card.shockType && card.shockType !== "none" ? `冲击:${card.shockType}` : "",
+        (card.participantIds ?? []).some((id) => antagonistSet.has(id)) ? "反派在场" : "",
+      ].filter(Boolean);
+      lines.push(
+        `- Ch.${card.chapterNumber}《${card.workingTitle}》[${tags.join("/")}] 舞台=${labelStage(card.stageId)}｜Day ${card.targetStoryTime?.day ?? "?"}｜在场=[${(card.participantIds ?? []).map(labelEntity).join("、")}]${card.keyEventBeatNote ? `｜事件戏核：${card.keyEventBeatNote}` : ""}`,
+      );
+    }
+  }
+
+  // 4. Restricted stages discovery status
+  const restrictedStages = (input.stageCatalog ?? []).filter(
+    (s) => (s.discoveryPredicates?.length ?? 0) > 0,
+  );
+  if (restrictedStages.length > 0) {
+    lines.push("\n【四、受限/隐秘舞台清单】");
+    for (const st of restrictedStages) {
+      lines.push(
+        `- ${st.name}(${st.entityId})：解锁条件=${st.discoveryPredicates!.map((p) => `${p.subjectId} ${p.predicate} ${p.objectEntityId ?? p.label}`).join(" & ")}`,
+      );
+    }
+  }
+
+  return lines.join("\n").slice(0, 6000);
 }

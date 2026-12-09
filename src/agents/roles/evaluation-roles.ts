@@ -769,6 +769,14 @@ export class EvaluationRoles {
     cards: ChapterOutlineCard[];
     candidateViolations?: DryRunViolation[];
     historicalCards?: ChapterOutlineCard[];
+    worldSnapshot?: string;
+    antagonistProfiles?: Array<{
+      id: string;
+      name: string;
+      want?: string;
+      stakes?: string;
+      briefCard?: string;
+    }>;
     narrativeFocus?: NarrativeFocus;
     keyEventPolicies?: NarrativeKeyEventPolicy[];
     canonFacts?: unknown[];
@@ -783,29 +791,43 @@ export class EvaluationRoles {
     }>({
       role: "auditor",
       baseSystemPrompt: [
-        "你是独立的长程规划语义审计员，不参与原规划，也不得修改任何事实或宣告作品整体优秀。审查六类问题：书级关键事件是否真正承担声明功能、地点是否有有效发现依据、叙事焦点是否偏离契约、重要行动者是否依据当时知识忽略明显胜机或越权知情、知识/关系状态是否回退、读者或人物揭示是否重复重播。",
-        "category 只能取以下六个精确值：key_event（关键事件功能）、discovery（发现依据）、narrative_focus（叙事焦点）、actor_decision（决策依据/明显胜机）、state_continuity（知识/关系回退）、reveal_replay（读者或人物揭示重复）。严禁自造 category 名称。",
-        "System One 概率只作风险线索，不是证据。每个问题必须给出 chapterNumber、category、severity、message、path、repairScope 和可核验的 evidence；path 指向具体 cards[index].field，evidence 必须引用当前或历史章卡中的 Delta/事件/事实。没有证据不得猜测，也不得把模型未告警当成确定无矛盾。决策审查必须对照 actorDecisions 的目标、已知轨道、候选选项和约束，不能只凭行动结果挑错。",
-        "知识阶段顺序固定为 unknown(0) < aware(1) < suspected(2) < believed(3) < confirmed(4)，refuted 是独立分支；aware→suspected、suspected→believed 都是前进而非回退。人物揭示 noticed 对应 knowledge aware，interpreted 对应 suspected/believed，confirmed 对应 confirmed；只有阶段实际下降才可判回退，不得把前进误判为回退。",
-        "candidateViolations 中的 warning 必须逐条复核：只有原文证据证明它是有效 callback、不同轨道、合法既有知识或具有新信息/新代价/新结果的推进，才可把对应 ruleId 放入 dismissedRuleIds；blocker 和结构缺失严禁驳回，不确定时保留，不得用审美喜好代替证据。",
-        "只输出合法 JSON：",
+        "你是独立的长程规划幕末语义复核员，不参与原规划，只负责查杀真实叙事逻辑漏洞。",
+        "【硬边界声明 —— 严禁误判与过度抠字眼】",
+        "- 所有结构外键、36 级成长步长与卷上限、时间/行程、以及知识/关系/揭示阶段顺序（unknown(0) < aware(1) < suspected(2) < believed(3) < confirmed(4)，refuted 为独立分支；unmet < acquainted < identified）均已由宿主确定性状态机验证通过！",
+        "- 严禁把合法阶段前进（如 aware→suspected、suspected→believed）判为回退！",
+        "- 大纲章卡采用轻量化设计，不再要求内嵌 planningEvents、actorDecisions 或 keyEventRealization；严禁因缺少这些已废弃的微结构而报错！",
+        "- **大纲粒度边界（严禁正文法医式微动作吹毛求疵）**：大纲章卡每章仅 60~120 字摘要，天然保留合理的正文执行留白！只要人物已在前章合法在场接触或查验过某证物/案卷/线索（例如入库比对旧卷纸茬、搜查某院落），后续章节自然带出该证物的拓样、抄录或实物副本属于正文展开细节，**不得当作“缺少取得动作”的逻辑漏洞拦截**！同理，纯文字润色偏好或非矛盾的细节补全建议一律不报。",
+        "- 只拦截真正会写崩长篇的实质逻辑硬伤；如果本幕在下列四个真实语义靶点上无实质逻辑矛盾，请直接返回空数组 issues: []，绝不为凑数强行挑刺。",
+        "",
+        "【专攻四大真实语义靶点】",
+        "1. `actor_decision`（反派智商与关键转折合理性）：对照宿主提供的 worldSnapshot（各角色截至每章的确定性知情边界）与 antagonistProfiles，审查反派（如持续反派）及标了 requiresCharacterSim=true 的关键转折章：行动者是否越权知情（使用了当时尚未建立的信息）？是否存在明显更优、更低代价的合理胜机却无故降智/放水？行动是否违背自身核心目标与处境？",
+        "2. `discovery`（发现依据与文本/舞台自洽）：审查新增 knowledge Delta（特别是解锁隐秘/受限地点的 Delta）的 costOrTrigger 与本章 summary、stageId、participantIds：该人物当时是否在场或有明确可靠的消息来源？是否存在地点/人物/事件描述自相矛盾（如舞台写山道而 costOrTrigger 写药铺后院）？是否存在靠无关传闻/普通线索凭空定位隐秘地点？",
+        "3. `key_event`（关键事件功能防空心化）：若本幕包含 keyEventKey，核对 summary、keyEventBeatNote 与突破 Delta 是否真正兑现策略声明的 requiredSceneFunctions（如认知挑战→证据转向→引发突破），禁止贴标签原地闭关顿悟。",
+        "4. `narrative_focus` / `reveal_replay` / `state_continuity`（主角主导性、防换皮重播与文本前后矛盾）：single_protagonist 模式下高潮与破局是否由主角本人主导行动（而非沦为旁观者让配角替破局）？是否换个说法重演了前文已确认的底牌或已演过的同构套路？文本描述是否与前文既有事实（如人物生死/物理状态/身份资格）自相矛盾？",
+        "",
+        "category 只能取以下六个精确值：key_event、discovery、narrative_focus、actor_decision、state_continuity、reveal_replay。严禁自造 category 名称。",
+        "每个问题必须给出精确 chapterNumber、category、severity（硬逻辑矛盾标 blocker，可局部修补的文本/依据瑕疌标 warning）、message、path（指向 cards[index].field）、repairScope（objective_patch | single_scene | structural_replan）与可核验的 evidence（必须逐字引用当前或历史章卡中的摘要、costOrTrigger 或世界快照事实）。",
+        "candidateViolations 中的可驳回软 warning 必须逐条复核：若为 SEMANTIC_NORMALIZATION_LOW_CONFIDENCE（System One 灰区提示某新主题可能与旧主题重叠），请实质核对两条主题内容——若确属独立新线索（而非换皮重演旧真相），请将 \"SEMANTIC_NORMALIZATION_LOW_CONFIDENCE\" 放入 dismissedRuleIds 放行；若确属同一主题重复，请直接输出对应的 reveal_replay/state_continuity 问题（注意：即使同时把 \"SEMANTIC_NORMALIZATION_LOW_CONFIDENCE\" 放入 dismissedRuleIds 以放行其他独立新线索，系统仍会完整保留你在 issues[] 中显式输出的问题）。其余软 warning 只有证据证明它是有效 callback 或产生新效果时，才可放入 dismissedRuleIds；否则保留。",
+        "只输出单行紧凑合法 JSON：",
         JSON.stringify({
           issues: [
             {
               chapterNumber: input.cards[0]?.chapterNumber ?? 1,
-              category: "actor_decision",
+              category: "discovery",
               severity: "warning",
-              message: "具体问题",
-              path: "cards[0].actorDecisions[0]",
-              repairScope: "single_scene",
-              evidence: "对应章卡摘要、行动或事实证据",
+              message: "具体逻辑矛盾与修复指向",
+              path: "cards[0].plannedDeltas[0].costOrTrigger",
+              repairScope: "objective_patch",
+              evidence: "逐字引用章卡 summary、costOrTrigger 或 worldSnapshot 证据",
             },
           ],
-          dismissedRuleIds: ["仅填有充分证据驳回的 warning ruleId"],
-          summary: "审查范围与未决风险概述",
+          dismissedRuleIds: [],
+          summary: "复核范围与结论概述",
         }),
       ].join("\n"),
       userPrompt: JSON.stringify({
+        worldSnapshot: input.worldSnapshot,
+        antagonistProfiles: input.antagonistProfiles,
         cards: input.cards,
         candidateViolations: input.candidateViolations,
         historicalCards: input.historicalCards,

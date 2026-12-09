@@ -8,7 +8,8 @@
 | :--- | :--- | :--- | :--- |
 | **IdeationAgent（立项/修订引导师）** | 隔离 `Agent` | 作者模糊灵感 / 编辑要求 / 时间偏差诊断 +（若中途）当前 `ActiveIndex` | 多轮精准追问并收敛为 `AuthorIntentDelta` / 3 组带时间跨度的提案 |
 | **SimulatedAuthorAgent（无人值守模拟作者）** | 隔离 `Agent`（仅 `autopilot_test`） | 提案列表 / 样章试笔 / 冲突与时间偏离报告 / Pre-flight 白皮书 | 模拟人类作者与引导师多轮协商讨论，给出补充要求与三选一裁决 |
-| **CrystallizerAgent（灵感结晶器）** | 隔离 `Agent` | `AuthorIntentDelta` + 现有 `constitution` / `facet_registry` | 结构化铁律、动态 Facet、`AuthorProfile`、含时间跨度的远粗近细大纲与三层人物种子 |
+| **CrystallizerAgent（灵感结晶器）** | 隔离 `Agent`（`LayerExpander` 采用 2 轮 `ScopedAgentSession`） | `AuthorIntentDelta` + 现有 `constitution` / `facet_registry` | Turn 1 产出铁律、动态 Facet、`AuthorProfile`、实体与种子事实；Turn 2 基于 Turn 1 真实 ID 产出远粗近细大纲与伏笔 |
+| **OutlinePlanner（大纲滚幕与字段级修复）** | 隔离 `Agent`（单幕生成用 `ScopedAgentSession`，语义修复用干净隔离实例） | O(1) `PlanningCanonSnapshot`（默认 `<= 7500 tokens`）+ 宿主 `worldSnapshot` | 卷内滚幕 `ArcPlan`、轻量章卡（4 章/批）与白名单字段级 Patch |
 | **CanonReAuditor（前文冲突重审器）** | 隔离 `Agent` + 代码校验 | 结晶草案 + L1/L2 全量有效状态 + 检索出的相关历史原文 | `CanonConflictReport`（冲突章节定位与影响半径） |
 | **CharacterChoiceSim（关键抉择角色预演）** | 隔离 `Agent`（关键章按需触发） | 该角色三层心理内核 + `worldMediumAnchor` + **仅该角色已知事实与显式盲区**（严禁泄露对手底牌） | `CharacterChoiceSimResult`（1~2 名核心角色的有代价、不完美内驱抉择与潜台词质感） |
 | **Director（三轨分镜导演）** | 隔离 `Agent` | `constitution` + `ActiveIndex`（含三轨体验轨与过期时钟）+ 核心人物三层内核 + 角色预演结果 + 预演章卡 + 冷却雷达 | `ChapterBrief`（单场唯一 `primaryExperienceGoal`、前台/后台分离、三轨冲突覆盖权、分镜与信息差红线） |
@@ -145,7 +146,7 @@
 
 | 角色组别 | 代表角色 | `thinkingLevel` 策略 | `temperature` 与 `samplingParams` 策略 |
 | :--- | :--- | :--- | :--- |
-| **逻辑 / 校验 / 抽取组** | `Director`、`Auditor`、`Extractor`、`CanonReAuditor`、`CrystallizerAgent`、`Dreamer` | `medium` ~ `high`（优先保障多步因果、规则核对与结构化稳定） | 若模型支持采样控制，压低至 `0.1 ~ 0.3`；禁用高发散采样 |
+| **逻辑 / 校验 / 抽取组** | `OutlinePlanner`、`Director`、`Auditor`、`Extractor`、`CanonReAuditor`、`CrystallizerAgent`、`Dreamer` | `medium` ~ `high`（优先保障多步因果、规则核对与结构化稳定） | 若模型支持采样控制，压低至 `0.1 ~ 0.3`；禁用高发散采样 |
 | **创意 / 表达组** | `Writer`、`IdeationAgent` | `off` ~ `low`（避免过度内部推理导致正文说教腔、大纲感过重） | 在支持采样参数的模型上采用 `0.7 ~ 0.85`，按需叠加 `samplingParams.repetition_penalty` 抑制网文高频套话 |
 
 **SDK 落地约束（基于 `@earendil-works/pi-agent-core@1.6.0` 与 `@earendil-works/pi-ai@1.6.0`）**：

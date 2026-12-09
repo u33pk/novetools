@@ -1382,6 +1382,20 @@ export class ContextCompiler {
       maxTotalTokens: 300,
     });
 
+    const policyWindowStart = Math.max(
+      1,
+      (options?.targetChapterRange?.[0] ?? currentVolumePlan?.chapterRange[0] ?? asOfChapter + 1) - 10,
+    );
+    const policyWindowEnd =
+      (currentVolumePlan?.chapterRange[1] ?? options?.targetChapterRange?.[1] ?? asOfChapter + 60) + 15;
+    const scopedKeyEventPolicies = (authorProfile?.keyEventPolicies ?? []).filter(
+      (policy) =>
+        !policy.allowedChapterRanges?.length ||
+        policy.allowedChapterRanges.some(
+          ([start, end]) => end >= policyWindowStart && start <= policyWindowEnd,
+        ),
+    );
+
     const snapshot: PlanningCanonSnapshot = {
       asOfChapter,
       targetVolumeNumber,
@@ -1424,8 +1438,8 @@ export class ContextCompiler {
       deceasedEntityIds,
       activeCharacterCards,
       activeStages,
-      ...(authorProfile?.keyEventPolicies?.length
-        ? { keyEventPolicies: authorProfile.keyEventPolicies }
+      ...(scopedKeyEventPolicies.length > 0
+        ? { keyEventPolicies: scopedKeyEventPolicies }
         : {}),
       activeForeshadowing,
       awakenedVaultHooks,
@@ -1443,23 +1457,30 @@ export class ContextCompiler {
       tokenEstimate: 0,
     };
 
-    // Enforce hard O(1) constant budget (default <= 4500 tokens even at Ch.500+)
-    const maxTokens = options?.maxTokens ?? 4500;
+    // Enforce hard O(1) constant budget (default <= 7500 tokens even at Ch.500+,
+    // preserving core cast cards incl. protagonist/leads/antagonist and reachable stage graph)
+    const maxTokens = options?.maxTokens ?? 7500;
     let steps = 0;
     while (estimateTokens(JSON.stringify(snapshot)) > maxTokens && steps < 120) {
       steps += 1;
-      if (snapshot.currentFactSnapshots.length > 10) {
+      if (snapshot.currentVolumePlan?.milestoneDeltas) {
+        delete snapshot.currentVolumePlan.milestoneDeltas;
+      } else if (snapshot.activePhase?.milestoneDeltas?.length) {
+        delete snapshot.activePhase.milestoneDeltas;
+      } else if (snapshot.currentVolumePlan?.archetypePlan) {
+        delete snapshot.currentVolumePlan.archetypePlan;
+      } else if (snapshot.currentFactSnapshots.length > 10) {
         snapshot.currentFactSnapshots = snapshot.currentFactSnapshots.slice(0, 10);
       } else if (snapshot.recentDigests.length > 2) {
         snapshot.recentDigests = snapshot.recentDigests.slice(-2);
-      } else if (snapshot.activeEntities.length > 12) {
-        snapshot.activeEntities = snapshot.activeEntities.slice(0, 12);
+      } else if (snapshot.activeEntities.length > 14) {
+        snapshot.activeEntities = snapshot.activeEntities.slice(0, 14);
       } else if (snapshot.activeForeshadowing.length > 8) {
         snapshot.activeForeshadowing = snapshot.activeForeshadowing.slice(0, 8);
       } else if (snapshot.recentArcSummaries.length > 1) {
         snapshot.recentArcSummaries = snapshot.recentArcSummaries.slice(-1);
-      } else if (snapshot.activeCharacterCards.length > 5) {
-        snapshot.activeCharacterCards = snapshot.activeCharacterCards.slice(0, 5);
+      } else if (snapshot.activeCharacterCards.length > 6) {
+        snapshot.activeCharacterCards = snapshot.activeCharacterCards.slice(0, 6);
       } else if (snapshot.activeStages.length > 8) {
         snapshot.activeStages = snapshot.activeStages.slice(0, 8);
       } else if (snapshot.outlineRegistry.revealTopics.length > 12) {
@@ -1487,10 +1508,6 @@ export class ContextCompiler {
           s.sensoryDetails = s.sensoryDetails.slice(0, 1);
           s.dramaticAffordance = s.dramaticAffordance.slice(0, 32);
         }
-      } else if (snapshot.currentVolumePlan?.archetypePlan) {
-        delete snapshot.currentVolumePlan.archetypePlan;
-      } else if (snapshot.currentVolumePlan?.milestoneDeltas) {
-        delete snapshot.currentVolumePlan.milestoneDeltas;
       } else if (snapshot.completedDeltaIds.length > 6) {
         snapshot.completedDeltaIds = snapshot.completedDeltaIds.slice(-6);
       } else if (snapshot.confirmedRevealKeys.length > 12) {
@@ -1531,10 +1548,10 @@ export class ContextCompiler {
           snapshot.lastArcReconciliation!.missedDeltaIds.slice(0, 4);
       } else if (snapshot.activeEntities.length > 8) {
         snapshot.activeEntities = snapshot.activeEntities.slice(0, 8);
-      } else if (snapshot.activeCharacterCards.length > 2) {
-        snapshot.activeCharacterCards = snapshot.activeCharacterCards.slice(0, 2);
-      } else if (snapshot.activeForeshadowing.length > 2) {
-        snapshot.activeForeshadowing = snapshot.activeForeshadowing.slice(0, 2);
+      } else if (snapshot.activeCharacterCards.length > 4) {
+        snapshot.activeCharacterCards = snapshot.activeCharacterCards.slice(0, 4);
+      } else if (snapshot.activeForeshadowing.length > 4) {
+        snapshot.activeForeshadowing = snapshot.activeForeshadowing.slice(0, 4);
       } else if (snapshot.outlineRegistry.revealTopics.length > 6) {
         snapshot.outlineRegistry.revealTopics =
           snapshot.outlineRegistry.revealTopics.slice(-6);
@@ -1574,11 +1591,6 @@ export class ContextCompiler {
           snapshot.currentVolumePlan.timeSpanBudget.rationale =
             snapshot.currentVolumePlan.timeSpanBudget.rationale?.slice(0, 72);
         }
-        snapshot.currentVolumePlan.milestoneDeltas =
-          snapshot.currentVolumePlan.milestoneDeltas?.map((delta) => ({
-            ...delta,
-            costOrTrigger: (delta.costOrTrigger ?? "").slice(0, 60),
-          }));
         snapshot.currentVolumePlan.entryPredicates =
           snapshot.currentVolumePlan.entryPredicates?.map((assertion) => ({
             ...assertion,
@@ -1612,21 +1624,39 @@ export class ContextCompiler {
         snapshot.activePhase.title = snapshot.activePhase.title.slice(0, 40);
         snapshot.activePhase.thematicGoal = snapshot.activePhase.thematicGoal.slice(0, 100);
         snapshot.activePhase.scaleLimitNote = snapshot.activePhase.scaleLimitNote.slice(0, 100);
-      } else if (snapshot.activeStages.length > 2) {
-        snapshot.activeStages = snapshot.activeStages.slice(0, 2);
+      } else if (snapshot.activeStages.length > 4) {
+        snapshot.activeStages = snapshot.activeStages.slice(0, 4);
       } else if (snapshot.activeEntities.length > 4) {
         snapshot.activeEntities = snapshot.activeEntities.slice(0, 4);
       } else if ((snapshot.lastArcReconciliation?.predicateResults.length ?? 0) > 2) {
         snapshot.lastArcReconciliation!.predicateResults =
           snapshot.lastArcReconciliation!.predicateResults.slice(0, 2);
-      } else if (snapshot.confirmedRevealKeys.length > 2) {
-        snapshot.confirmedRevealKeys = snapshot.confirmedRevealKeys.slice(-2);
-      } else if (snapshot.outlineRegistry.revealTopics.length > 2) {
+      } else if (snapshot.confirmedRevealKeys.length > 4) {
+        snapshot.confirmedRevealKeys = snapshot.confirmedRevealKeys.slice(-4);
+      } else if (snapshot.outlineRegistry.revealTopics.length > 4) {
         snapshot.outlineRegistry.revealTopics =
-          snapshot.outlineRegistry.revealTopics.slice(-2);
-      } else if (snapshot.outlineRegistry.setpieces.length > 2) {
+          snapshot.outlineRegistry.revealTopics.slice(-4);
+      } else if (snapshot.outlineRegistry.setpieces.length > 4) {
         snapshot.outlineRegistry.setpieces =
-          snapshot.outlineRegistry.setpieces.slice(-2);
+          snapshot.outlineRegistry.setpieces.slice(-4);
+      } else if (snapshot.currentFactSnapshots.length > 6) {
+        snapshot.currentFactSnapshots = snapshot.currentFactSnapshots.slice(0, 6);
+      } else if (
+        snapshot.remainingVolumeMilestones.some(
+          (delta) => (delta.costOrTrigger?.length ?? 0) > 40,
+        )
+      ) {
+        snapshot.remainingVolumeMilestones = snapshot.remainingVolumeMilestones.map((delta) => ({
+          ...delta,
+          costOrTrigger: (delta.costOrTrigger ?? "").slice(0, 40),
+        }));
+      } else if (
+        snapshot.carryoverDeltas.some((delta) => (delta.costOrTrigger?.length ?? 0) > 40)
+      ) {
+        snapshot.carryoverDeltas = snapshot.carryoverDeltas.map((delta) => ({
+          ...delta,
+          costOrTrigger: (delta.costOrTrigger ?? "").slice(0, 40),
+        }));
       } else {
         break;
       }

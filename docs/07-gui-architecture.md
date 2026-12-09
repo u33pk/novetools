@@ -65,7 +65,7 @@
 2. **`脑洞与变轨 (Blueprint)`**：开书立项孵化（`Genesis`）与中途改纲/脑洞冲突排雷（`Amendment`）。
 3. **`记忆与设定集 (Codex)`**：带“章节时光机滑块（`atChapter: 1..N`）”的五层记忆库、伏笔账本、时序人物关系、战力/尺度防膨胀仪表盘。
 4. **`跨卷休眠室 (Dreaming)`**：跨卷离线记忆蒸馏、`Story Wiki` 重写与过期事实归档审阅。
-5. *(底部锚定)* **`引擎与模型 (Settings)`**：10 大角色（含 `simulatedAuthor` / `writer` / `styleEditor` / `director` 等）的模型供应商、思考等级、API Key、自定义 Header（如 `x-opencode-session`）、Embedding 模型、**System One 决策模型（`decision`，如 OpenCode Go `jev-1.14` / 本地 `laya`）**与采样参数配置。
+5. *(底部锚定)* **`引擎与模型 (Settings)`**：11 大角色（含 `outlinePlanner` / `simulatedAuthor` / `writer` / `styleEditor` / `director` 等）的模型供应商、思考等级、API Key、自定义 Header（如 `x-opencode-session`）、Embedding 模型、**System One 决策模型（`decision`，如 OpenCode Go `jev-1.14` / 本地 `laya`）**与采样参数配置。
 
 ---
 

@@ -117,6 +117,21 @@ host.roleRunner.invoker.onUsage(({ role, modelId, usage, durationMs }) => {
   );
 });
 
+let schemaFailureSeq = 0;
+host.roleRunner.invoker.onSchemaFailure((event) => {
+  schemaFailureSeq += 1;
+  const failDir = resolve(BENCH_DIR, "schema-failures");
+  mkdirSync(failDir, { recursive: true });
+  const filePath = resolve(
+    failDir,
+    `${String(schemaFailureSeq).padStart(3, "0")}_${event.role}_attempt${event.attempt}.json`,
+  );
+  writeFileSync(filePath, JSON.stringify(event, null, 2), "utf8");
+  log(
+    `[SCHEMA-FAIL #${schemaFailureSeq}] ${event.role} attempt ${event.attempt}/${event.maxAttempts} -> ${filePath} | ${event.errorMessage.slice(0, 180)}`,
+  );
+});
+
 const telemetry = {
   startedAt: new Date().toISOString(),
   targetChapters: TARGET_CHAPTERS,
@@ -223,10 +238,13 @@ function projectChapterFromCard(card, volumeNumber) {
     plannedDeltaId: d.id,
     dimension: d.dimension,
     ...(d.facetKey ? { facetKey: d.facetKey } : {}),
+    ...(d.trackKey ? { trackKey: d.trackKey } : {}),
     subjectId: d.subjectId,
     ...(d.objectId ? { objectId: d.objectId } : {}),
     fromState: d.fromState,
     toState: d.toState,
+    ...(d.fromStateKey ? { fromStateKey: d.fromStateKey } : {}),
+    ...(d.toStateKey ? { toStateKey: d.toStateKey } : {}),
     irreversibility: d.irreversibility,
     ...(d.fulfillsMilestoneIds?.length
       ? { fulfillsMilestoneIds: d.fulfillsMilestoneIds }
@@ -272,9 +290,29 @@ function projectChapterFromCard(card, volumeNumber) {
         action: "upsert_and_close_previous",
         subjectId: d.subjectId,
         predicate: "knows",
+        ...(d.objectId ? { objectEntityId: d.objectId } : {}),
         value: d.trackKey
           ? { trackKey: d.trackKey, stage: d.toStateKey, label: d.toState }
           : d.toState,
+        evidenceQuote: d.evidenceQuote,
+      });
+      if (d.facetKey) {
+        factTransitions.push({
+          action: "upsert_and_close_previous",
+          subjectId: d.subjectId,
+          predicate: `custom_facet:${d.facetKey}`,
+          ...(d.objectId ? { objectEntityId: d.objectId } : {}),
+          value: d.toStateKey ?? d.toState,
+          evidenceQuote: d.evidenceQuote,
+        });
+      }
+    } else if (d.dimension === "relationship" && d.facetKey) {
+      factTransitions.push({
+        action: "upsert_and_close_previous",
+        subjectId: d.subjectId,
+        predicate: `custom_facet:${d.facetKey}`,
+        ...(d.objectId ? { objectEntityId: d.objectId } : {}),
+        value: d.toStateKey ?? d.toState,
         evidenceQuote: d.evidenceQuote,
       });
     } else if (d.dimension === "vitality") {
@@ -482,6 +520,7 @@ function finalizeArcSummaryAndReconciliation(arc, lastCard) {
       projectedDeltasInArc,
       activeEntities: host.store.listEntities(),
       activeFacts: host.store.listTemporalFacts({ atChapter: arc.chapterRange[1] }),
+      facetRegistry: host.store.getFacetRegistry(),
       latestStoryTime: lastCard?.targetStoryTime,
       timeBudgetHardDrift: timeDrift.severity === "hard_drift",
       reconciledAtChapter: arc.chapterRange[1],
@@ -559,10 +598,12 @@ function finalizeVolumeAndReconcile(volPlan) {
     );
     projectedDeltasInVolume.push(...(projected?.projectedDeltas ?? []));
   }
+  const lastVolStoryTime =
+    lastVolChapter?.storyTime ?? volCards[volCards.length - 1]?.targetStoryTime;
   const lastArc = volArcs[volArcs.length - 1];
   const timeDrift = evaluateTimeBudgetDrift({
     currentChapter: volPlan.chapterRange[1],
-    storyTime: lastVolChapter?.storyTime,
+    storyTime: lastVolStoryTime,
     timeHorizon: host.memory.getAuthorProfile()?.timeHorizon,
     volumePlan: volPlan,
     arcPlan: lastArc,
@@ -575,7 +616,8 @@ function finalizeVolumeAndReconcile(volPlan) {
       projectedDeltasInVolume,
       activeEntities: allEntities,
       activeFacts: host.store.listTemporalFacts({ atChapter: volPlan.chapterRange[1] }),
-      latestStoryTime: lastVolChapter?.storyTime,
+      facetRegistry: host.store.getFacetRegistry(),
+      latestStoryTime: lastVolStoryTime,
       timeBudgetHardDrift: timeDrift.severity === "hard_drift",
       reconciledAtChapter: volPlan.chapterRange[1],
     }),
@@ -697,11 +739,33 @@ async function main() {
     const nextCh = latest + 1;
     const activeIdx = host.memory.getActiveIndex(latest);
 
+    if (activeIdx.needsVolumeReconciliation) {
+      const vols = host.memory.getVolumePlans();
+      const completedVol = vols[vols.length - 1];
+      if (!completedVol) throw new Error("找不到已完成卷");
+      const existingReport = host.store
+        .getVolumeReconciliations()
+        .find((r) => r.volumeNumber === completedVol.volumeNumber);
+      if (!existingReport) {
+        finalizeVolumeAndReconcile(completedVol);
+        continue;
+      }
+      throw new Error(
+        `第 ${completedVol.volumeNumber} 卷卷级对账未通过（status=${existingReport.status}, missedDeltas=${existingReport.missedDeltaIds.length}, missedMilestones=${existingReport.missedMilestoneIds.length}），禁止换卷`,
+      );
+    }
+
     if (activeIdx.needsNextVolumeGenesis) {
       const vols = host.memory.getVolumePlans();
       const completedVol = vols[vols.length - 1];
       if (!completedVol) throw new Error("找不到已完成卷");
-      finalizeVolumeAndReconcile(completedVol);
+      if (
+        !host.store
+          .getVolumeReconciliations()
+          .some((r) => r.volumeNumber === completedVol.volumeNumber)
+      ) {
+        finalizeVolumeAndReconcile(completedVol);
+      }
 
       const vStart = Date.now();
       const existingInterVolBp = host.blueprint.getActiveRun();
@@ -856,6 +920,12 @@ async function main() {
       .find((a) => a.arcId === card.arcId);
     if (matchedArc && nextCh === matchedArc.chapterRange[1]) {
       finalizeArcSummaryAndReconciliation(matchedArc, card);
+    }
+    const matchedVol = host.memory
+      .getVolumePlans()
+      .find((v) => v.volumeNumber === activeIdx.currentVolume);
+    if (matchedVol && nextCh === matchedVol.chapterRange[1]) {
+      finalizeVolumeAndReconcile(matchedVol);
     }
   }
 

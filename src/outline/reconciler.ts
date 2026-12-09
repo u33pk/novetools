@@ -2,6 +2,7 @@ import type {
   ArcPlan,
   ArcReconciliationReport,
   EntityRecord,
+  FacetDefinition,
   ObservedStateDelta,
   ProjectedStateDelta,
   StateDeltaSpec,
@@ -12,23 +13,43 @@ import type {
   VolumeReconciliationReport,
 } from "../domain/index.js";
 
+function normalizePredicateOp(op: string | undefined): StatePredicateAssertion["op"] {
+  const raw = (op ?? "eq").trim().toLowerCase();
+  if (raw === "equals" || raw === "=" || raw === "==") return "eq";
+  if (raw === "not_equals" || raw === "!=" || raw === "<>") return "neq";
+  if (raw === "gte" || raw === ">=") return "gte";
+  if (raw === "lte" || raw === "<=") return "lte";
+  if (raw === "in") return "in";
+  if (raw === "exists") return "exists";
+  return "eq";
+}
+
+function resolveExpectedPredicateValue(assertion: StatePredicateAssertion): unknown {
+  if (assertion.expectedValue !== undefined) return assertion.expectedValue;
+  const legacy = assertion as unknown as { value?: unknown; objectValue?: unknown };
+  if (legacy.value !== undefined) return legacy.value;
+  if (legacy.objectValue !== undefined) return legacy.objectValue;
+  return undefined;
+}
+
 export function evaluateSinglePredicate(
   assertion: StatePredicateAssertion,
   entitiesById: Map<string, EntityRecord>,
   activeFacts: TemporalFactRecord[],
 ): { passed: boolean; actualSummary: string } {
+  const op = normalizePredicateOp(assertion.op);
+  const expected = resolveExpectedPredicateValue(assertion);
   const entity = entitiesById.get(assertion.subjectId);
   if (assertion.predicate === "lifecycle") {
     const actual = entity?.lifecycle ?? "missing";
-    const expected = assertion.expectedValue;
     const passed =
-      assertion.op === "eq"
+      op === "eq"
         ? actual === expected
-        : assertion.op === "neq"
+        : op === "neq"
           ? actual !== expected
-          : assertion.op === "in" && Array.isArray(expected)
+          : op === "in" && Array.isArray(expected)
             ? expected.includes(actual)
-            : assertion.op === "exists"
+            : op === "exists"
               ? Boolean(entity)
               : false;
     return {
@@ -37,13 +58,18 @@ export function evaluateSinglePredicate(
     };
   }
 
+  const legacyFacetKey = (assertion as unknown as { facetKey?: string }).facetKey?.trim();
+  const effectivePredicate =
+    String(assertion.predicate) === "facet" && legacyFacetKey
+      ? `custom_facet:${legacyFacetKey}`
+      : assertion.predicate;
   const matchingFacts = activeFacts.filter(
     (f) =>
       f.subjectId === assertion.subjectId &&
-      f.predicate === assertion.predicate &&
+      f.predicate === effectivePredicate &&
       (!assertion.objectEntityId || f.objectEntityId === assertion.objectEntityId),
   );
-  if (assertion.op === "exists") {
+  if (op === "exists") {
     return {
       passed: matchingFacts.length > 0,
       actualSummary:
@@ -52,60 +78,240 @@ export function evaluateSinglePredicate(
           : "none",
     };
   }
-  const latest = matchingFacts[matchingFacts.length - 1];
-  if (!latest) {
+  if (matchingFacts.length === 0) {
     return {
-      passed: assertion.op === "neq",
+      passed: op === "neq",
       actualSummary: "missing",
     };
   }
-  const actual = latest.value;
-  const expected = assertion.expectedValue;
-  let passed = false;
-  switch (assertion.op) {
-    case "eq":
-      passed = JSON.stringify(actual) === JSON.stringify(expected);
-      break;
-    case "neq":
-      passed = JSON.stringify(actual) !== JSON.stringify(expected);
-      break;
-    case "gte":
-      passed =
-        typeof actual === "number" &&
-        typeof expected === "number" &&
-        actual >= expected;
-      break;
-    case "lte":
-      passed =
-        typeof actual === "number" &&
-        typeof expected === "number" &&
-        actual <= expected;
-      break;
-    case "in":
-      passed =
-        Array.isArray(expected) &&
-        expected.some((v) => JSON.stringify(v) === JSON.stringify(actual));
-      break;
+  // When objectEntityId is omitted on a multi-target predicate (e.g., custom_facet:trust across
+  // multiple characters), evaluate the latest active fact per distinct objectEntityId.
+  const latestByObject = new Map<string, TemporalFactRecord>();
+  for (const fact of matchingFacts) {
+    latestByObject.set(fact.objectEntityId ?? "__none__", fact);
   }
+  const candidates = assertion.objectEntityId
+    ? [matchingFacts[matchingFacts.length - 1]!]
+    : Array.from(latestByObject.values());
+
+  const matchesValue = (actual: unknown): boolean => {
+    const unwrapStageOrLabel = (v: unknown): string[] => {
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        const obj = v as Record<string, unknown>;
+        return [obj.stage, obj.label].filter((x): x is string => typeof x === "string");
+      }
+      return [];
+    };
+    switch (op) {
+      case "eq":
+        if (JSON.stringify(actual) === JSON.stringify(expected)) return true;
+        if (typeof expected === "string") {
+          return unwrapStageOrLabel(actual).includes(expected);
+        }
+        return false;
+      case "neq":
+        if (JSON.stringify(actual) === JSON.stringify(expected)) return false;
+        if (typeof expected === "string" && unwrapStageOrLabel(actual).includes(expected)) {
+          return false;
+        }
+        return true;
+      case "gte":
+        return (
+          typeof actual === "number" &&
+          typeof expected === "number" &&
+          actual >= expected
+        );
+      case "lte":
+        return (
+          typeof actual === "number" &&
+          typeof expected === "number" &&
+          actual <= expected
+        );
+      case "in":
+        return (
+          Array.isArray(expected) &&
+          expected.some((v) => JSON.stringify(v) === JSON.stringify(actual))
+        );
+      default:
+        return false;
+    }
+  };
+  const matchedCandidate = candidates.find((c) => matchesValue(c.value));
+  const passed =
+    op === "neq"
+      ? candidates.every((c) => matchesValue(c.value))
+      : Boolean(matchedCandidate);
+  const displayFact = matchedCandidate ?? candidates[candidates.length - 1]!;
   return {
     passed,
-    actualSummary: `${assertion.predicate}=${JSON.stringify(actual)}`,
+    actualSummary: `${assertion.predicate}=${JSON.stringify(displayFact.value)}`,
   };
+}
+
+const ACQUAINTANCE_RANK: Record<string, number> = {
+  unmet: 0,
+  acquainted: 1,
+  identified: 2,
+};
+
+const KNOWLEDGE_RANK: Record<string, number> = {
+  unknown: 0,
+  aware: 1,
+  suspected: 2,
+  believed: 3,
+  confirmed: 4,
+};
+
+function unwrapColonStateToken(raw: string | undefined): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return "";
+  if (trimmed.includes(":")) {
+    const tail = trimmed.split(":").pop()?.trim();
+    if (tail) return tail;
+  }
+  return trimmed;
+}
+
+function pickCanonicalStage(
+  candidates: Array<string | undefined>,
+  validSet: ReadonlySet<string>,
+): string | undefined {
+  for (const raw of candidates) {
+    const trimmed = raw?.trim().toLowerCase();
+    if (!trimmed) continue;
+    if (validSet.has(trimmed)) return trimmed;
+    const colonTail = trimmed.includes(":") ? trimmed.split(":").pop()?.trim() : undefined;
+    if (colonTail && validSet.has(colonTail)) return colonTail;
+    const underTail = trimmed.includes("_") ? trimmed.split("_").pop()?.trim() : undefined;
+    if (underTail && validSet.has(underTail)) return underTail;
+  }
+  return undefined;
+}
+
+const ACQUAINTANCE_SET = new Set(Object.keys(ACQUAINTANCE_RANK));
+const KNOWLEDGE_SET = new Set([...Object.keys(KNOWLEDGE_RANK), "refuted"]);
+
+function isDeltaTargetStateFulfilled(
+  spec: StateDeltaSpec,
+  obs: ObservedStateDelta,
+  facetsByKey?: Map<string, FacetDefinition>,
+): boolean {
+  if (obs.toState === spec.toState) return true;
+  if (spec.dimension === "relationship" && spec.facetKey === "acquaintance") {
+    const specStage = pickCanonicalStage([spec.toStateKey, spec.toState], ACQUAINTANCE_SET);
+    const obsStage = pickCanonicalStage([obs.toStateKey, obs.toState], ACQUAINTANCE_SET);
+    if (specStage && obsStage) {
+      return ACQUAINTANCE_RANK[obsStage]! >= ACQUAINTANCE_RANK[specStage]!;
+    }
+  }
+  if (spec.dimension === "knowledge") {
+    const specStage = pickCanonicalStage([spec.toStateKey, spec.toState], KNOWLEDGE_SET);
+    const obsStage = pickCanonicalStage([obs.toStateKey, obs.toState], KNOWLEDGE_SET);
+    if (specStage && obsStage) {
+      if (specStage === obsStage) return true;
+      if (specStage !== "refuted" && obsStage !== "refuted") {
+        return KNOWLEDGE_RANK[obsStage]! >= KNOWLEDGE_RANK[specStage]!;
+      }
+    }
+  }
+  const specRawKey = (spec.toStateKey ?? spec.toState)?.trim();
+  const obsRawKey = (obs.toStateKey ?? obs.toState)?.trim();
+  const specKey = unwrapColonStateToken(specRawKey);
+  const obsKey = unwrapColonStateToken(obsRawKey);
+  if (!specKey || !obsKey) return false;
+  if (
+    (spec.toStateKey !== undefined || obs.toStateKey !== undefined) &&
+    (obsKey === specKey || obsKey.toLowerCase() === specKey.toLowerCase())
+  ) {
+    return true;
+  }
+  if (spec.facetKey && facetsByKey) {
+    const facet = facetsByKey.get(spec.facetKey);
+    if (facet?.valueType === "ordered_enum" && facet.orderedValues?.length) {
+      const findOrderedIdx = (cands: Array<string | undefined>): number => {
+        for (const raw of cands) {
+          const t = unwrapColonStateToken(raw);
+          const idx = facet.orderedValues!.indexOf(t);
+          if (idx >= 0) return idx;
+        }
+        return -1;
+      };
+      const specIdx = findOrderedIdx([spec.toStateKey, spec.toState]);
+      const obsIdx = findOrderedIdx([obs.toStateKey, obs.toState]);
+      if (specIdx >= 0 && obsIdx >= 0 && obsIdx >= specIdx) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function normalizeReconcileFacetKey(
+  dimension: StateDeltaSpec["dimension"],
+  facetKey: string | undefined,
+): string | undefined {
+  // Only `facet` and `relationship` use facetKey as a semantic track discriminator;
+  // other core dimensions (knowledge, belief, location, possession, standing, vitality)
+  // are already uniquely keyed by subjectId + dimension + objectId/trackKey.
+  if (dimension !== "facet" && dimension !== "relationship") return undefined;
+  const trimmed = facetKey?.trim();
+  if (!trimmed || trimmed === dimension) return undefined;
+  return trimmed;
 }
 
 export function isObservedDeltaFulfilled(
   spec: StateDeltaSpec,
   observedDeltas: ObservedStateDelta[],
+  facetRegistry?: FacetDefinition[],
+  options?: { ignorePlannedDeltaId?: boolean },
 ): boolean {
-  return observedDeltas.some(
-    (obs) =>
-      obs.subjectId === spec.subjectId &&
-      obs.dimension === spec.dimension &&
-      (spec.facetKey === undefined || obs.facetKey === spec.facetKey) &&
-      (spec.objectId === undefined || obs.objectId === spec.objectId) &&
-      obs.toState === spec.toState &&
-      (obs.plannedDeltaId === spec.id || !obs.plannedDeltaId),
-  );
+  const facetsByKey = facetRegistry?.length
+    ? new Map(facetRegistry.map((f) => [f.facetKey, f] as const))
+    : undefined;
+  const specFacet = normalizeReconcileFacetKey(spec.dimension, spec.facetKey);
+  const isClosedEnumSpec =
+    (spec.dimension === "relationship" && spec.facetKey === "acquaintance") ||
+    spec.dimension === "knowledge" ||
+    Boolean(
+      specFacet &&
+        facetsByKey?.get(specFacet)?.valueType === "ordered_enum" &&
+        facetsByKey.get(specFacet)?.orderedValues?.length,
+    );
+  return observedDeltas.some((obs) => {
+    if (obs.subjectId !== spec.subjectId || obs.dimension !== spec.dimension) {
+      return false;
+    }
+    if (
+      specFacet !== undefined &&
+      normalizeReconcileFacetKey(obs.dimension, obs.facetKey) !== specFacet
+    ) {
+      return false;
+    }
+    if (spec.objectId !== undefined && obs.objectId !== spec.objectId) {
+      return false;
+    }
+    if (
+      !options?.ignorePlannedDeltaId &&
+      obs.plannedDeltaId &&
+      obs.plannedDeltaId !== spec.id
+    ) {
+      return false;
+    }
+    if (isDeltaTargetStateFulfilled(spec, obs, facetsByKey)) {
+      return true;
+    }
+    // For open free-text dimensions (possession/standing/vitality/location/belief without a
+    // closed enum), an explicit plannedDeltaId binding on a validated chapter card counts as
+    // fulfilled even if the Patcher refined the Chinese prose wording of `toState`.
+    if (
+      !isClosedEnumSpec &&
+      obs.plannedDeltaId === spec.id &&
+      obs.toState.trim().length > 0
+    ) {
+      return true;
+    }
+    return false;
+  });
 }
 
 /**
@@ -119,6 +325,7 @@ export function reconcileArcOutcome(input: {
   projectedDeltasInArc?: ProjectedStateDelta[];
   activeEntities: EntityRecord[];
   activeFacts: TemporalFactRecord[];
+  facetRegistry?: FacetDefinition[];
   latestStoryTime?: StoryTimeCoordinate;
   timeBudgetHardDrift?: boolean;
   reconciledAtChapter: number;
@@ -133,6 +340,7 @@ export function reconcileArcOutcome(input: {
     const completed = isObservedDeltaFulfilled(
       spec,
       deltas,
+      input.facetRegistry,
     );
     if (completed) {
       completedDeltaIds.push(spec.id);
@@ -212,20 +420,31 @@ export function reconcileVolumeOutcome(input: {
   projectedDeltasInVolume?: ProjectedStateDelta[];
   activeEntities: EntityRecord[];
   activeFacts: TemporalFactRecord[];
+  facetRegistry?: FacetDefinition[];
   latestStoryTime?: StoryTimeCoordinate;
   timeBudgetHardDrift?: boolean;
   reconciledAtChapter: number;
 }): VolumeReconciliationReport {
   const deltas = input.observedDeltasInVolume ?? input.projectedDeltasInVolume ?? [];
-  const requiredDeltas = input.arcs.flatMap((arc) => arc.requiredDeltas ?? []);
+  const dedupedRequiredById = new Map<string, StateDeltaSpec>();
+  for (const arc of input.arcs) {
+    for (const spec of arc.requiredDeltas ?? []) {
+      dedupedRequiredById.set(spec.id, spec);
+    }
+  }
+  const requiredDeltas = Array.from(dedupedRequiredById.values());
   const completedDeltaIds: string[] = [];
   const missedDeltaIds: string[] = [];
+  const missedHardDeltaIds: string[] = [];
   const carryoverDeltas: StateDeltaSpec[] = [];
   for (const spec of requiredDeltas) {
-    if (isObservedDeltaFulfilled(spec, deltas)) {
+    if (isObservedDeltaFulfilled(spec, deltas, input.facetRegistry)) {
       completedDeltaIds.push(spec.id);
     } else {
       missedDeltaIds.push(spec.id);
+      if (spec.irreversibility !== "elastic") {
+        missedHardDeltaIds.push(spec.id);
+      }
       carryoverDeltas.push(spec);
     }
   }
@@ -238,12 +457,17 @@ export function reconcileVolumeOutcome(input: {
     );
     const fulfilled =
       linkedDeltas.some((delta) =>
-        isObservedDeltaFulfilled(delta, deltas),
+        isObservedDeltaFulfilled(delta, deltas, input.facetRegistry),
       ) ||
+      isObservedDeltaFulfilled(milestone, deltas, input.facetRegistry, {
+        ignorePlannedDeltaId: true,
+      }) ||
       deltas.some(
         (obs) =>
           obs.fulfillsMilestoneIds?.includes(milestone.id) &&
-          isObservedDeltaFulfilled(milestone, [obs]),
+          isObservedDeltaFulfilled(milestone, [obs], input.facetRegistry, {
+            ignorePlannedDeltaId: true,
+          }),
       );
     if (fulfilled) {
       fulfilledMilestoneIds.push(milestone.id);
@@ -276,8 +500,11 @@ export function reconcileVolumeOutcome(input: {
     expectedEndDay !== undefined && actualDay !== undefined
       ? actualDay - expectedEndDay
       : 0;
+  const hardRequiredCount = requiredDeltas.filter(
+    (d) => d.irreversibility !== "elastic",
+  ).length;
   const missRatio =
-    requiredDeltas.length > 0 ? missedDeltaIds.length / requiredDeltas.length : 0;
+    hardRequiredCount > 0 ? missedHardDeltaIds.length / hardRequiredCount : 0;
   const failedPredicates = predicateResults.filter((result) => !result.passed).length;
   let status: VolumeReconciliationReport["status"] = "reconciled";
   if (
@@ -287,7 +514,7 @@ export function reconcileVolumeOutcome(input: {
   ) {
     status = "drift_escalated";
   } else if (
-    missedDeltaIds.length > 0 ||
+    missedHardDeltaIds.length > 0 ||
     missedMilestoneIds.length > 0 ||
     failedPredicates > 0
   ) {

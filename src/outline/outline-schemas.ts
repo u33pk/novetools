@@ -123,13 +123,13 @@ const stateDeltaSchema = obj(
     facetKey: opt(str()),
     subjectId: str({ minLength: 1 }),
     objectId: opt(str()),
-    fromState: str({ minLength: 1 }),
+    fromState: opt(str()),
     toState: str({ minLength: 1 }),
     irreversibility: deltaIrreversibilitySchema,
     costOrTrigger: str({ minLength: 1 }),
-    trackKey: str({ minLength: 1 }),
-    fromStateKey: str({ minLength: 1 }),
-    toStateKey: str({ minLength: 1 }),
+    trackKey: opt(str()),
+    fromStateKey: opt(str()),
+    toStateKey: opt(str()),
     causedByEventKeys: opt(arr(str({ minLength: 1 }), { minItems: 1 })),
     source: opt(str()),
     fulfillsMilestoneIds: opt(arr(str({ minLength: 1 }))),
@@ -323,6 +323,7 @@ const chapterOutlineCardSchema = obj(
     setpieceKey: opt(str()),
     revealTopicKey: opt(str()),
     keyEventKey: opt(str()),
+    keyEventBeatNote: opt(str()),
     planningEvents: opt(arr(planningEventSchema)),
     revealUpdates: opt(arr(revealProgressUpdateSchema)),
     actorDecisions: opt(arr(actorDecisionSchema)),
@@ -491,8 +492,8 @@ export const nextVolumeBlueprintOutputSchema = obj(
           title: str({ minLength: 1 }),
           chapterRange: arr(int({ minimum: 1 }), { minItems: 2, maxItems: 2 }),
           coreProblem: str({ minLength: 1 }),
-          expectedPayoffForeshadowingIds: arr(str()),
-          expectedPlantForeshadowingTitles: arr(str()),
+          expectedPayoffForeshadowingIds: opt(arr(str())),
+          expectedPlantForeshadowingTitles: opt(arr(str())),
           exitGoal: str({ minLength: 1 }),
           requiredDeltas: arr(stateDeltaSchema, { minItems: 3 }),
           entryPredicates: opt(arr(statePredicateAssertionSchema)),
@@ -603,39 +604,32 @@ function normalizeDeltaAliases(raw: unknown): unknown {
     ["fromStateKey", ["fromStateKey", "fromStateId", "fromStateEnum"]],
     ["toStateKey", ["toStateKey", "toStateId", "toStateEnum"]],
     ["causedByEventKeys", ["causedByEventKeys", "causeEventKeys", "eventKeys"]],
-    ["costOrTrigger", ["costOrTrigger", "trigger", "cause", "reason", "cost", "triggerOrCost", "causeOrCost", "triggerEvent"]],
+    ["costOrTrigger", ["costOrTrigger", "trigger", "cause", "reason", "triggerOrCost"]],
   ];
   for (const [canonical, keys] of mappings) {
     const value = alias(delta, keys);
     if (value !== undefined) delta[canonical] = value;
   }
-  delta.trackKey ??= delta.facetKey ?? delta.objectId ?? delta.dimension;
-  delta.fromStateKey ??= delta.fromState;
-  delta.toStateKey ??= delta.toState;
-  delta.fromState ??= delta.fromStateKey;
-  delta.toState ??= delta.toStateKey;
-  delta.causedByEventKeys = stringArray(delta.causedByEventKeys);
+  if (delta.causedByEventKeys !== undefined) {
+    delta.causedByEventKeys = stringArray(delta.causedByEventKeys);
+  }
   delta.dimension = enumValue(delta.dimension);
   delta.irreversibility = enumValue(delta.irreversibility);
-  if (!delta.irreversibility) {
-    const dimension = String(delta.dimension ?? "");
-    delta.irreversibility =
-      dimension === "knowledge"
-        ? "info_shift"
-        : dimension === "standing" || dimension === "vitality"
-          ? "irreversible"
-          : dimension === "relationship" && delta.facetKey === "acquaintance"
-            ? "irreversible"
-            : "elastic";
-  }
   if (
     typeof delta.facetKey === "string" &&
     delta.facetKey.trim().toLowerCase() === String(delta.dimension)
   ) {
     delete delta.facetKey;
   }
-  delta.fromStateKey = enumValue(delta.fromStateKey);
-  delta.toStateKey = enumValue(delta.toStateKey);
+  if (delta.fromStateKey !== undefined) {
+    delta.fromStateKey = enumValue(delta.fromStateKey);
+  }
+  if (delta.toStateKey !== undefined) {
+    delta.toStateKey = enumValue(delta.toStateKey);
+  }
+  if (delta.toState === undefined && typeof delta.toStateKey === "string" && delta.toStateKey.trim()) {
+    delta.toState = delta.toStateKey;
+  }
   return delta;
 }
 
@@ -714,8 +708,9 @@ export function normalizeOutlineCardsPayload(
               return event;
             })
           : card.planningEvents;
-        card.revealUpdates = Array.isArray(card.revealUpdates)
-          ? card.revealUpdates.map((rawUpdate) => {
+        const rawReveals = alias(card, ["revealUpdates", "readerRevealUpdates"]);
+        card.revealUpdates = Array.isArray(rawReveals)
+          ? rawReveals.map((rawUpdate) => {
               const update = { ...record(rawUpdate) };
               update.topicKey = alias(update, ["topicKey", "revealTopicKey", "revealTopic", "topic"]);
               update.readerStageAfter = revealStageValue(alias(update, ["readerStageAfter", "readerStage", "revealStageAfter"]));
@@ -856,35 +851,6 @@ export function normalizeOutlineCardsPayload(
         card.endingMode = aliasEnum(enumValue(card.endingMode), endingAliases);
         card.narrativeFraming = aliasEnum(enumValue(card.narrativeFraming), framingAliases);
         card.shockType = aliasEnum(enumValue(card.shockType), shockAliases);
-        card.timeFlowMode ??= "continuous_cluster";
-        card.pacingRole ??= "buildup";
-        card.openingMode ??= "mid_action";
-        card.endingMode ??= "quiet_cut";
-        if (Array.isArray(card.plannedDeltas) && Array.isArray(card.planningEvents)) {
-          const eventByKey = new Map(
-            card.planningEvents.map((rawEvent) => {
-              const event = record(rawEvent);
-              return [String(event.eventKey ?? ""), event] as const;
-            }),
-          );
-          for (const rawDelta of card.plannedDeltas) {
-            const delta = record(rawDelta);
-            if (typeof delta.costOrTrigger === "string" && delta.costOrTrigger.trim()) {
-              continue;
-            }
-            const causeKeys = Array.isArray(delta.causedByEventKeys)
-              ? delta.causedByEventKeys.map(String)
-              : [];
-            const causeEvent = causeKeys
-              .map((key) => eventByKey.get(key))
-              .find((event) => typeof event?.summary === "string" && event.summary.trim());
-            if (causeEvent) {
-              delta.costOrTrigger = String(causeEvent.summary);
-            } else if (typeof card.summary === "string" && card.summary.trim()) {
-              delta.costOrTrigger = card.summary;
-            }
-          }
-        }
         if (card.povConfig) {
           const pov = { ...record(card.povConfig) };
           const rawPovMode = enumValue(pov.povMode);
@@ -975,29 +941,6 @@ export function normalizeOutlineCardsPayload(
       }
     }
   }
-  if (previousCards.length > 0 && Array.isArray(payload.cards)) {
-    const previousByChapter = new Map(
-      previousCards.map((card) => [card.chapterNumber, card] as const),
-    );
-    payload.cards = payload.cards.map((card) => {
-      const previous = previousByChapter.get(Number(record(card).chapterNumber));
-      if (!previous) return card;
-      const merged = { ...previous, ...record(card) };
-      if (previous.povConfig && record(card).povConfig) {
-        merged.povConfig = {
-          ...previous.povConfig,
-          ...record(card.povConfig),
-        };
-      }
-      if (previous.targetStoryTime && record(card).targetStoryTime) {
-        merged.targetStoryTime = {
-          ...previous.targetStoryTime,
-          ...record(card.targetStoryTime),
-        };
-      }
-      return merged;
-    });
-  }
   return payload;
 }
 
@@ -1031,9 +974,41 @@ export function validateArcPlanOutput<T>(
 export function validateNextVolumeOutput<T>(
   raw: unknown,
 ): SchemaValidationResult<T> {
-  const res = nextVolumeValidator.validate(raw);
+  // Pure morphological container unwrap: if the model forgot to close `volumePlan` before
+  // sibling top-level keys (arcPlans / newStageCatalog / newEntities / newForeshadowing / awakenedVaultIds),
+  // hoist those misplaced sibling keys back to the top-level object without fabricating any content.
+  let normalized: unknown = raw;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const top = { ...(raw as Record<string, unknown>) };
+    if (
+      top.volumePlan &&
+      typeof top.volumePlan === "object" &&
+      !Array.isArray(top.volumePlan) &&
+      !Array.isArray(top.arcPlans) &&
+      Array.isArray((top.volumePlan as Record<string, unknown>).arcPlans)
+    ) {
+      const vp = { ...(top.volumePlan as Record<string, unknown>) };
+      const siblingKeys = [
+        "arcPlans",
+        "newStageCatalog",
+        "newEntities",
+        "newForeshadowing",
+        "awakenedVaultIds",
+        "volumeSkillIds",
+      ];
+      for (const k of siblingKeys) {
+        if (top[k] === undefined && vp[k] !== undefined) {
+          top[k] = vp[k];
+          delete vp[k];
+        }
+      }
+      top.volumePlan = vp;
+    }
+    normalized = top;
+  }
+  const res = nextVolumeValidator.validate(normalized);
   if (res.ok) {
     return { ok: true, value: res.value as T };
   }
-  return { ok: false, errors: formatErrors(res.errors) };
+  return { ok: false, errors: formatErrors(res.errors, 12, normalized) };
 }

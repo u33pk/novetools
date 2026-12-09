@@ -58,7 +58,7 @@
 [INIT] (mode: "genesis" | "amendment" | "inter_volume_genesis" | "arc_planning", triggerSource: "author" | "editor" | "escalated_human" | "time_budget_drift" | "arc_reconciliation_drift", interactionMode: "proposal_first" | "autopilot_test" | "guided", baseChapter: 0 | N)
    │
    ├── arc_planning (卷内滚幕) ──► [PLANNING_ARC] ──► [SLOT_GATING] ──► [DRY_RUNNING_OUTLINE] ──► [AUDITING_OUTLINE_SEMANTICS] ──► [COMMITTING_BLUEPRINT] ──► [COMMITTED]
-   │                                      └─ 结构/语义修复总计最多 3 轮，未解决则 [NEEDS_HUMAN]，禁止带病落库
+   │                                      └─ Stage 1 确定性门禁（同会话字段级 Patch <=3 轮，清零 blocker 与不可驳回 warning 后才进 Stage 2）+ Stage 2 独立四靶点语义复核与隔离 Patcher（<=4 轮复核 / 3 轮 Patch），未解决则 [NEEDS_HUMAN]，禁止带病落库
    │
    ├── guided / amendment ───────► [IDEATING] (多轮深度追问 -> AuthorIntentDelta)
    │                                  │
@@ -67,7 +67,7 @@
                                           ├── (重立项 complexityTriage == "writers_room") ──► [WRITERS_ROOM] (<=2轮对抗编剧室：Showrunner + 势力军师 + 盲测侦探 -> TruthBible)
                                           │                                                       │
                                           ▼◄──────────────────────────────────────────────────────┘
-                                      [EXPANDING_LAYERS] (生成 L0~L4 + worldMediumAnchor + TimeHorizon + 三层人物生态 + 批量角色 loadout + StyleDNA + MotifBudget)
+                                      [EXPANDING_LAYERS] (2 轮 ScopedAgentSession：Turn 1 铁律/Facet/实体/种子事实 -> Turn 2 基于真实 ID 展开 Roadmap/卷幕/伏笔，含 worldMediumAnchor + TimeHorizon + 三层人物生态 + 批量角色 loadout + StyleDNA + MotifBudget)
                                           │
                                           ▼
                                       [SLOT_GATING] ★ 确定性 GenesisSlotGate 硬检验（不足自动补全回流）
@@ -76,10 +76,10 @@
                                       [SAMPLING_PROSE] ★ 试写 800~1200 字高光样章 + 风格/SimulatedAuthor 审读校准
                                           │
                                           ▼
-                                      [DRY_RUNNING_OUTLINE] ★ 展开近端幕章卡（含时间跳步/连续簇/节奏波形/视角插叙）+ OutlineDryRunChecker 硬检
+                                      [DRY_RUNNING_OUTLINE] ★ 单幕 ScopedAgentSession（4 章/批）生成轻量章卡 + 宿主状态机自动回填前态与单源派生人物揭示 + Stage 1 确定性门禁（<=3 轮同会话字段级 Patch 清零 blocker 与不可驳回 warning）
                                           │
                                           ▼
-                                      [AUDITING_OUTLINE_SEMANTICS] ★ 语义归一 + 逐章状态投影 + 独立证据审计；未解决 warning 进 NEEDS_HUMAN，override 仅留痕处理当前 warning fingerprint
+                                      [AUDITING_OUTLINE_SEMANTICS] ★ 独立幕末四靶点语义复核（注入宿主编译的世界与知情快照）+ 干净隔离字段级 Patcher（<=4 轮复核 / 3 轮 Patch）；未解决 blocker/warning 进 NEEDS_HUMAN，override 仅留痕处理当前 warning fingerprint（严禁 T-07 严格模式 override）
                                           │
                                           ▼
                                       [CRYSTALLIZING] (编译正式结构化草案)
@@ -134,7 +134,7 @@
 1. **强制失效陈旧单章缓存、跨卷宏观锚定与断点直续**：
    - `amendment` 必须走增量 `SLOT_GATING` 与受影响未来幕的 `DRY_RUNNING_OUTLINE`，禁止跳过门禁直接落库。
    - `inter_volume_genesis` 启动时强制读取并注入 `BookRoadmap.phases` 对应阶段的标题、目标、尺度上限与后续远期卷预留禁区（防跨卷偏题或提前撞车远期卷），展开时实时对齐当前阶段章数/天数预算；若在 `REAUDITING_CANON` 触发 `revise_proposal`，`autopilot_test` 闭环重展并带防死锁兜底；编剧室第 2 轮盲测未收敛时强制补跑终稿盲测复验。
-   - `BlueprintStateMachine.resumeFromDryRun(runId)` 统一支持 `genesis`、`inter_volume_genesis`、`arc_planning` 三类流程从检查点续跑 `DRY_RUNNING_OUTLINE`：先规范化旧字段别名并重验槽位，通过后才继续，避免中断重试浪费上游展开与编剧室成本，也避免旧草案绕过门禁；调用方显式指定 `blueprintDepth: "light" | "writers_room"` 时严格锁定档位不被静默覆盖。
+   - `BlueprintStateMachine.resumeFromDryRun(runId)` 统一支持 `genesis`、`inter_volume_genesis`、`arc_planning` 三类流程从检查点续跑 `DRY_RUNNING_OUTLINE`：先规范化旧字段别名并重验槽位，且仅当已有 `dryRunCards` 与当前 `targetArcs` 章节范围精确一致时复用（`selectPitch` 在 Pre-flight 重展新草案时主动清空陈旧 `dryRunCards / dryRunReport / semanticAudit`），避免旧草案或截断章卡绕过门禁；调用方显式指定 `blueprintDepth: "light" | "writers_room"` 时严格锁定档位不被静默覆盖。
    - `inter_volume_genesis` 必须先取得上卷 `VolumeReconciliationReport(status="reconciled")`，确认全卷 Delta、里程碑、退出谓词和时间预算通过；缺报告、carryover 或 drift 均禁止换卷。Roadmap Phase 优先按新卷起始章范围匹配，不默认 Phase 序号等于卷号。
    - `COMMITTING_BLUEPRINT` 在同一 ACID 事务内，将所有未提交的历史 `chapter_runs`（`status IN ('PLANNING_BEAT', 'COMPILING_CONTEXT', 'DRAFTING', 'AUDITING', 'REVISING', 'PAUSED', 'NEEDS_HUMAN')`）强制标记为 `SUPERSEDED_BY_AMENDMENT`；**同时删除 `chapterNumber >= effectiveFromChapter` 的旧 `outline_chapter_cards` 与 `chapterRange[0] >= effectiveFromChapter` 的旧未来 `arc_plans`**（历史已写完幕只读保护，绝不篡改）。
    - **铁律显式 Diff 保护**：`amendment` 与 `inter_volume_genesis` 严禁整对象静默覆写 `constitution`，仅允许通过经作者/模拟作者批准的 `ConstitutionPatch` 增量合入。

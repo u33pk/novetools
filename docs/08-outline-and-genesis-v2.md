@@ -231,7 +231,7 @@ export interface GenreBeatTemplate {
 2. **动作冷却检查**：同一核心签名动作（如“签协议/对峙打断/逃离现场”）在冷却窗口内不重复出现。
 3. **舞台迁徙检查**：不存在同一舞台连续停留超过 `maxConsecutiveSameStage`（默认 `2` 章）的情况；全 2 幕内使用过的不同舞台 `>= 4` 个。
 4. **题材结构检查**：针对 `romance_v1`，校验双主角互动占比 `>= 60%`、无连续 3 章零情感增量、情绪强度呈波浪分布（有峰有谷）。
-5. **不通过自愈**：若检测到违规，精确输出违规章号与原因，打回 `Director/OutlineGenerator` **局部重排该幕章卡**（最多 3 轮），直至预演全绿才允许进入 `PREFLIGHT_REVIEW` / `COMMITTING_BLUEPRINT`。
+5. **不通过自愈**：若检测到违规，精确输出违规章号与原因并进入有界修复，直至预演与复核通过才允许进入 `PREFLIGHT_REVIEW` / `COMMITTING_BLUEPRINT`（v8.4 起演进为 Stage 1 确定性门禁与 Stage 2 独立语义复核双预算分离 + 白名单字段级 Patch，详见第 12.11 节）。
 
 ---
 
@@ -416,7 +416,7 @@ export interface GenreBeatTemplate {
 
 ## 12. v8 架构升级：500+ 章分形骨架、卷/幕滚动闭环与跨模型硬契约（方案 A）
 
-> **状态：设计定稿 · 待实施（v8.0）**  
+> **状态：已实施并演进至 v8.4（见 12.9 ~ 12.11 节）**
 > **问题背景**：此前 v2~v4.5 大纲引擎按 30 章实测打磨，推至 **500~1000+ 章** 时暴露四类结构性缺口：
 > 1. **规划层级在 16~30 章后断裂**：立项仅产出前 2~4 幕 `ArcPlan`；全库无卷内滚幕生成器（`saveArcPlans` 无调用方），`startNextVolumeGenesis` 未接入 Host/GUI，`BookRoadmap.phases` 与 `VolumePlan` 在运行时无消费者；
 > 2. **滚动排片上下文失明且缺对账闭环**：`ensureRollingOutlineCard` 未注入上幕 `ArcSummary`、近期 `ChapterDigest`、实时 `temporal_facts`、角色 `lifecycle` 及非编剧室伏笔；`ActiveIndex` 误把 `brief.plannedDeltas` 计作已完成；滚动预演失败 2 轮后仍静默落盘；
@@ -606,7 +606,7 @@ export interface ConstitutionPatch {
 
 ### 12.3 真实 Canon 规划上下文包（`PlanningCanonSnapshot`）
 
-废除 `ensureRollingOutlineCard` 仅传“立项静态快照”的做法。新增确定性装配函数 `ContextCompiler.compilePlanningCanonSnapshot(asOfChapter, targetVolumeNumber)`，专供 `ArcPlanner`、`OutlineDryRunner` 与 `inter_volume_genesis` 消费（默认硬上限 `<= 4500 tokens`，按当前相关性、优先级和新鲜度有界编译；最终仍超限则明确阻断，禁止返回超预算快照）：
+废除 `ensureRollingOutlineCard` 仅传“立项静态快照”的做法。新增确定性装配函数 `ContextCompiler.compilePlanningCanonSnapshot(asOfChapter, targetVolumeNumber)`，专供 `ArcPlanner`、`OutlineDryRunner` 与 `inter_volume_genesis` 消费（默认硬上限 `<= 7500 tokens`，仍属严格 $O(1)$ 常数预算，且按当前卷/章窗裁剪 `keyEventPolicies` 并优先剥离冗余 `milestoneDeltas` 与冗长散文、保底保留核心舞台与角色卡；最终仍超限则明确阻断，禁止返回超预算快照）：
 
 1. **宏观灯塔区**：当前 `RoadmapPhase`（主题、阶段里程碑 Delta 完成状态、终局愿景）+ 当前 `VolumePlan`（卷核心矛盾、高潮目标、剩余未完成 `milestoneDeltas`、卷剩余章数与剩余时间预算）。
 2. **近期实况区**：最近 2 幕 `ArcSummaryRecord` + 最近 3~5 章 `ChapterDigestRecord` + 上幕 `ArcReconciliationReport`（重点突出 `carryoverDeltas` 与未通过的 `exitPredicates`）。
@@ -713,7 +713,7 @@ export interface ConstitutionPatch {
 | :---: | :--- | :--- | :--- |
 | **Batch 1 (P0)** | **确定性缺陷清零与持久化安全** | `src/storage/sqlite-store.ts`、`src/storage/commit-coordinator.ts`、`src/outline/arc-sizer.ts`、`src/memory/active-index.ts`、`src/pipeline/chapter-machine.ts`、`src/pipeline/blueprint-machine.ts` | ① `arc_1_1`..`arc_1_15` 排序严格按章号递增；② `ArcSizer` 拆幕后情绪曲线与时间预算连续无复制/无断层；③ 仅 `observedDeltas` 计入已完成；④ 滚动预演失败严格进 `NEEDS_HUMAN` 不脏写章卡；⑤ `amendment` 清理 `>= effCh` 旧卡旧幕且不静默覆盖 `constitution` |
 | **Batch 2 (P0)** | **`pi-schema` 硬契约 + `OutlineRegistry` + `outlinePlanner` 独立角色** | `src/domain/config.ts`、`src/domain/memory.ts`、`src/outline/outline-schemas.ts`（新）、`src/outline/registry.ts`（新）、`src/agents/agent-invoker.ts`、`src/agents/roles/genesis-roles.ts`、`src/app/config-loader.ts` | ① 规划输出 100% 过运行时 Schema 校验；② 废除归一化编造默认值；③ `deltaId / arcId / revealTopicKey / setpieceKey` 由宿主统一签发管理；④ 禁止静默降档；⑤ `opencode-go/deepseek-v4.1-flash` 单模型跑通开书立项全链路 |
-| **Batch 3 (P1)** | **方案 A 分形闭环（`ArcPlanner` + 幕末对账 + `inter_volume_genesis` 全接线 + `DryRunChecker v2`）** | `src/context/compiler.ts`、`src/outline/dry-run-checker.ts`、`src/outline/reconciler.ts`（新）、`src/pipeline/blueprint-machine.ts`、`src/pipeline/chapter-machine.ts`、`src/domain/host.ts`、`src/app/engine-host.ts`、`src/gui/rpc-router.ts` | ① 新增 `arc_planning` 滚幕流与 `PlanningCanonSnapshot`（恒定 `<= 4500 tokens`）；② 幕末自动产出 `ArcReconciliationReport` 并结转 `carryoverDeltas`；③ 卷末自动/可触发 `Dreaming(volume_end) -> inter_volume_genesis`；④ `DryRunChecker v2` 全部 6 项硬结构校验生效 |
+| **Batch 3 (P1)** | **方案 A 分形闭环（`ArcPlanner` + 幕末对账 + `inter_volume_genesis` 全接线 + `DryRunChecker v2`）** | `src/context/compiler.ts`、`src/outline/dry-run-checker.ts`、`src/outline/reconciler.ts`（新）、`src/pipeline/blueprint-machine.ts`、`src/pipeline/chapter-machine.ts`、`src/domain/host.ts`、`src/app/engine-host.ts`、`src/gui/rpc-router.ts` | ① 新增 `arc_planning` 滚幕流与 `PlanningCanonSnapshot`（恒定 O(1) 硬上限，v8.4 校准为默认 `<= 7500 tokens`）；② 幕末自动产出 `ArcReconciliationReport` 并结转 `carryoverDeltas`；③ 卷末自动/可触发 `Dreaming(volume_end) -> inter_volume_genesis`；④ `DryRunChecker v2` 全部 6 项硬结构校验生效 |
 | **Batch 4 (P2)** | **500 章零正文高速骨架压测 + 多模型组合等价性验收** | `scripts/` 压测脚本（使用 `opencode-go/deepseek-v4.1-flash` 跑 500 章骨架模拟 + 抽样多模型组合连写） | ① **500 章离线骨架推演（~6 卷 × ~50 幕，跳过 Writer 正文生成、用确定性桩模拟章提交与状态演化）**：零断层、零亡者复活、零非法枚举、零跨卷时间塌缩、卷间 `LongArcVault` 唤醒率 `100%`、无同构原型连续撞车、`PlanningCanonSnapshot` Token 体量在第 10 章与第 480 章维持同一量级；② **多模型组合回归**：同一输入在 `deepseek-v4.1-flash` 与 `glm-5.3` 规划模型下均达到 100% 硬契约合规与对账一致 |
 
 ---
@@ -767,22 +767,22 @@ export interface ConstitutionPatch {
 
 ---
 
-### 12.11 语义正则退场、状态轨道与提交前验收（v8.3）
+### 12.11 语义正则退场、宿主状态机与提交前验收（v8.4）
 
 本轮不再让自由长句或词表正则承担叙事事实判断。保留 ID/JSON/引文/标点与客观文本统计正则，但题材路由、揭示、生死、关系、动作和道具状态必须来自结构字段或 System One 候选归一；未知模板禁止回退 `romance_v1`，旧自由时间解析仅用于迁移。
 
-规划层级仍保持“全书 Roadmap → 当前卷 → 幕 → 章卡 → Director 分镜”，新增三类按需结构：
+规划层级严格守住“全书 Roadmap → 当前卷 → 幕 → 轻章卡 → Director 分镜”的职责边界，采用**宿主当状态机、模型做编剧**原则：
 
-1. `PlanningEventSpec + trackKey/fromStateKey/toStateKey/causedByEventKeys`：承重事件与状态轨道；知识、相遇历史、动态信任分别核验，幕外事件显式标注来源。同一 `dimension + subjectId + trackKey` 的 Delta 共享唯一 `objectId/facetKey`；后续章漏写目标实体时由宿主确定性继承，避免同一知识轨道被拆成多条。生成与局部修复提示附带按章压缩的“状态轨道全史”，要求从最近终点续写，不得用更早或更含糊的 `fromState` 重播既有揭示。
-2. 读者轨 + 人物轨揭示：同一主题可以在不同人物身上继续知情，但读者已确认的真相不得换词重播。
-3. `actorDecisions + keyEventRealization`：重要行动说明目标、当时知识、选项和约束；关键事件必须给功能因果链，不能只出现目标 Delta 或在触发文字里声明事件名。
+1. **宿主状态机接管前态与轨道主键**：大纲章卡只要求模型声明目标状态增量（`toState / toStateKey`、`costOrTrigger` 与 `trackKey`），前态 `fromState / fromStateKey` 由宿主状态机基于历史章卡与既有 Canon 逐章自动回填并做单调性与合法性校验（严禁模型手工默写前态制造自激链断裂）。`relationship` 强制填写 `objectId + facetKey`（相遇历史 `acquaintance` 与动态信任 `trust` 等严格分轨）；`knowledge/belief` 主键固定为 `(dimension, subjectId, trackKey)`；`facet` 主键固定为 `(subjectId, facetKey)`。
+2. **人物认知单源化 + 读者轨独立防重播**：人物对任何主题的认知进度统一以 `plannedDeltas(dimension="knowledge")` 为唯一权威源，宿主按 `aware→noticed / suspected|believed→interpreted / confirmed→confirmed` 自动派生 `revealTopics[].characterStages`；`revealUpdates` 只管理**读者轨**（`topicKey + readerStageAfter`），彻底消除双写失同步。同一主题可继续在不同人物身上知情，但读者已确认的真相严禁退回公审。
+3. **微观执行留给 Director，大纲期靠独立幕末复核 + 字段级 Patch 兜底**：大纲章卡不再内嵌 `planningEvents` DAG、`actorDecisions` 四选项决策树或 `keyEventRealization` 6 字段外键链，仅保留轻量 `requiresCharacterSim`、`shockType`、`keyEventKey` 与 `keyEventBeatNote`。单幕内生成采用**有界多轮会话（`ScopedAgentSession`）**吃满 Prompt Cache（含开书 `LayerExpander` 2 轮拆解与单幕 4 章/批生成，失败重试自动回滚脏轮次）。
 
-所有 genesis / inter_volume_genesis / arc_planning 候选统一经过 `src/pipeline/outline-candidate-gate.ts`，Lookahead 也复用同一验收：
+所有 genesis / inter_volume_genesis / arc_planning 候选统一经过 `src/pipeline/outline-candidate-gate.ts`，Lookahead 也复用同一验收，且**确定性结构预算与独立语义预算分离**：
 
-`候选归一 → 历史+当前逐章投影 → DryRun 与结构外键 → System One 风险扫描 → 独立六类语义审计 → 有界修复 / NEEDS_HUMAN`
+`候选归一（空池跳过 System One、按 dimension 分池并携带 toState/summary、同幕顺序去重、new_topic 仅在 <0.55 告警） → 宿主状态机回填与纯函数投影（含跨幕 historicalCards 解锁受限舞台与种子事实回填） → 7 大确定性硬校验（专享 ≤3 轮同会话字段级 Patch 清零 blocker 与不可驳回 warning；滚动单章链路 ≤2 轮） → 独立幕末四靶点语义复核（注入宿主编译的世界与知情快照 + 反派档案，严守大纲粒度边界） → 独立干净 Patcher 字段级修复（Blueprint 专享 ≤4 轮复核 / 3 轮 Patch，可见违规章及邻接章完整 JSON 并同步修改 summary/toState/costOrTrigger/stageId，禁止盲修、整章重写或浅合并复活旧字段） / NEEDS_HUMAN`
 
-每次 Dry-Run 的结构与语义修复共享最多 3 次总预算，Lookahead 保持自身总预算；候选 cards hash 变化必须重审，storage 提交层最后校验。人工 override 只针对当前 warning fingerprint 留痕，blocker 不可豁免；T-07 严格模式不允许 override，审计不可用也不放行。
+候选 cards hash 变化必须重审，storage 提交层最后校验。人工 override 只针对当前 warning fingerprint 留痕，blocker 不可豁免；T-07 严格模式不允许 override，审计不可用也不放行。
 
 纯规划压测使用 `OutlineProjectionState` 而非正式章节提交：`plannedDeltas` 只能形成 `projectedDeltas`，不得冒充 `observedDeltas` 或写入 `chapters/chapter_runs/temporal_facts`。projection 同样保存在 SQLite 并带每章 runId，供后续滚幕和对账只读使用；最终报告同时查询正式表，验证 projection 未污染正文 Canon。
 
-开书与跨卷仍预建前两幕，但只让首幕先提交；第二幕在正文执行前通过独立 `arc_planning` 生成，不再把两幕 16 章合并成一次门禁。章卡生成由宿主按最多 4 章小批调用，传递前批结尾与已分配 Delta ID，避免“两幕 16 章 + 全量事件/决策”单次长 JSON 截断。分批只控制输出长度，整幕拼齐后仍统一投影与审计；不得按单批审美选优拼接，也不得借分批增加修复预算。恢复时仅复用语义通过且 hash 一致的候选，`attempts` 按同一 blueprint run 累计，不能从旧断点绕过 warning 或重置为 1。Schema 前仅做明确字段别名、字符串到单元素数组与结构性缺省的确定性归一（`irreversibility` 按 dimension/facet 推导，`costOrTrigger` 取因果事件或本章摘要，缺失的节奏/时间/开场/收尾枚举取中性默认值），未知字段与无法推导的叙事内容仍拒绝；System One 主题归一每次最多 16 个并自动分批，超量不再误报为剧情错误。修复阶段只重排违规章及其必要连续上下文，未违规章卡保留并重新投影后续状态；只有无章号的幕级问题才重排整幕，禁止每轮把整幕全部重写而产生二次漂移。相邻章卡的显式换场且结构时间差大于零，可视为一条行程声明并核对耗时，不要求模型重复补写同一条连接；零耗时换场仍拦截。Delta/揭示可以引用唯一的历史规划事件，重复事件 ID 不能造成错接；关键事件功能链仍须在本章兑现。结构 blocker 仍先行拦截，少数可误报的软 warning（相邻冲突类型、决策知识命名空间、遗留关系链、人物揭示重复）交由独立 auditor 逐条裁决；只有证据证明是有效 callback、不同轨道、合法知识或产生新效果时才记录 `dismissedRuleIds`，其余 warning 继续修复，blocker 与结构缺失一律不得驳回。
+开书与跨卷仍预建前两幕，但只让首幕先提交；第二幕在正文执行前通过独立 `arc_planning` 生成，不再把两幕合并成一次门禁。Schema 前仅做纯形态容错（大小写、空白、单值转数组与明确包装拆包），禁止编造语义兜底（如拿章摘要强填 `costOrTrigger` 或跨轮浅合并复活已删字段），Schema 校验失败时保留诊断 payload 片段便于定位。

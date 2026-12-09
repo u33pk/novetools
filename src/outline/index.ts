@@ -1,5 +1,6 @@
 export * from "./arc-sizer.js";
 export * from "./book-plan-audit.js";
+export * from "./card-patch.js";
 export * from "./choice-requirements.js";
 export * from "./complexity-triage.js";
 export * from "./cooldown-tracker.js";

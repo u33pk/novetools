@@ -69,7 +69,7 @@
 
 | SDK 能力 | 在本系统中的精确用法 |
 | :--- | :--- |
-| `Agent` / `agentLoop` | 每个创作阶段（规划/写作/审校/抽取/Dreaming）各自实例化独立 `Agent`（或 `reset()` 后重用），实现严格上下文隔离。 |
+| `Agent` / `agentLoop` / `ScopedAgentSession` | 每个创作阶段（规划/写作/审校/抽取/Dreaming）各自实例化独立 `Agent`，实现严格跨阶段上下文隔离；单阶段内部需要有序拆步时（如 2 轮 `LayerExpander`、单幕 4 章/批 `OutlineDryRunner` + Stage 1 轻量修复）复用单阶段 `ScopedAgentSession` 吃满局部 Prompt Cache，且每次失败重试前自动回滚 `agent.state.messages` 至轮前检查点，严禁跨章/跨阶段共享历史。 |
 | `SystemMessage.sections` | 利用 `pi-ai` 原生分区补丁能力，清晰隔离 `invariants`（钉死铁律）、`active_index`（活跃目录）、`stage_rules`（当前阶段行为约束）。 |
 | `prepareRequest` | 每次跨章/跨阶段前由 `ContextCompiler` 注入新鲜编译的规范上下文；单阶段多轮内（如 1~2 次查库或局部修订）保持前缀不变以保留局域缓存。 |
 | `transformContext` | 在 `AgentMessage[]` 层对超长工具返回或临时轮次做兜底裁剪与安全保护。 |
