@@ -740,7 +740,7 @@ export class NovelSqliteStore {
         : (this.db
             .prepare("SELECT plan_json FROM arc_plans")
             .all() as Array<{ plan_json: string }>);
-    return rows
+    const parsed = rows
       .map((r) => JSON.parse(r.plan_json) as ArcPlan)
       .sort((a, b) => {
         if (a.volumeNumber !== b.volumeNumber) {
@@ -753,6 +753,27 @@ export class NovelSqliteStore {
         }
         return a.arcId.localeCompare(b.arcId, undefined, { numeric: true });
       });
+    // If an unexecuted pre-sketched ghost arc shares the exact chapterRange of a committed/executed arc
+    // in the same volume, keep only the authoritative executed arc.
+    const byRangeKey = new Map<string, ArcPlan>();
+    for (const arc of parsed) {
+      const key = `${arc.volumeNumber}::${arc.chapterRange?.[0] ?? 0}..${arc.chapterRange?.[1] ?? 0}`;
+      const prev = byRangeKey.get(key);
+      if (!prev) {
+        byRangeKey.set(key, arc);
+        continue;
+      }
+      const prevExecuted =
+        Boolean(prev.reconciliationStatus) && prev.reconciliationStatus !== "pending";
+      const currExecuted =
+        Boolean(arc.reconciliationStatus) && arc.reconciliationStatus !== "pending";
+      if (currExecuted && !prevExecuted) {
+        byRangeKey.set(key, arc);
+      } else if (currExecuted === prevExecuted && (arc.arcOrder ?? 0) >= (prev.arcOrder ?? 0)) {
+        byRangeKey.set(key, arc);
+      }
+    }
+    return Array.from(byRangeKey.values());
   }
 
   // ==========================================================================

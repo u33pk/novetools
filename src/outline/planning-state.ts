@@ -475,11 +475,26 @@ function hydrateAndValidateDelta(
     return;
   }
 
-  // Other dimensions (location / possession / standing / vitality)
+  // Other dimensions (location / possession / standing / vitality):
+  // - `location` is single-valued (a character occupies one place at a time), so always hydrate from previous.
+  // - `possession / standing / vitality` are multi-aspect prose tracks (multiple items, titles, injuries);
+  //   hydrate from previous when omitted or placeholder, but preserve an explicit non-placeholder fromState
+  //   so Patcher edits are never reverted by unrelated earlier deltas on the same broad dimension.
+  const isMultiAspectOpenDim =
+    delta.dimension === "possession" ||
+    delta.dimension === "standing" ||
+    delta.dimension === "vitality";
+  const rawFrom = delta.fromState?.trim() ?? "";
+  const isPlaceholderFrom =
+    !rawFrom || rawFrom.startsWith("变化前(") || rawFrom === "初始状态";
   if (previous) {
-    delta.fromState = previous.toState;
-    delta.fromStateKey = previous.stateKey;
-  } else if (!delta.fromState?.trim()) {
+    if (!isMultiAspectOpenDim || isPlaceholderFrom) {
+      delta.fromState = previous.toState;
+      delta.fromStateKey = previous.stateKey;
+    } else if (!delta.fromStateKey?.trim()) {
+      delta.fromStateKey = previous.stateKey;
+    }
+  } else if (!rawFrom) {
     delta.fromState = `变化前(${delta.dimension})`;
   }
   delta.toStateKey = delta.toStateKey ?? delta.toState;

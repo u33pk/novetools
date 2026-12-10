@@ -786,3 +786,134 @@ export interface ConstitutionPatch {
 纯规划压测使用 `OutlineProjectionState` 而非正式章节提交：`plannedDeltas` 只能形成 `projectedDeltas`，不得冒充 `observedDeltas` 或写入 `chapters/chapter_runs/temporal_facts`。projection 同样保存在 SQLite 并带每章 runId，供后续滚幕和对账只读使用；最终报告同时查询正式表，验证 projection 未污染正文 Canon。
 
 开书与跨卷仍预建前两幕，但只让首幕先提交；第二幕在正文执行前通过独立 `arc_planning` 生成，不再把两幕合并成一次门禁。Schema 前仅做纯形态容错（大小写、空白、单值转数组与明确包装拆包），禁止编造语义兜底（如拿章摘要强填 `costOrTrigger` 或跨轮浅合并复活已删字段），Schema 校验失败时保留诊断 payload 片段便于定位。
+
+---
+
+## 13. 下阶段演进规划：大纲低成本去单调与适度释放（待实现 / 规划中）
+
+> **状态声明**：本节为 **v8.5+ 后续规划设计，当前代码尚未实现**。实施节奏服从全项目优先级：**先完成 300 章 T-07 基线定型与 14B 专用文风渲染闭环（见 `docs/16`），再在大纲层低成本落地本节 P1 方案**。
+
+### 13.1 问题定位：为什么先做“低成本去单调”，而不急做“重型惊喜反转引擎”
+
+在 v8.4 解决长程事实一致性与 O(1) 规划扩展后，跨卷实测（如 T-07 前两卷 96 章）暴露出的次级体验瓶颈不是事实穿帮，而是**结构玩法同构与局部保守化**：
+
+1. **换词不换骨的“冲突引擎单调”**：v8.1 已落地的 `pattern-blacklist.ts` 负责拦截相邻卷高频表层机制词重叠，但模型仅靠替换表层名词（例如卷 1 围绕“票根 / 律堂 / 旧账”查案反证，卷 2 换壳为“三驿 / 比对 / 回执”继续查案反证）即可绕过词面去重，导致连续 10+ 幕重复同一套“发现异常 → 核账取证 → 当堂揭穿”流程。
+2. **门禁与修复的均值回归倾向**：部分节奏/过程类经验约束当前按一票否决执行，叠加多轮以“清零违规”为唯一目标的修补，容易把剧情拉回最稳妥、最可预测的路径。
+3. **阶段优先级取舍**：
+   - **P0（主战场）**：打通“大纲 → 导演 → 白描初稿 → 14B 专用文风渲染 → 审校抽取”成品正文闭环；正文层事实保真与人味未过线前，在大纲层堆砌重型反转系统属于错配投入。
+   - **P1（本节核心，低成本高收益）**：用**零额外 Token 的确定性冲突引擎轮换**先根治跨幕/跨卷玩法单调，并在 300 章基线后通过小范围 A/B 验证大纲适度释放方案。
+   - **P2（按需选配，不做默认全书必跑）**：重型惊喜反转套件（`TwistPlan` + 盲测读者预测器 + 对手独立回合 + 多候选骨架择优）会带来 30%~60% 额外规划开销，且在非悬疑/传统升级题材易诱发“为反转而反转”，定位为后续仅在悬疑/智斗/规则怪谈类 `writers_room` 或对应 Genre Skill 激活时按需挂载的可选能力。
+
+### 13.2 P1-1（零额外 Token）：题材无关“冲突引擎”双层轮换冷却
+
+与现有 `pattern-blacklist.ts` 互补——后者防**表层意象与机制词复读**，本机制防**底层戏剧玩法复读**：
+
+1. **通用结构原语（严禁绑定具体题材词表）**：
+   - 在 `ArcPlan` 新增必填字段 `conflictEngine`（以及 `VolumePlan` 汇总主/副引擎分布），取值限定为题材无关的通用冲突类型枚举：
+     - `investigation`（调查取证 / 线索拼图）
+     - `survival_escape`（求生突围 / 限时脱险）
+     - `trial_competition`（试炼竞逐 / 规则比拼）
+     - `negotiation_politics`（博弈谈判 / 势力合纵）
+     - `infiltration_heist`（潜入夺物 / 暗线奇袭）
+     - `defense_escort`（据守护送 / 危机承压）
+     - `expedition_discovery`（探索开拓 / 未知求解）
+     - `direct_confrontation`（正面硬碰 / 决战破局）
+     - `relational_dilemma`（关系抉择 / 信念撕裂 / 余波休整）
+2. **纯代码确定性冷却门禁**（接入 `ArcPlanner` / `NextVolumeLayerExpander` 的 `SLOT_GATING` 与 `DryRunChecker`，不新增 LLM 调用）：
+   - **幕间冷却**：同一 `conflictEngine` 连续出现不得超过 `2` 幕（`maxConsecutiveSameEngine = 2`，高节奏题材可配 `1`）；
+   - **卷内多样性**：单卷达到 `>= 4` 幕时，至少覆盖 `>= 3` 种不同 `conflictEngine`；新卷的主冲突引擎不得与上一卷主冲突引擎完全一致；
+   - **受挫/代价配额（防一路平推）**：每卷至少包含 `>= 1` 条主角不可逆负面代价或局部受挫变化（通过结构化标签标注，严禁用正则从摘要猜语义），打破“每幕线性大胜”的审美疲劳。
+3. **低成本反套路注入**：在 `ArcPlanner` 输入快照中显式展示“近 3 幕已用 `conflictEngine` 及本幕禁用项”，引导模型在规划第一轮即主动切换舞台玩法，而非等门禁打回再补救。
+
+### 13.3 P1-2（300 章基线后 A/B 验证）：“事实从严、叙事从宽”的适度释放
+
+一致性只依赖于宿主状态机的**事实不变量**，而不依赖于“模型必须边构思边手写重 JSON 记账”。在 300 章结构化基线定型并经作者确认修订对应铁律条款的前提下，分三层重构约束梯度并做单卷 A/B 对照：
+
+| 规则层级 | 涵盖项 | 定位 |
+| :--- | :--- | :--- |
+| **第一层：事实不变量（永不放松）** | 时间单调、亡者不复活、空间连接与发现前置、认知边界、境界/尺度步长、`author_given` 硬约束、铁律层、误导信息不入客观事实、投影与正文 Canon 隔离 | 宿主状态机 + 确定性门禁**一票否决** |
+| **第二层：方向与过程契约（松弛度控制）** | 卷级里程碑、卷出口谓词、幕级非里程碑过程 Delta | 卷末里程碑与出口继续硬校验；非里程碑过程变化按卷内剩余章数计算**松弛度**，余量充足时允许顺延至下幕，松弛度归零或抵卷末再升级硬阻断 |
+| **第三层：节奏与格式经验（窗口化指标）** | 逐章不可逆变化密度、情绪波形、舞台切换频次 | 探索由“逐章一票否决”转为“滑动窗口统计”（如连续 3 章 `>= 2` 条实质变化）+ 每幕允许 `0~1` 个只受第一层不变量约束的自由涌现章（新冒出要素自动入伏笔台账追踪） |
+
+**两步大纲 A/B 实验路径**：
+- 将单幕生成拆为两步对照实验：① **自由叙事大纲（无重 Schema）**专注写清人物欲求、博弈碰撞、意外转折与留白；② **隔离结构化抽取**转成轻量章卡喂入既有宿主状态机与确定性门禁（并与原叙事稿双向对账防漏抽）。
+- 验收对照指标：事实不变量违规数（必须维持 `0`）、Stage 1/2 修补轮次、单幕 Token 成本、冲突引擎多样性与人工盲读趣味度。
+
+### 13.4 P2（按需挂载，非默认必跑）：重型惊喜反转与公平悬疑扩展
+
+待 P0 正文闭环与 P1 低成本去单调验证稳固后，仅面向强悬疑、规则怪谈、多方智斗书目提供可选模块：
+- **结构化 `TwistPlan` 资产**：声明读者错误预期、真实底层真相（隔离进 `TruthBible`，禁入写手窗口）、`>=2~3` 条公平线索及埋设窗、误导点（仅入角色 `belief`）、揭示窗与旧事件重解清单；配合修复白名单亮点锁，防止审计与 Patcher 把精心埋设的反转修平。
+- **隔离盲测读者预测器与对手独立回合**：复用编剧室盲测侦探思路，仅凭读者已见信息预测下幕最可能走向，以 JEV 判定关键转折是否落于预测之外（量化“意料之外”与“事后可推”）；每幕前由反派在自身认知盲区内独立出招，让意外源于多主体意图碰撞而非单一作者硬编。
+
+---
+
+## 14. 下阶段并发架构：幕/卷级投机流水线（Speculative Pipelining）与 Rebase Gate（待实现 / 规划中）
+
+> **状态声明**：本节为 **v8.5+ 并发流水线设计规范，当前代码尚未实现**（现有 `chapter-machine.ts` 仅含早期不完整的 P-2 Lookahead 雏形）。本设计旨在消除长篇连续创作中的幕间与卷间同步等待，同时 100% 守住 `AGENTS.md` 单写者 ACID、投影隔离与可中断铁律。
+
+### 14.1 问题诊断：等待耗时在哪里，现有 Lookahead 为何未生效
+
+正常写书采用“远粗近细 + 滚动滚幕”，开书只需完成首幕（8~10 章章卡）即可开始写第 1 章，并非等全书 300 章大纲建完才动笔。真正造成体验卡顿的是两个同步空窗期：
+- **幕间同步停顿**：每写完 1 幕（8~10 章，正文全链路耗时约 20~40 分钟），进入下一幕首章 `PLANNING_BEAT` 时同步阻塞 `ArcPlanner + 干跑 + 语义复核`（约 10~20 分钟）；
+- **卷间同步停顿**：每写完 1 卷（约 45 章），同步阻塞 `inter_volume_genesis + 冲突重审`（约 20~30 分钟）。
+
+从时间量级看，**下一幕规划耗时完全小于当前幕写作耗时**，具备天然的流水线重叠条件。但检查现有 `src/pipeline/chapter-machine.ts`（`maybeScheduleNextArcLookahead` / `ensureRollingOutlineCard`）发现 3 处结构性卡点导致其实际未生效：
+1. **触发过晚且校验永假**：仅在当前幕倒数第 2 章（`chapterRange[1] - 1`）触发，只剩 1 章缓冲；且消费端校验 `candidate.sourceCommitChapter === chapterNumber - 1`——倒数第 2 章起跑写入 `N-1`，进入下幕首章时 `chapterNumber - 1` 已变为 `N`，导致预演产物每次都被判过期直接丢弃；
+2. **未接入滚动 `ArcPlanner` 与跨卷 `inter_volume_genesis`**：仅对已提前写入 `arc_plans` 的下一幕有效，而 v8 滚动架构下后续幕与后续卷均动态生成；
+3. **`BLUEPRINT_LOCKED` 未分级**：任何活跃 `blueprint_run` 都会全局锁死正文写作，未区分“修改已有设定的 `amendment`”与“仅面向未来区间的只读投机预规划”。
+
+### 14.2 架构总览：写第 `N` 幕 ∥ 投机预规划第 `N+1` 幕 / 下一卷
+
+核心范式借鉴 CPU 投机执行与 Git Rebase：**正文主线继续保持单写者串行写作；后台隔离协程基于“已落盘真实 Canon + 当前幕未写尾章的确定性投影”提前在隔离暂存区跑完下一幕（或下一卷）的全部规划与双阶段审计；等当前幕真实写完后，通过确定性 Rebase Gate 比对实测终态与假设终态再原子转正。**
+
+```text
+正文写作主线（单写者串行提交正式 Canon）：
+  Ch.9 ─▶ Ch.10 ─▶ Ch.11 ─▶ Ch.12 ─▶ ... ─▶ Ch.16（Arc 2 完结 & 幕末对账）
+                       │                            │
+                       │ 进度达 ~40%，后台异步派发   ▼
+                       ▼                    【幕末合入闸门 Rebase Gate】
+后台投机预规划线（隔离 Agent，只写 staging）：  比对 实测 Ch.16 状态 vs 假设投影 Ch.16 状态
+  基线 = 真实 Canon(1..11)                   ├─ Path A 零硬漂移 (~80%) ─▶ 0 秒单事务转正 Arc 3
+       + 内存投影尾段(12..16)                ├─ Path B 轻微漂移 (~15%) ─▶ 1 轮增量 Patch + 复核 (~1~2m)
+  跑 ArcPlanner → Stage1 → Stage2 ──▶ 存 staging  └─ Path C 硬偏离 (<5%) ──▶ 丢弃 staging，同步重滚
+```
+
+**并行粒度与冷启动边界**：
+- **开书冷启动（Ch.1 前）保持串行**：首幕 8~10 章章卡仍须过审后再写第 1 章，避免写废开篇；
+- **严禁单章级并行写正文**：同幕内第 `i+1` 章强依赖第 `i` 章抽出的真实状态、尾句滑窗与余波债务，写作主线内部永远串行；并发严格限定在**幕级/卷级“写当前 ∥ 规未来”**。
+
+### 14.3 触发时机、投机基线与三路 Rebase Gate
+
+1. **触发策略**：
+   - **卷内下一幕投机（`lookahead_arc`）**：当前幕提交至约 **`35% ~ 40%`**（如 8~10 章幕提交第 3~4 章）且尚无下幕候选时后台启动，预留 5~6 章（20~30 分钟）完整掩盖规划耗时；
+   - **跨卷投机（`lookahead_volume`）**：当前卷进入**最后一幕**并完成该幕第 1~2 章提交时后台启动，利用尾幕剩余 5~8 章预建下一卷的 `VolumePlan`、首两幕骨架与首幕章卡。
+2. **投机基线快照与边界锚点（`assumedBoundaryState`）**：
+   - 后台规划器复用 `compilePlanningCanonSnapshot` 与纯函数 `hydrateAndProjectPlanningState`，在内存中以 `Real Canon (1..k)` 接续 `Projected Tail (k+1..M)` 推演出幕末/卷末状态，**绝不写入正式 `chapters / chapter_runs / temporal_facts`**；
+   - 候选产出连同确定性边界指纹 `assumedBoundaryState`（预期终态 `storyTime.day`、本幕/本卷 `requiredDeltas` 与 `milestoneDeltas` 终态、全实体 `lifecycle` 尤其是亡者集合、受限舞台解锁集合）一并写入隔离暂存区 `outline_lookahead_candidates`；
+   - 投机候选**必须完整通过 `outline-candidate-gate`**（Stage 1 确定性门禁 + Stage 2 独立幕末四靶点语义复核），严禁跳过审校。
+3. **幕末/卷末确定性 Rebase Gate（以真实正文为唯一权威）**：
+   当写手真实提交 `Ch.M` 并完成幕末/卷末对账（及卷末 Dreaming）后，进入 `Ch.M+1` 前执行纯代码比对 `diffBoundaryState(actual, assumed)`：
+   - **Path A — 零硬漂移（Exact / Compatible Match）**：核心 Delta 与里程碑按预期兑现、无计划外实体死亡/退场、无时间 `hard_drift`、无受限舞台失步、且候选 `cardsHash` 与 `semanticAudit.passed === true` 均有效 → **直接零等待转正**，在单个 ACID 事务中写入 `arc_plans / volume_plans / outline_chapter_cards / outline_registry`（跨卷路径补跑一次轻量增量 `REAUDITING_CANON`）并清理 staging；
+   - **Path B — 轻微漂移（Minor Drift）**：存在少量结转 `carryoverDeltas`（`<= 2` 条且非核心里程碑缺失）、软阈值内时间偏差（未跨硬预算）或非关键配角微调 → **保留候选骨架**，基于真实 `actual` 重跑宿主状态机投影 + `1` 轮 `OutlineCardPatcher` 增量变基 + Stage 2 语义复核后转正；若 1 轮未清零，自动降级至 Path C；
+   - **Path C — 硬偏离（Hard Drift）**：发生计划外主要角色死亡/退场、核心里程碑或卷级对账未过、时间 `hard_drift`、或中途发生过设定 `amendment` → **直接删除失效 staging 候选**，无缝回退至现有同步 `planNextArcInVolume` / `startNextVolumeGenesis`。
+
+### 14.4 与 `AGENTS.md` 铁律的强约束核对
+
+| 铁律维度 | 约束落地方式 |
+| :--- | :--- |
+| **单写者 ACID（铁律五.1/五.3）** | 后台投机线只写隔离 `outline_lookahead_candidates`，绝不触碰正式表；所有转正写入与单章提交共享单写者串行提交协调器。 |
+| **分级 `BLUEPRINT_LOCKED`（铁律六.5）** | `genesis` 与中途改设定的 `amendment` **继续强制 `BLUEPRINT_LOCKED`** 挂起写手；仅 `lookahead_arc / lookahead_volume` 不阻塞当前幕写作。 |
+| **抢占与可中断（铁律五.2）** | 投机任务持有独立 `AbortController`；一旦作者发起 `amendment`、手动暂停或关闭书籍，立即 `abort()` 并清空在途/已存 staging，杜绝脏数据与僵尸任务。 |
+| **投影隔离与严格门禁（铁律二.4）** | 尾章投影仅限内存/staging，严禁污染正式表；`planningSemanticPolicy.strict` 对投机与 Rebase 路径同等生效，禁止任何绕过 Stage 2 复核或 `cardsHash` 校验的转正。 |
+
+### 14.5 预期代码落点与验收指标
+
+- **模块改造范围**：
+  - `src/domain/memory.ts`：扩展 `OutlineLookaheadCandidateRecord`，承载 `kind ("arc" | "volume")`、`assumedBoundaryState`、`candidateArcPlan`、`candidateVolumeDraft`、增量 `newEntities / newStages / newForeshadowing` 及 `semanticAudit`；
+  - `src/pipeline/blueprint-machine.ts`：新增只写 staging 的 `planNextArcLookahead` / `planNextVolumeLookahead` 与单事务转正方法 `promoteLookaheadCandidate`（含 Path B 增量 Rebase）；
+  - `src/pipeline/chapter-machine.ts`：修复原 L1659/L1699 触发与校验缺陷，接入 40% 幕进度 / 尾幕触发调度与幕末 Rebase Gate；
+  - `src/app/engine-host.ts`：实现分级 `BLUEPRINT_LOCKED` 状态上报与 `amendment` 对在途投机任务的抢占中止。
+- **上线验收红线**：
+  - 开书首幕之后，幕间平均同步等待耗时下降 **`>= 80%`**；
+  - Path A 零等待直接转正命中率 **`>= 75%`**，Path C 作废造成的额外规划 Token 损耗 **`<= 12%`**；
+  - 并发压测下正式 SQLite 表 **0 脏写、0 锁冲突、0 投影泄漏、0 事实漂移**。

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type {
+  ArcPlan,
   AuthorProfile,
   BlueprintRunRecord,
   CanonSnapshotRecord,
@@ -837,6 +838,26 @@ export class CanonCommitCoordinator {
         if (mode !== "genesis" && ap.chapterRange[1] < effCh) {
           // Never mutate already-committed historical arcs
           continue;
+        }
+        if (mode === "arc_planning") {
+          // Prune any superseded unexecuted pre-sketched shadow arc in the same volume overlapping this arc's range
+          const sameVolRows = this.db
+            .prepare("SELECT arc_id, plan_json FROM arc_plans WHERE volume_number = ?")
+            .all(ap.volumeNumber) as Array<{ arc_id: string; plan_json: string }>;
+          for (const row of sameVolRows) {
+            if (row.arc_id === ap.arcId) continue;
+            const existing = JSON.parse(row.plan_json) as ArcPlan;
+            const isUnexecuted =
+              !existing.reconciliationStatus ||
+              existing.reconciliationStatus === "pending";
+            const overlaps =
+              existing.chapterRange &&
+              existing.chapterRange[0] <= ap.chapterRange[1] &&
+              existing.chapterRange[1] >= ap.chapterRange[0];
+            if (isUnexecuted && overlaps) {
+              this.db.prepare("DELETE FROM arc_plans WHERE arc_id = ?").run(row.arc_id);
+            }
+          }
         }
         this.db
           .prepare(

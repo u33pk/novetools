@@ -21,6 +21,7 @@ import type {
   NoveConfig,
   OutlineRegistry,
   PlanningCanonSnapshot,
+  StateDeltaSpec,
   TruthBibleRecord,
   VolumeBalanceSheet,
   VolumePlan,
@@ -35,8 +36,10 @@ import {
   buildSpatialGateOptions,
   checkOutlineDryRun,
   createInitialOutlineRegistry,
+  describeAllocationSpec,
   evaluateBlueprintComplexity,
   evaluateGenesisSlotGate,
+  evaluateInterVolumeTimeSpanScale,
   evaluateVolumePatternOverlap,
   extractVolumeMechanicTerms,
   getGenreBeatTemplate,
@@ -658,6 +661,16 @@ export class BlueprintStateMachine {
               );
             }
           }
+          const matchingPhaseForTime = (existingRoadmap.phases ?? []).find(
+            (ph) => ph.phaseIndex === targetVolNum,
+          );
+          const volumeTimeScale = evaluateInterVolumeTimeSpanScale({
+            volumePlan: expanded.volumePlan,
+            timeHorizon: existingProfile.timeHorizon ?? existingRoadmap.timeHorizon,
+            phaseEstimatedDays: matchingPhaseForTime?.estimatedTimeSpanDays,
+            recommendedTimeSpanDays: balanceSheet.recommendedTimeSpanDays,
+            isFinalVolume: volEnd >= totalTarget,
+          });
           const checks = [
             {
               slotId: "vol_range",
@@ -727,6 +740,12 @@ export class BlueprintStateMachine {
               label: "跨卷破局手段反同构校验（开放式已写黑名单）",
               passed: patternOverlap.passed,
               detail: patternOverlap.detail,
+            },
+            {
+              slotId: "volume_time_budget_scale",
+              label: "新卷时间跨度尺度校验（防长周期塌缩）",
+              passed: volumeTimeScale.passed,
+              detail: volumeTimeScale.detail,
             },
           ];
           const missingSlotIds = checks.filter((c) => !c.passed).map((c) => c.slotId);
@@ -1674,6 +1693,16 @@ export class BlueprintStateMachine {
       run.baseChapter === 0
         ? [...draft.seedFacts, ...this.store.listTemporalFacts({ atChapter: 0 })]
         : this.store.listTemporalFacts({ atChapter: run.baseChapter });
+    const hardAllocationSpecs = new Map<string, StateDeltaSpec>();
+    for (const arc of targetArcs) {
+      for (const d of arc.requiredDeltas ?? []) {
+        if (d.irreversibility !== "elastic") hardAllocationSpecs.set(d.id, d);
+      }
+    }
+    for (const d of options?.planningSnapshot?.carryoverDeltas ?? []) {
+      hardAllocationSpecs.set(d.id, d);
+    }
+    const hardAllocationDeltaIds = new Set(hardAllocationSpecs.keys());
 
     const evaluateDeterministicCandidate = async (
       rawCards: ChapterOutlineCard[],
@@ -1997,11 +2026,36 @@ export class BlueprintStateMachine {
         signal,
         onStream: this.emitStream(run.runId),
       });
+      const hardDeltaHomesBefore = new Map<string, number>();
+      for (const c of state.cards) {
+        for (const d of c.plannedDeltas ?? []) {
+          if (hardAllocationDeltaIds.has(d.id)) hardDeltaHomesBefore.set(d.id, c.chapterNumber);
+        }
+      }
       const applied = applyChapterCardPatches(state.cards, patchRes.patches);
       state = await evaluateDeterministicCandidate(applied.cards);
+      // Pin a concrete chapter hint for hard required/carryover deltas the semantic patch dropped,
+      // so the deterministic cleanse sees the original home card and re-homes the delta (same id).
+      if (hasUndismissibleDeterministicIssues(state.report.violations)) {
+        const stillAllocated = new Set(
+          state.cards.flatMap((c) => (c.plannedDeltas ?? []).map((d) => d.id)),
+        );
+        for (const [deltaId, homeCh] of hardDeltaHomesBefore) {
+          if (stillAllocated.has(deltaId)) continue;
+          const spec = hardAllocationSpecs.get(deltaId);
+          if (!spec) continue;
+          state.report.violations.push({
+            ruleId: "ARC_REQUIRED_DELTA_ALLOCATION",
+            chapterNumber: homeCh,
+            arcId: targetArcs[0]?.arcId,
+            severity: "blocker",
+            message: `语义修复移除/改写了第 ${homeCh} 章原承载的硬性 Delta "${deltaId}"；它仍是本幕必须兑现的变化。请在不重新引入语义问题的前提下，在第 ${homeCh} 章或本幕其他合适章节 upsertDeltas 重新承载（保持同 id，必要时同步修改 summary/costOrTrigger 使其因果成立）：${describeAllocationSpec(spec)}`,
+          });
+        }
+      }
       // If the semantic patch introduced a deterministic flaw, cleanse it cleanly before re-auditing
       if (hasUndismissibleDeterministicIssues(state.report.violations)) {
-        state = await runStage1DeterministicCleanse(state, 2, undefined);
+        state = await runStage1DeterministicCleanse(state, 3, undefined);
       }
       if (hasUndismissibleDeterministicIssues(state.report.violations)) {
         const unresolved = getStage1DeterministicRepairViolations(state.report.violations);
@@ -2559,6 +2613,10 @@ export class BlueprintStateMachine {
       throw new Error(`蓝图流程 ${runId} 缺少 crystallizedDraft。`);
     }
     this.assertSemanticCommitReady(run);
+    this.syncArcRequiredDeltasFromAuditedCards(
+      run.crystallizedDraft.arcPlans,
+      run.dryRunCards,
+    );
     if (
       run.semanticTriage &&
       !run.crystallizedDraft.authorProfile.narrativeFocus
@@ -2943,8 +3001,14 @@ export class BlueprintStateMachine {
       const idxInVol = existingArcsInVol.findIndex(
         (a) => a.arcId === preSketchedArc.arcId,
       );
-      nextArcOrderInVolume =
-        preSketchedArc.arcOrder ?? (idxInVol >= 0 ? idxInVol + 1 : 1);
+      const parsedVolOrder = /^arc_v\d+_(\d+)$/.exec(preSketchedArc.arcId);
+      // NEVER use preSketchedArc.arcOrder here: arcOrder is book-global across volumes,
+      // whereas formatCanonicalArcId(volumeNumber, nextArcOrderInVolume) requires volume-local index!
+      nextArcOrderInVolume = parsedVolOrder
+        ? Number(parsedVolOrder[1])
+        : idxInVol >= 0
+          ? idxInVol + 1
+          : 1;
     } else {
       const highestArcEnd = existingArcsInVol.reduce(
         (max, a) => Math.max(max, a.chapterRange[1]),
@@ -3053,6 +3117,9 @@ export class BlueprintStateMachine {
           ...(targetVolume.milestoneDeltas ?? []).map((d) => d.id),
           ...(planningSnapshot.activePhase?.milestoneDeltas ?? []).map((d) => d.id),
         ]);
+        if (preSketchedArc?.arcOrder !== undefined) {
+          generated.arcPlan.arcOrder = preSketchedArc.arcOrder;
+        }
         const stamped = stampArcWithRegistry(
           workingRegistry,
           generated.arcPlan,
@@ -3155,6 +3222,24 @@ export class BlueprintStateMachine {
           precedingArcsInVol[precedingArcsInVol.length - 1]?.timeSpanBudget
             ?.expectedEndDay ?? 1,
         );
+        const volStartDay = targetVolume.timeSpanBudget?.expectedStartDay ?? 1;
+        const volRefEndDay =
+          targetVolume.plannedExpectedEndDay ??
+          targetVolume.timeSpanBudget?.expectedEndDay;
+        const plannedVolSpanDays =
+          volRefEndDay !== undefined ? Math.max(1, volRefEndDay - volStartDay + 1) : 0;
+        const isClosingArcInVol = endCh >= volEnd;
+        const closingArcMinEndDay =
+          isClosingArcInVol && plannedVolSpanDays >= 90
+            ? volStartDay + Math.floor(plannedVolSpanDays * 0.5)
+            : undefined;
+        const arcTimeContinuityOk =
+          Boolean(stampedArc.timeSpanBudget) &&
+          stampedArc.timeSpanBudget!.expectedStartDay >= minExpectedDay &&
+          stampedArc.timeSpanBudget!.expectedEndDay >=
+            stampedArc.timeSpanBudget!.expectedStartDay &&
+          (closingArcMinEndDay === undefined ||
+            stampedArc.timeSpanBudget!.expectedEndDay >= closingArcMinEndDay);
         const checks = [
           {
             slotId: "arc_span_and_deltas",
@@ -3168,13 +3253,13 @@ export class BlueprintStateMachine {
           },
           {
             slotId: "arc_time_continuity",
-            label: "幕时间预算连续性",
-            passed:
-              Boolean(stampedArc.timeSpanBudget) &&
-              stampedArc.timeSpanBudget!.expectedStartDay >= minExpectedDay &&
-              stampedArc.timeSpanBudget!.expectedEndDay >=
-                stampedArc.timeSpanBudget!.expectedStartDay,
-            detail: `预算 Day ${stampedArc.timeSpanBudget?.expectedStartDay ?? "?"}..${stampedArc.timeSpanBudget?.expectedEndDay ?? "?"}（下限 Day ${minExpectedDay}）`,
+            label: "幕时间预算连续性与收卷跨度",
+            passed: arcTimeContinuityOk,
+            detail:
+              closingArcMinEndDay !== undefined &&
+              (stampedArc.timeSpanBudget?.expectedEndDay ?? 0) < closingArcMinEndDay
+                ? `收卷尾幕终点仅至 Day ${stampedArc.timeSpanBudget?.expectedEndDay ?? "?"}，远低于本卷原定跨度 ${plannedVolSpanDays} 天的 50%（至少应推进至 Day ${closingArcMinEndDay}，请合理安排闭关/行旅等时间跨越）`
+                : `预算 Day ${stampedArc.timeSpanBudget?.expectedStartDay ?? "?"}..${stampedArc.timeSpanBudget?.expectedEndDay ?? "?"}（下限 Day ${minExpectedDay}）`,
           },
           {
             slotId: "arc_no_deceased",
@@ -3329,6 +3414,7 @@ export class BlueprintStateMachine {
       );
       if (run.stage === "NEEDS_HUMAN") return run;
 
+      this.syncArcRequiredDeltasFromAuditedCards(draft.arcPlans, run.dryRunCards);
       run.crystallizedDraft = draft;
       this.assertSemanticCommitReady(run);
       this.transitionStage(run, "COMMITTING_BLUEPRINT");
@@ -3576,6 +3662,41 @@ export class BlueprintStateMachine {
     }
     this.transitionStage(run, "ABORTED");
     return run;
+  }
+
+  private syncArcRequiredDeltasFromAuditedCards(
+    arcPlans: ArcPlan[] | undefined,
+    dryRunCards: ChapterOutlineCard[] | undefined,
+  ): void {
+    if (!arcPlans?.length || !dryRunCards?.length) return;
+    for (const arc of arcPlans) {
+      if (!arc.requiredDeltas?.length) continue;
+      const cardsInArc = dryRunCards.filter(
+        (c) =>
+          c.chapterNumber >= arc.chapterRange[0] &&
+          c.chapterNumber <= arc.chapterRange[1],
+      );
+      if (cardsInArc.length === 0) continue;
+      const cardDeltaById = new Map<string, StateDeltaSpec>();
+      for (const card of cardsInArc) {
+        for (const d of card.plannedDeltas ?? []) {
+          cardDeltaById.set(d.id, d);
+        }
+      }
+      arc.requiredDeltas = arc.requiredDeltas.map((spec) => {
+        const audited = cardDeltaById.get(spec.id);
+        if (!audited) return spec;
+        // Preserve milestone lineage on arc spec while syncing audited Patcher refinements
+        const fulfillsMilestoneIds =
+          spec.fulfillsMilestoneIds?.length
+            ? spec.fulfillsMilestoneIds
+            : audited.fulfillsMilestoneIds;
+        return {
+          ...audited,
+          ...(fulfillsMilestoneIds?.length ? { fulfillsMilestoneIds } : {}),
+        };
+      });
+    }
   }
 
   private requireRun(runId: string): BlueprintRunRecord {

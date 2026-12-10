@@ -961,31 +961,89 @@ export function validateOutlineCardsOutput<T>(
   return { ok: false, errors: formatErrors(res.errors, 12, normalized) };
 }
 
+function normalizeArcDeltaEnums(rawDeltas: unknown): unknown {
+  if (!Array.isArray(rawDeltas)) return rawDeltas;
+  return rawDeltas.map((rawDelta) => {
+    if (!rawDelta || typeof rawDelta !== "object" || Array.isArray(rawDelta)) {
+      return rawDelta;
+    }
+    const delta = { ...(rawDelta as Record<string, unknown>) };
+    const irr = enumValue(delta.irreversibility);
+    if (irr === "reversible") {
+      delta.irreversibility = "elastic";
+    } else if (typeof irr === "string") {
+      delta.irreversibility = irr;
+    }
+    if (
+      (delta.toState === undefined || delta.toState === "") &&
+      typeof delta.toStateKey === "string" &&
+      delta.toStateKey.trim().length > 0
+    ) {
+      delta.toState = delta.toStateKey.trim();
+    }
+    return delta;
+  });
+}
+
+function normalizeEntityTiers(rawEntities: unknown): unknown {
+  if (!Array.isArray(rawEntities)) return rawEntities;
+  const tierAliases: Record<string, string> = {
+    antagonist: "major",
+    lead: "protagonist",
+    main: "major",
+    secondary: "supporting",
+  };
+  return rawEntities.map((rawEnt) => {
+    if (!rawEnt || typeof rawEnt !== "object" || Array.isArray(rawEnt)) {
+      return rawEnt;
+    }
+    const ent = { ...(rawEnt as Record<string, unknown>) };
+    const t = enumValue(ent.tier);
+    if (typeof t === "string") {
+      ent.tier = tierAliases[t] ?? t;
+    }
+    return ent;
+  });
+}
+
 export function validateArcPlanOutput<T>(
   raw: unknown,
 ): SchemaValidationResult<T> {
-  const res = arcPlanValidator.validate(raw);
+  let normalized: unknown = raw;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const top = { ...(raw as Record<string, unknown>) };
+    if (top.arcPlan && typeof top.arcPlan === "object" && !Array.isArray(top.arcPlan)) {
+      const arc = { ...(top.arcPlan as Record<string, unknown>) };
+      if (Array.isArray(arc.requiredDeltas)) {
+        arc.requiredDeltas = normalizeArcDeltaEnums(arc.requiredDeltas);
+      }
+      top.arcPlan = arc;
+    }
+    if (Array.isArray(top.newEntities)) {
+      top.newEntities = normalizeEntityTiers(top.newEntities);
+    }
+    normalized = top;
+  }
+  const res = arcPlanValidator.validate(normalized);
   if (res.ok) {
     return { ok: true, value: res.value as T };
   }
-  return { ok: false, errors: formatErrors(res.errors) };
+  return { ok: false, errors: formatErrors(res.errors, 12, normalized) };
 }
 
 export function validateNextVolumeOutput<T>(
   raw: unknown,
 ): SchemaValidationResult<T> {
-  // Pure morphological container unwrap: if the model forgot to close `volumePlan` before
-  // sibling top-level keys (arcPlans / newStageCatalog / newEntities / newForeshadowing / awakenedVaultIds),
-  // hoist those misplaced sibling keys back to the top-level object without fabricating any content.
+  // Pure morphological container unwrap: if the model placed top-level-only sibling keys
+  // (arcPlans / newStageCatalog / newEntities / newForeshadowing / awakenedVaultIds / volumeSkillIds)
+  // inside `volumePlan`, hoist them back to the top-level object without fabricating any content.
   let normalized: unknown = raw;
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     const top = { ...(raw as Record<string, unknown>) };
     if (
       top.volumePlan &&
       typeof top.volumePlan === "object" &&
-      !Array.isArray(top.volumePlan) &&
-      !Array.isArray(top.arcPlans) &&
-      Array.isArray((top.volumePlan as Record<string, unknown>).arcPlans)
+      !Array.isArray(top.volumePlan)
     ) {
       const vp = { ...(top.volumePlan as Record<string, unknown>) };
       const siblingKeys = [
@@ -1002,7 +1060,25 @@ export function validateNextVolumeOutput<T>(
           delete vp[k];
         }
       }
+      if (Array.isArray(vp.milestoneDeltas)) {
+        vp.milestoneDeltas = normalizeArcDeltaEnums(vp.milestoneDeltas);
+      }
       top.volumePlan = vp;
+    }
+    if (Array.isArray(top.arcPlans)) {
+      top.arcPlans = top.arcPlans.map((rawArc) => {
+        if (!rawArc || typeof rawArc !== "object" || Array.isArray(rawArc)) {
+          return rawArc;
+        }
+        const arc = { ...(rawArc as Record<string, unknown>) };
+        if (Array.isArray(arc.requiredDeltas)) {
+          arc.requiredDeltas = normalizeArcDeltaEnums(arc.requiredDeltas);
+        }
+        return arc;
+      });
+    }
+    if (Array.isArray(top.newEntities)) {
+      top.newEntities = normalizeEntityTiers(top.newEntities);
     }
     normalized = top;
   }

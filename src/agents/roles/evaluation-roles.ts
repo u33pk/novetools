@@ -794,6 +794,7 @@ export class EvaluationRoles {
         "你是独立的长程规划幕末语义复核员，不参与原规划，只负责查杀真实叙事逻辑漏洞。",
         "【硬边界声明 —— 严禁误判与过度抠字眼】",
         "- 所有结构外键、36 级成长步长与卷上限、时间/行程、以及知识/关系/揭示阶段顺序（unknown(0) < aware(1) < suspected(2) < believed(3) < confirmed(4)，refuted 为独立分支；unmet < acquainted < identified）均已由宿主确定性状态机验证通过！",
+        "- **严禁针对 `plannedDeltas[].fromState` 自由文本措辞报错**：所有 Delta 的 `fromState/fromStateKey` 由宿主状态机按单维度历史轨道自动回填，跨维度（如前章用 `standing` 记取得某物、本章用 `possession` 推进）导致的 `fromState` 措辞不同属于宿主轨道机制，不构成剧情逻辑漏洞！只审查 `summary`、`stageId`、`costOrTrigger` 与 `toState/toStateKey` 之间的实质事实矛盾。",
         "- 严禁把合法阶段前进（如 aware→suspected、suspected→believed）判为回退！",
         "- 大纲章卡采用轻量化设计，不再要求内嵌 planningEvents、actorDecisions 或 keyEventRealization；严禁因缺少这些已废弃的微结构而报错！",
         "- **大纲粒度边界（严禁正文法医式微动作吹毛求疵）**：大纲章卡每章仅 60~120 字摘要，天然保留合理的正文执行留白！只要人物已在前章合法在场接触或查验过某证物/案卷/线索（例如入库比对旧卷纸茬、搜查某院落），后续章节自然带出该证物的拓样、抄录或实物副本属于正文展开细节，**不得当作“缺少取得动作”的逻辑漏洞拦截**！同理，纯文字润色偏好或非矛盾的细节补全建议一律不报。",

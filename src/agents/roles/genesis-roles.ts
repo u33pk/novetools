@@ -540,24 +540,81 @@ export class GenesisBlueprintRoles {
       const stepRules = (f.stepRules && typeof f.stepRules === "object"
         ? (f.stepRules as Record<string, unknown>)
         : undefined);
+      const existingTransition = (f.transitionRule && typeof f.transitionRule === "object"
+        ? (f.transitionRule as Record<string, unknown>)
+        : undefined);
       const existingGov = (f.scaleGovernance && typeof f.scaleGovernance === "object"
         ? (f.scaleGovernance as Record<string, unknown>)
         : undefined);
+      const pickNum = (...vals: unknown[]): number | undefined => {
+        for (const v of vals) {
+          if (typeof v === "number" && Number.isFinite(v)) return v;
+        }
+        return undefined;
+      };
+      const resolvedMaxStepJump = pickNum(
+        existingTransition?.maxStepJump,
+        existingGov?.maxDeltaPerArc,
+        stepRules?.maxStepJump,
+        f.maxStepJump,
+        f.maxDeltaPerArc,
+      );
+      const resolvedMinChapters = pickNum(
+        existingGov?.minChaptersPerStep,
+        stepRules?.minChaptersPerStep,
+        f.minChaptersPerStep,
+      );
+      const resolvedRequireCausal =
+        typeof existingTransition?.requireCausalEvent === "boolean"
+          ? existingTransition.requireCausalEvent
+          : typeof stepRules?.requireCausalEvent === "boolean"
+            ? stepRules.requireCausalEvent
+            : typeof f.requireCausalEvent === "boolean"
+              ? f.requireCausalEvent
+              : undefined;
+      const transitionRule =
+        existingTransition ||
+        resolvedMaxStepJump !== undefined ||
+        resolvedRequireCausal !== undefined
+          ? {
+              ...(existingTransition ?? {}),
+              ...(resolvedMaxStepJump !== undefined
+                ? { maxStepJump: resolvedMaxStepJump }
+                : {}),
+              ...(resolvedRequireCausal !== undefined
+                ? { requireCausalEvent: resolvedRequireCausal }
+                : {}),
+            }
+          : undefined;
       const scaleGovernance =
-        existingGov || stepRules
+        existingGov ||
+        stepRules ||
+        resolvedMaxStepJump !== undefined ||
+        resolvedMinChapters !== undefined ||
+        f.volumeCaps !== undefined ||
+        f.globalCeiling !== undefined
           ? {
               ...(existingGov ?? {}),
               ...(existingGov?.maxDeltaPerArc === undefined &&
-              typeof stepRules?.maxStepJump === "number"
-                ? { maxDeltaPerArc: stepRules.maxStepJump }
+              resolvedMaxStepJump !== undefined
+                ? { maxDeltaPerArc: resolvedMaxStepJump }
                 : {}),
               ...(existingGov?.minChaptersPerStep === undefined &&
-              typeof stepRules?.minChaptersPerStep === "number"
-                ? { minChaptersPerStep: stepRules.minChaptersPerStep }
+              resolvedMinChapters !== undefined
+                ? { minChaptersPerStep: resolvedMinChapters }
                 : {}),
-              ...(existingGov?.globalCeiling === undefined && orderedValues?.length
-                ? { globalCeiling: orderedValues[orderedValues.length - 1] }
+              ...(existingGov?.volumeCaps === undefined &&
+              f.volumeCaps &&
+              typeof f.volumeCaps === "object" &&
+              !Array.isArray(f.volumeCaps)
+                ? { volumeCaps: f.volumeCaps as Record<number, string | number> }
                 : {}),
+              ...(existingGov?.globalCeiling === undefined &&
+              (typeof f.globalCeiling === "string" || typeof f.globalCeiling === "number")
+                ? { globalCeiling: f.globalCeiling }
+                : existingGov?.globalCeiling === undefined && orderedValues?.length
+                  ? { globalCeiling: orderedValues[orderedValues.length - 1] }
+                  : {}),
             }
           : undefined;
       return {
@@ -572,6 +629,7 @@ export class GenesisBlueprintRoles {
         valueType,
         ...(orderedValues?.length ? { orderedValues } : {}),
         cardinality: f.cardinality === "multi" ? "multi" : "single",
+        ...(transitionRule ? { transitionRule } : {}),
         ...(scaleGovernance ? { scaleGovernance } : {}),
       };
     };
@@ -2324,6 +2382,9 @@ export class GenesisBlueprintRoles {
       "- 修改 summary、stageId 或 costOrTrigger 中的任何事实口径时，**必须同轮检查并同步更新该章所有 plannedDeltas[].toState 与 costOrTrigger**，确保 summary、toState、costOrTrigger、stageId 四者措辞与事实口径完全一致，严禁只改 summary 留下旧 toState 导致残余自相矛盾！",
       "- relationship Delta 必须带 objectId 与 facetKey（acquaintance 或 trust）；knowledge Delta 必须带 trackKey 与合法 toStateKey（aware/suspected/believed/confirmed/refuted）且严格递增；**dimension=\"facet\"（如 cultivation_rank 或注册为 ordered_enum 的 trust）时，toState 与 toStateKey 必须精确填写合法枚举值本身（如 \"练气后期\" 或 \"tested\"），把具体事件经过写进 costOrTrigger，绝不可把中文长句塞进 toState！**",
       facetEnumSummary ? `合法 Facet 枚举：\n${facetEnumSummary}` : "",
+      input.availableArcDeltaIds?.length
+        ? "- 【硬性 Delta 守恒】availableArcDeltaIds 中非 elastic 的本幕 requiredDeltas / 结转 Delta 必须始终至少被一张章卡以同 id 承载：若为消除问题需要从某章 removeDeltaIds 或改写其主体/对象/目标态，必须在同一轮 Patch 中把该 id 以原规格 upsert 到本幕另一合适章节（并同步该章 summary/costOrTrigger 的因果依据），严禁让硬性 Delta 凭空消失。"
+        : "",
       "",
       "【待逐条清零的问题清单】",
       ...input.violations.map(
@@ -2416,6 +2477,20 @@ export class GenesisBlueprintRoles {
         ? prevArc.timeSpanBudget.expectedEndDay
         : input.targetVolume.timeSpanBudget?.expectedStartDay ?? 1,
     );
+    const volTargetEndDay =
+      input.targetVolume.plannedExpectedEndDay ??
+      input.targetVolume.timeSpanBudget?.expectedEndDay ??
+      startDay + 60;
+    const remainingChInVol = Math.max(
+      span,
+      input.targetVolume.chapterRange[1] - startCh + 1,
+    );
+    const remainingVolDays = Math.max(15, volTargetEndDay - startDay);
+    const exampleArcSpan = Math.max(
+      5,
+      Math.round((remainingVolDays * span) / remainingChInVol),
+    );
+    const exampleArcEndDay = Math.min(volTargetEndDay, startDay + exampleArcSpan);
 
     const facetEnumSummary = input.facetRegistry
       .filter((f) => f.valueType === "ordered_enum" && f.orderedValues?.length)
@@ -2459,13 +2534,17 @@ export class GenesisBlueprintRoles {
         "你是超长篇小说卷内滚动幕规划师（ArcPlanner）。基于当前真实 Canon 快照（PlanningCanonSnapshot）与本卷剩余里程碑，为当前卷规划下一幕完整、可执行、可对账的 `ArcPlan`（只输出单行紧凑合法 JSON）。",
         "【硬性契约（严格机检）】",
         `1. 幕坐标锁定：volumeNumber=${input.targetVolume.volumeNumber}，chapterRange 必须严格为 [${startCh}, ${endCh}]（共 ${span} 章），arcId 填 "${canonicalArcId}"。`,
-        `2. 变化量与结转承接：requiredDeltas 条数精确控制在 ${span} ~ ${span + 1} 条（不要堆过多冗余条目导致结构遗漏），至少 60% 为 irreversible 或 info_shift；每条 dimension 仅限 [relationship | knowledge | belief | location | possession | standing | vitality | facet] 之一；若输入中存在 \`carryoverDeltas\`，须承接并保留原 id，同时填入 \`carryoverDeltaIds\`；并至少推进 1 条本卷 \`remainingVolumeMilestones\`；承接里程碑的 Delta 必须在该 Delta 的 \`fulfillsMilestoneIds\` 中显式填写对应里程碑 ID，禁止只复制里程碑文本而丢失血缘。注意：exitGoal / emotionCurve / stageRotation / timeSpanBudget 必须全部写在 arcPlan 对象内部！`,
+        `2. 变化量与结转承接：requiredDeltas 条数精确控制在 ${span} ~ ${span + 1} 条（不要堆过多冗余条目导致结构遗漏），至少 60% 为 irreversible 或 info_shift；每条 dimension 仅限 [relationship | knowledge | belief | location | possession | standing | vitality | facet] 之一；若输入中存在 \`carryoverDeltas\`，须承接并保留原 id，同时填入 \`carryoverDeltaIds\`；${
+          input.planningSnapshot.remainingVolumeMilestones.length > 0
+            ? "并至少推进 1 条本卷 `remainingVolumeMilestones`；承接里程碑的 Delta 必须在该 Delta 的 `fulfillsMilestoneIds` 中显式填写对应里程碑 ID，禁止只复制里程碑文本而丢失血缘。"
+            : "本卷 `remainingVolumeMilestones` 已全部提前达成，**严禁重复安排已达成的境界突破或旧里程碑**，改聚焦收束本卷残余伏笔、反派反制后果、人物关系定型与下一卷过渡引子。"
+        }注意：exitGoal / emotionCurve / stageRotation / timeSpanBudget 必须全部写在 arcPlan 对象内部！`,
         "2.1 承重状态轨道：knowledge / relationship / belief Delta 必须带稳定 trackKey/fromStateKey/toStateKey；知识用 unknown/aware/suspected/believed/confirmed/refuted，相遇历史用 facetKey=acquaintance 与 unmet/acquainted/identified，动态信任统一 facetKey=trust 且 objectId=关系另一方。facet 里程碑也必须带 trackKey（通常等于 facetKey）及与 fromState/toState 对应的 fromStateKey/toStateKey。章卡阶段会另补 causedByEventKeys，本幕不要虚构事件 ID。",
         "3. 确定性起止谓词：必须提供 1~3 条 `entryPredicates` 与 `exitPredicates`（使用真实 entityId 与通用谓词/已注册 custom_facet），供幕末确定性对账。",
         "4. 逐章情绪波形与舞台轮换：`emotionCurve` 长度必须等于本幕章数（每章含 chapterNumber、primaryEmotion、intensity 1..5、readerPayoff），至少 1 个峰值 >= 4 且不能连平 3 章；`stageRotation.allowedStageIds` 必须来自现有 `activeStages` 或本次 `newStages`（至少 2~4 个不同舞台）。",
         "5. 时间预算连续：`timeSpanBudget.expectedStartDay` 必须从当前故事时间 / 上幕终点（Day >= " +
           startDay +
-          "）自然衔接，严禁倒退或超出本卷终点预算；使用月度日历时必须同时填 startCalendarMonth/endCalendarMonth，标签只作展示。",
+          `）自然衔接，本卷规划终点为 Day ${volTargetEndDay}（尚余约 ${remainingVolDays} 天，按本幕篇幅建议推进约 ${exampleArcSpan} 天至 Day ${exampleArcEndDay} 左右；若处于大跨度修仙/长周期阶段，请在幕内合理安排 time_jump_montage / routine_skip，严禁把数年跨度压缩成十几天），严禁倒退或超出本卷终点预算；使用月度日历时必须同时填 startCalendarMonth/endCalendarMonth，标签只作展示。`,
         "6. 严禁复活亡者：禁止在任何字段中引用 `deceasedEntityIds` 内的实体。若本幕切入全新小世界/新地图（如快穿新副本、跨洲新舞台），可在 `newStages`、`newEntities`（仅建本幕关键配角/目标物/势力）与 `newForeshadowing` 中增量注册，新实体 ID 必须带清晰前缀且不与已有冲突。新增舞台必须用 connections 声明与既有舞台的双向连接（toStageId + minTravelMinutes），受限地点用结构化 discoveryPredicates（含 objectEntityId=受限舞台ID），且首次使用前必须安排满足谓词的 knowledge Delta；开局已知普通舞台不加发现锁。",
         facetEnumSummary
           ? `7. Facet 合法枚举红线：\n${facetEnumSummary}`
@@ -2549,10 +2628,10 @@ export class GenesisBlueprintRoles {
             },
             timeSpanBudget: {
               expectedStartDay: startDay,
-              expectedEndDay: startDay + 15,
+              expectedEndDay: exampleArcEndDay,
               startCalendarLabel: `第${startDay}天`,
-              endCalendarLabel: `第${startDay + 15}天`,
-              rationale: "衔接上幕时间并推进本幕周期",
+              endCalendarLabel: `第${exampleArcEndDay}天`,
+              rationale: "衔接上幕时间并按本卷总跨度比例推进本幕周期",
             },
           },
           newEntities: [
@@ -2732,6 +2811,17 @@ export class GenesisBlueprintRoles {
       input.planningSnapshot.currentStoryTime?.day ??
       input.planningSnapshot.currentVolumePlan?.timeSpanBudget?.expectedEndDay ??
       1;
+    const phaseTargetDays = input.planningSnapshot.activePhase?.estimatedTimeSpanDays;
+    const smoothTargetDays = input.balanceSheet.recommendedTimeSpanDays;
+    const dynamicVolSpan = Math.max(
+      30,
+      Math.round(
+        phaseTargetDays && smoothTargetDays
+          ? Math.min(phaseTargetDays, smoothTargetDays)
+          : (phaseTargetDays ?? smoothTargetDays ?? 120),
+      ),
+    );
+    const dynamicArc1Span = Math.max(5, Math.round(dynamicVolSpan * 0.2));
 
     const facetEnumSummary = input.facetRegistry
       .filter((f) => f.valueType === "ordered_enum" && f.orderedValues?.length)
@@ -2778,7 +2868,7 @@ export class GenesisBlueprintRoles {
         `2. 严禁复活亡者：\`deceasedEntityIds\` 中的角色绝不得出现在新卷阵容、Delta 或伏笔中。`,
         "3. 强制承接跨卷资产：必须延续存活核心角色（`survivingCoreEntities`），并从 `longArcVaultToAwaken` 中至少挑选 1 条主线长伏笔放入 `awakenedVaultIds` 与新卷前 2 幕的回收/推进计划中。",
         "4. 跨卷开放式反同构（绝不换皮复读！）：仔细对照 `recentVolumeArchetypeBlacklist` 中前卷已写过的 `coreResolutionPattern`（破局方式）与 `highFreqMechanicTerms`（高频手段词），**本卷必须彻底避开上一卷的高频手段词并换用全新博弈/破局维度**，并在 `volumePlan.archetypePlan` 中写清 `coreResolutionPattern`、`climaxMechanism` 与 `differentiationNote`（明确对比前卷弃用了什么、本卷新开了什么）。",
-        `5. 时间预算连续衔接：\`volumePlan.timeSpanBudget.expectedStartDay\` 必须 >= ${prevEndDay}，且前两幕的 \`timeSpanBudget\` 连续递进（若存在 \`recommendedTimeSpanDays\` 建议跨度则自然靠拢，允许弹性浮动，严禁末章突跳凑数）。`,
+        `5. 时间预算连续衔接：\`volumePlan.timeSpanBudget.expectedStartDay\` 必须 >= ${prevEndDay}，本卷建议跨度约 ${dynamicVolSpan} 天（expectedEndDay 约 ${prevEndDay + dynamicVolSpan}，切忌套用 120 天小跨度压缩多年/数十年长周期！），且前两幕的 \`timeSpanBudget\` 连续递进（首幕建议推进约 ${dynamicArc1Span} 天，大跨度周期内自然穿插闭关/行旅/时序跳过，严禁末章突跳凑数）。`,
         "6. 新地图与本卷限定配角：在 `newStageCatalog` 中提供至少 3~6 个本卷新舞台（带 >=2 个感官细节；**若本书已有隔离域划分，每个新舞台必须填写 `zoneGroup: \"world_v" +
           input.targetVolumeNumber +
           "\"` 或 `\"hub\"`**），在 `newEntities` 中提供至少 3~5 名本卷新配角/新势力（**每个 `type=\"character\"` 角色必须填写明确 `gender: \"male\" | \"female\" | \"other\"`**，严禁与历史实体重名，统一由系统打标 `scopeVolume = " +
@@ -2850,10 +2940,10 @@ export class GenesisBlueprintRoles {
             ],
             timeSpanBudget: {
               expectedStartDay: prevEndDay,
-              expectedEndDay: prevEndDay + 120,
+              expectedEndDay: prevEndDay + dynamicVolSpan,
               startCalendarLabel: `第${prevEndDay}天`,
-              endCalendarLabel: `第${prevEndDay + 120}天`,
-              rationale: "无缝衔接上卷终点并覆盖本卷跨度",
+              endCalendarLabel: `第${prevEndDay + dynamicVolSpan}天`,
+              rationale: "无缝衔接上卷终点并按全书时间总盘子覆盖本卷跨度",
             },
             archetypePlan: {
               structureArchetype: "与近3卷不同的新结构原型",
@@ -2903,9 +2993,9 @@ export class GenesisBlueprintRoles {
               },
               timeSpanBudget: {
                 expectedStartDay: prevEndDay,
-                expectedEndDay: prevEndDay + 15,
+                expectedEndDay: prevEndDay + dynamicArc1Span,
                 startCalendarLabel: `第${prevEndDay}天`,
-                endCalendarLabel: `第${prevEndDay + 15}天`,
+                endCalendarLabel: `第${prevEndDay + dynamicArc1Span}天`,
               },
             },
           ],

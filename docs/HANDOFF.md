@@ -1,8 +1,8 @@
 # HANDOFF：v8.4 大纲规划重构与 T-07 长程规划压测
 
-> 更新时间：2026-12-08
-> 当前分支工作区基线：`50a3a1c feat(outline): harden rolling planning and add T-07 benchmark`
-> 本文档记录本轮 v8.4 架构重构的动机、已完成代码改造、离线单测、`v89 ~ v96` 实跑演进与复现排查方式。
+> 更新时间：2026-12-10
+> 当前分支工作区基线：`e9c9350 feat(outline): v8.4 host state machine, cross-volume reconciliation & doc sync`
+> 本文档记录本轮 v8.4 架构重构的动机、已完成代码改造、离线单测、`v89 ~ v108` 实跑演进与复现排查方式。
 
 ---
 
@@ -19,12 +19,12 @@
 |---|---|
 | `pnpm typecheck` | 通过 |
 | `pnpm build` | 通过 |
-| `node --test scripts/test-outline-state-machine.mjs` | **21/21 离线回归全部通过** |
+| `node --test scripts/test-outline-state-machine.mjs` | **26/26 离线回归全部通过** |
 | `node --check scripts/bench-t07-300ch-outline.mjs` | 通过 |
 | `git diff --check` | 通过 |
 | T-07 30 章 smoke (`v101-lean-7500`) | **PASS（严格模式：全书硬审计 PASS / 语义 blocker=0 / 语义 warning=0 / 0 override / 0 Schema 失败 / 正式表零污染，耗时 49m11s，704,747 tokens）** |
 | T-07 60 章跨卷 smoke (`v107-crossvol-60`) | **PASS（2 卷 7 幕、64 章完整规划 / 60 章投影执行，Vol 1 `47/47` Delta + `6/6` 里程碑 `reconciled` → `inter_volume_genesis` Vol 2 落库并推进至 Ch.64；全书硬审计 PASS / 语义 blocker=0 / warning=0 / override=0 / 正式表零污染；O(1) 快照 Ch.57=`7060 tokens`）** |
-| 完整 300 章 | 具备启动条件（已跑通 30 章单卷 + 60 章跨卷双里程碑） |
+| T-07 300 章探针 (`full-300-v108`) | **推至第 182 章（3 整卷 + 第 4 卷前 4 幕共 20 幕全绿，O(1) 快照 Ch.183=`7172 tokens`）**，全量挖出并根治 8 处超长程跨卷/尺度/对账隐性 Bug（覆盖单测 #22~#26） |
 
 ---
 
@@ -58,12 +58,12 @@
 - [src/pipeline/outline-candidate-gate.ts](file:///home/orz/project/novetools/src/pipeline/outline-candidate-gate.ts)：`normalizeCandidateSemantics` 冷启动空池跳过 System One、按 `dimension` 分池去重并附 `toState/summary`、`new_topic` 告警阈值校准为 `< 0.55`；修复 `candidateIssues` 重复拼接。
 - [src/pipeline/blueprint-machine.ts](file:///home/orz/project/novetools/src/pipeline/blueprint-machine.ts) & [src/pipeline/chapter-machine.ts](file:///home/orz/project/novetools/src/pipeline/chapter-machine.ts)：分离 Stage 1（确定性字段级 Patch ≤3 轮）与 Stage 2（独立语义复核 ≤4 轮 / 隔离 Patcher ≤3 轮）；`selectPitch` 在 Pre-flight 重展时清空陈旧 `dryRunCards / dryRunReport / semanticAudit`，且仅在章号集合精确匹配 `targetArcs` 时复用已有章卡。
 - [src/context/compiler.ts](file:///home/orz/project/novetools/src/context/compiler.ts)：`PlanningCanonSnapshot.keyEventPolicies` 按当前卷/章窗裁剪，默认硬上限校准至 `7500 tokens`，优化压缩优先级保底保留核心舞台与角色卡。
-- [scripts/test-outline-state-machine.mjs](file:///home/orz/project/novetools/scripts/test-outline-state-machine.mjs)（**新增**）：21 项离线单元测试，覆盖宿主纯函数与自动回填、回退/空转/缺 `objectId` 拦截、字段级 Patch 与真删除、精简 Schema、冷启动跳过与同幕去重、跨轮 ID 稳定、`keyEventBeatNote`、`seedFacts.objectValue`、首建描述性 `fromState` 保留、跨幕 `historicalCards` 受限舞台解锁、`reconciler` 规范 `toStateKey`/单调超越/自由文本绑定/卷里程碑与多对象谓词、多候选 softmax 防稀释、同章不自激归并、冒号前缀枚举拆包、`validateNextVolumeOutput` 错位同级容器键提升，以及 `facet` 按 `objectId` 隔离防跨角色撞轨。
+- [scripts/test-outline-state-machine.mjs](file:///home/orz/project/novetools/scripts/test-outline-state-machine.mjs)（**新增**）：26 项离线单元测试，覆盖宿主纯函数与自动回填、回退/空转/缺 `objectId` 拦截、字段级 Patch 与真删除、精简 Schema、冷启动跳过与同幕去重、跨轮 ID 稳定、`keyEventBeatNote`、`seedFacts.objectValue`、首建描述性 `fromState` 保留、跨幕 `historicalCards` 受限舞台解锁、`reconciler` 规范 `toStateKey`/单调超越/自由文本绑定/卷里程碑与多对象谓词、多候选 softmax 防稀释、同章不自激归并、冒号前缀枚举拆包、`validateNextVolumeOutput` 错位同级容器键提升与纯枚举归一、`facet` 按 `objectId` 隔离防跨角色撞轨、同卷闭集枚举跨幕 ID 识别、重叠未执行幽灵草图去重与已审非里程碑维度精炼、多维开放字段 `fromState` 防回滚、顶层 `maxStepJump / minChaptersPerStep` 严格拦截跳阶与过快突破，以及跨卷时间跨度尺度门禁与 `plannedExpectedEndDay` 漂移校验。
 - [scripts/bench-t07-300ch-outline.mjs](file:///home/orz/project/novetools/scripts/bench-t07-300ch-outline.mjs)：订阅 `onSchemaFailure` 自动落盘失败原始 payload 至 `<BENCH_DIR>/schema-failures/`。
 
 ---
 
-## 4. `v89 ~ v96` 实跑演进与根因闭环
+## 4. `v89 ~ v108` 实跑演进与根因闭环
 
 所有压测数据均位于 `.nove/bench-t07-300ch/`（未提交）：
 
@@ -84,6 +84,7 @@
 | **`v101-lean-7500`** | **30 章严格 smoke 全程 PASS（49m11s，31 次调用，704,747 tokens，0 Schema 失败）** | **3/3 幕全绿 COMMIT**：Arc 1 `[1..10]` (1-shot, 13.5s 审计)、Arc 2 `[11..20]` (1-shot, `snapshot=7227`)、Arc 3 `[21..30]` (`attempts=3`, `snapshot=7252`)；语义 blocker=0 / warning=0 / override=0；正式 `chapters=0` / `chapter_runs=0` / `temporal_facts(source>0)=0` | 随后补齐跨卷前置对账（`evaluateSinglePredicate` 别名 + `facetRegistry` 有序超越 + 卷级对账）进入 60 章跨卷验证 |
 | `v102 ~ v106`（60 章跨卷排雷） | 依次打通前 3 幕（`v102~v105`，`v103` 三幕全 1 轮过）→ 前 4 幕（`v106` `[1..37]`），暴露并根治 5 个长程跨卷隐性 Bug | ① `reconciler.ts` 对非 `facet/relationship` 维度比较冗余 `facetKey`（如 `knowledge_phase`）与下划线前缀 `toStateKey`；② `LayerExpander` 未归一化 `facetRegistry` 的 `values`/`stepRules` 别名导致 36 阶境界校验被静默跳过；③ `runOutlineCardPatcher` 未包含报错引用的跨章冲突章号；④ `runNextVolumeLayerExpander` 漏传 `archetypePlan` 与偶发漏闭合 `volumePlan` 的 `}`；⑤ `planning-state.ts` 的 `facet` 轨道主键与 `seedTracksFromCanonFacts` 漏带 `objectId` 导致多角色 `trust` 撞轨 | 全部确定性根治并固化至单测 #15~#21（21/21 全绿）；`blueprint-machine.ts` Stage 2 上限调至 5 轮（保持零 override 严格模式） |
 | **`v107-crossvol-60`** | **60 章跨卷严格 smoke 全程 PASS（2 卷 7 幕、64 章规划 / 60 章投影执行；全书硬审计 PASS / 语义 blocker=0 / warning=0 / override=0）** | **Vol 1 (`[1..46]`，5/5 幕零 Schema 失败全绿) → Vol 1 对账 `reconciled`（`47/47` Delta、`6/6` 里程碑）→ `inter_volume_genesis` Vol 2《县域丹心：丹房火账》`[47..92]` 落库（唤醒 5 条长线伏笔，`canonReAuditor` + `simulatedAuthor` 通过）→ Vol 2 前两幕 `[47..56]` / `[57..64]` 全部 `COMMITTED`**；正式 `chapters=0` / `chapter_runs=0` / `temporal_facts(source>0)=0`；O(1) 快照曲线：Ch.9 `7303` → Ch.17 `7407` → Ch.27 `7423` → Ch.37 `7368` → Ch.57 `7060 tokens` | Vol 1→Vol 2 跨卷断点经修复上述 3 处确定性引擎 Bug 后无损续跑（零预算重置、零 override），完整验证了 60 章跨卷闭环与 O(1) 上下文恒定性 |
+| `full-300-v108`（300 章探针，推进至 **Ch.182 / 4 卷 20 幕**） | **Vol 1–3 全卷 `reconciled`（`missedDeltas=0, missedMilestones=0`）+ Vol 4 前 4 幕落库**；O(1) 快照 Ch.183=`7172 tokens`；挖出并一次性根治 8 处超长程隐性 Bug | ① Ch.17 语义修复误删结转硬性 Delta 且无章节定位；② Ch.48 `compilePlanningCanonSnapshot` 仅读正文表漏扣纯规划已完成里程碑；③ Ch.96 滚第 2 幕误用全局 `arcOrder` 遗留幽灵 `arc_v2_02` 草图 + 已审章卡维度精炼未同步回 `arc.requiredDeltas`；④ Ch.145 `volumePlan` 内嵌 `newStageCatalog/newEntities` 及 `reversible`/`antagonist` 枚举同义词；⑤ Ch.183 `possession/standing` 跨维度 `fromState` 遭宿主回滚致 Patcher 与 Auditor 死循环；⑥ `crystallizer` 顶层 `maxStepJump/minChaptersPerStep` 未生效导致 Ch.105/155 跳 4 阶；⑦ 350 年总跨度在 155 章塌缩至不足 3 年（模板示例写死 `+120/+15` 天且跨卷 `SLOT_GATING` 无尺度下限） | 全部确定性根治并固化至单测 #22~#26（**26/26 全绿**）；同步在 `docs/08` 补充第 13 节（低成本去单调）与第 14 节（幕/卷级投机流水线与 Rebase Gate）下阶段设计文档 |
 
 ---
 
@@ -132,3 +133,14 @@ sqlite3 -readonly -header -column \
   - T-07 严格模式严禁人工 override、严禁重置计数或用临时副本回放冒充验收；
   - 纯规划压测只写 `OutlineProjectionState`，严禁写入正式 `chapters / chapter_runs / temporal_facts`；
   - 权威叙事语义零正则；单写者 ACID 事务；写手零 shell / 原生写文件工具。
+
+---
+
+## 7. 下阶段演进优先级（正文闭环 + 大纲低成本去单调）
+
+- **P0（当前主线）**：完成 T-07 300 章完整规划基线验证，并推进 14B 专用文风渲染模型微调上线验收（详见 `docs/16-style-renderer-finetuning-spec.md`），打通“大纲 → 导演 → 白描初稿 → 14B 渲染 → 审校抽取”端到端正文闭环。
+- **P1（大纲层低成本去单调，待实现）**：详见 [docs/08-outline-and-genesis-v2.md](file:///home/orz/project/novetools/docs/08-outline-and-genesis-v2.md) 第 13 节——
+  1. **零额外 Token 冲突引擎轮换冷却**：在 `ArcPlan / VolumePlan` 引入题材无关 `conflictEngine` 枚举，与现有 `pattern-blacklist.ts` 互补，解决跨幕/跨卷“换名词不换查账套路”的单调问题，并配套卷级主角受挫/代价配额；
+  2. **适度释放 A/B 实验**：在严守宿主状态机第一层事实不变量（永不放松）的前提下，探索过程契约松弛度检查、窗口化节奏指标及“先自由叙事大纲 → 再结构化抽取”的两步对照实验。
+- **P1（并发提速，待实现）**：详见 [docs/08-outline-and-genesis-v2.md](file:///home/orz/project/novetools/docs/08-outline-and-genesis-v2.md) 第 14 节——**幕/卷级投机流水线（Speculative Pipelining）与确定性 Rebase Gate**：写第 `N` 幕走过 ~40% 时（或进入本卷尾幕时），后台隔离协程基于“真实 Canon + 内存投影尾段”预建第 `N+1` 幕/下一卷并走完双阶段审计存入 staging（不触发 `BLUEPRINT_LOCKED`），幕末按实测终态做三路 Rebase（零漂移 0 秒转正 / 轻漂移 1 轮增量 Patch / 硬偏离丢弃重滚），顺带修复现有 `chapter-machine.ts` Lookahead 校验永假 Bug，把开书后 90%+ 的大纲等待藏进正文写作耗时中。
+- **P2（按需选配，不做默认重管线）**：`TwistPlan` + 盲测读者预测器 + 对手独立回合等重型反转能力延后，并定位于仅在悬疑/智斗/规则怪谈等题材按需挂载。

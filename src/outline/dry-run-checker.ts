@@ -2,6 +2,7 @@ import {
   hydrateAndProjectPlanningState,
   type PlanningStateProjection,
 } from "./planning-state.js";
+import { resolveFacetGovernance } from "./registry.js";
 import type {
   ArcPlan,
   ChapterOutlineCard,
@@ -24,6 +25,22 @@ import type {
 function forwardMonthDiff(prevMonth: number, nextMonth: number): number {
   const diff = nextMonth - prevMonth;
   return diff >= 0 ? diff : diff + 12;
+}
+
+/** Compact, patch-ready rendering of a hard delta spec for allocation repair messages. */
+export function describeAllocationSpec(d: StateDeltaSpec): string {
+  return JSON.stringify({
+    id: d.id,
+    dimension: d.dimension,
+    subjectId: d.subjectId,
+    ...(d.objectId ? { objectId: d.objectId } : {}),
+    ...(d.facetKey ? { facetKey: d.facetKey } : {}),
+    ...(d.trackKey ? { trackKey: d.trackKey } : {}),
+    toState: d.toState,
+    ...(d.toStateKey ? { toStateKey: d.toStateKey } : {}),
+    irreversibility: d.irreversibility,
+    costOrTrigger: d.costOrTrigger,
+  });
 }
 
 /**
@@ -959,8 +976,8 @@ export function checkOutlineDryRun(
             const previousIndex = prev
               ? facet.orderedValues.indexOf(prev.state)
               : fromIndex;
-            const maxStepJump =
-              facet.transitionRule?.maxStepJump ?? facet.scaleGovernance?.maxDeltaPerArc;
+            const facetGov = resolveFacetGovernance(facet);
+            const maxStepJump = facetGov.maxStepJump;
             if (
               maxStepJump !== undefined &&
               toIndex - previousIndex > maxStepJump
@@ -970,10 +987,10 @@ export function checkOutlineDryRun(
                 chapterNumber: card.chapterNumber,
                 arcId: card.arcId,
                 severity: "blocker",
-                message: `第 ${card.chapterNumber} 章 Facet "${delta.facetKey}" 跨级 ${toIndex - previousIndex}，超过允许上限 ${maxStepJump}`,
+                message: `第 ${card.chapterNumber} 章 Facet "${delta.facetKey}" 跨级 ${toIndex - previousIndex}（${prev?.state ?? delta.fromState} -> ${delta.toState}），超过允许上限 ${maxStepJump}`,
               });
             }
-            const minChaptersPerStep = facet.scaleGovernance?.minChaptersPerStep;
+            const minChaptersPerStep = facetGov.minChaptersPerStep;
             if (
               prev &&
               minChaptersPerStep !== undefined &&
@@ -992,7 +1009,7 @@ export function checkOutlineDryRun(
             const volumeCap =
               options?.volumePlan?.facetCaps?.[facet.facetKey] ??
               (volumeNumber !== undefined
-                ? facet.scaleGovernance?.volumeCaps?.[volumeNumber]
+                ? facetGov.volumeCaps?.[volumeNumber]
                 : undefined);
             const capIndex = volumeCap !== undefined
               ? facet.orderedValues.indexOf(String(volumeCap))
@@ -1084,7 +1101,7 @@ export function checkOutlineDryRun(
           ruleId: "ARC_REQUIRED_DELTA_ALLOCATION",
           arcId: arc.arcId,
           severity: "blocker",
-          message: `幕 "${arc.title}" 有 ${unallocated.length}/${hardReqs.length} 条硬性 requiredDeltas 未分配进任何章卡（示例：${unallocated.slice(0, 4).map((d) => d.id).join(", ")}）`,
+          message: `幕 "${arc.title}" 有 ${unallocated.length}/${hardReqs.length} 条硬性 requiredDeltas 未分配进任何章卡（示例：${unallocated.slice(0, 4).map((d) => d.id).join(", ")}）；请在本幕合适章卡 upsertDeltas 原样承载（保持同 id）：${unallocated.slice(0, 4).map(describeAllocationSpec).join("；")}`,
         });
       }
     }
@@ -1098,7 +1115,7 @@ export function checkOutlineDryRun(
         violations.push({
           ruleId: "ARC_REQUIRED_DELTA_ALLOCATION",
           severity: "blocker",
-          message: `上幕未完成的结转变化 carryoverDelta "${carry.id}" (${carry.subjectId}: ${carry.fromState} -> ${carry.toState}) 未被分配进本幕章卡`,
+          message: `上幕未完成的结转变化 carryoverDelta "${carry.id}" (${carry.subjectId}: ${carry.fromState} -> ${carry.toState}) 未被分配进本幕章卡；请在本幕合适章卡 upsertDeltas 原样承载（保持同 id）：${describeAllocationSpec(carry)}`,
         });
       }
     }

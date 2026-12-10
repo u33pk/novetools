@@ -633,8 +633,18 @@ export class CanonVerifier {
           }
         }
 
+        const rawFacet = facetDef as FacetDefinition & {
+          maxStepJump?: number;
+          minChaptersPerStep?: number;
+          maxDeltaPerArc?: number;
+          stepRules?: { maxStepJump?: number; minChaptersPerStep?: number };
+        };
         const baseMaxJump =
-          facetDef.transitionRule?.maxStepJump ?? gov?.maxDeltaPerArc;
+          facetDef.transitionRule?.maxStepJump ??
+          gov?.maxDeltaPerArc ??
+          rawFacet.maxStepJump ??
+          rawFacet.stepRules?.maxStepJump ??
+          rawFacet.maxDeltaPerArc;
         const isClimaxOrAftermath =
           brief?.chapterTarget.pacingRole === "climax_cluster" ||
           brief?.chapterTarget.pacingRole === "aftermath";
@@ -657,7 +667,10 @@ export class CanonVerifier {
             predicate,
           });
         }
-        const minChaptersPerStep = gov?.minChaptersPerStep;
+        const minChaptersPerStep =
+          gov?.minChaptersPerStep ??
+          rawFacet.minChaptersPerStep ??
+          rawFacet.stepRules?.minChaptersPerStep;
         if (
           minChaptersPerStep !== undefined &&
           !isRecoveringPriorPeak &&

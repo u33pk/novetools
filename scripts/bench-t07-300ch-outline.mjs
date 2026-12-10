@@ -734,6 +734,7 @@ async function main() {
   }
 
   // Step 2: Advance chapter-by-chapter to TARGET_CHAPTERS (outline-only, zero prose!)
+  const retriedVolumeReconciliations = new Set();
   while (host.store.getLatestCommittedChapterNumber() < EXECUTION_CHAPTERS) {
     const latest = host.store.getLatestCommittedChapterNumber();
     const nextCh = latest + 1;
@@ -746,7 +747,12 @@ async function main() {
       const existingReport = host.store
         .getVolumeReconciliations()
         .find((r) => r.volumeNumber === completedVol.volumeNumber);
-      if (!existingReport) {
+      if (
+        !existingReport ||
+        (existingReport.status !== "reconciled" &&
+          !retriedVolumeReconciliations.has(completedVol.volumeNumber))
+      ) {
+        retriedVolumeReconciliations.add(completedVol.volumeNumber);
         finalizeVolumeAndReconcile(completedVol);
         continue;
       }

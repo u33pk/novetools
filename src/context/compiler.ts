@@ -6,6 +6,7 @@ import type {
   ContextAndPipelineBudgets,
   EntityTemporalView,
   GenreSkillPhase,
+  ObservedStateDelta,
   PlanningCanonSnapshot,
   ProtectedSurvivalAnchor,
   RepetitionGuardReport,
@@ -15,6 +16,7 @@ import {
   computeRuntimeOutlineGuards,
   createInitialOutlineRegistry,
   getGenreBeatTemplate,
+  isObservedDeltaFulfilled,
   sanitizeDeltaAgainstFacets,
 } from "../outline/index.js";
 import {
@@ -1073,11 +1075,22 @@ export class ContextCompiler {
     }
     const completedDeltaIds = new Set<string>();
     const fulfilledMilestoneIds = new Set<string>();
+    const volumeDeltasForLineage: ObservedStateDelta[] = [];
+    const projectionChaptersByNum = new Map(
+      (store.getOutlineProjectionState()?.chapters ?? []).map((rec) => [
+        rec.chapter.chapterNumber,
+        rec.projectedDeltas ?? [],
+      ]),
+    );
     for (let ch = volStart; ch <= asOfChapter; ch++) {
       const committedRun = store
         .listChapterRuns(ch)
         .find((r) => r.stage === "COMMITTED");
-      for (const obs of committedRun?.memoryProposal?.observedDeltas ?? []) {
+      const chapterDeltas: ObservedStateDelta[] = committedRun
+        ? (committedRun.memoryProposal?.observedDeltas ?? [])
+        : (projectionChaptersByNum.get(ch) ?? []);
+      for (const obs of chapterDeltas) {
+        volumeDeltasForLineage.push(obs);
         if (obs.plannedDeltaId) {
           completedDeltaIds.add(obs.plannedDeltaId);
           for (const milestoneId of milestoneIdsByDeltaId.get(obs.plannedDeltaId) ?? []) {
@@ -1089,17 +1102,31 @@ export class ContextCompiler {
         }
       }
     }
+    const reconciliations = store.getArcReconciliations();
+    for (const rec of reconciliations) {
+      if (rec.volumeNumber !== targetVolumeNumber) continue;
+      for (const id of rec.completedDeltaIds ?? []) {
+        completedDeltaIds.add(id);
+        for (const milestoneId of milestoneIdsByDeltaId.get(id) ?? []) {
+          fulfilledMilestoneIds.add(milestoneId);
+        }
+      }
+    }
 
-    const registeredFacetKeys = new Set(
-      this.memory.getFacetRegistry().map((f) => f.facetKey),
-    );
+    const facetRegistry = this.memory.getFacetRegistry();
+    const registeredFacetKeys = new Set(facetRegistry.map((f) => f.facetKey));
     const remainingVolumeMilestones = (
       currentVolumePlan?.milestoneDeltas ?? []
     )
-      .filter((m) => !fulfilledMilestoneIds.has(m.id))
+      .filter(
+        (m) =>
+          !fulfilledMilestoneIds.has(m.id) &&
+          !isObservedDeltaFulfilled(m, volumeDeltasForLineage, facetRegistry, {
+            ignorePlannedDeltaId: true,
+          }),
+      )
       .map((m) => sanitizeDeltaAgainstFacets(m, registeredFacetKeys));
 
-    const reconciliations = store.getArcReconciliations();
     const lastArcReconciliationRaw = reconciliations[reconciliations.length - 1];
     const allCarryoverDeltas = (lastArcReconciliationRaw?.carryoverDeltas ?? [])
       .filter((d) => !completedDeltaIds.has(d.id))

@@ -5,12 +5,15 @@ import {
   bindCardsToOutlineRegistry,
   checkOutlineDryRun,
   createInitialOutlineRegistry,
+  evaluateInterVolumeTimeSpanScale,
   evaluateSinglePredicate,
+  evaluateTimeBudgetDrift,
   getGenreBeatTemplate,
   hydrateAndProjectPlanningState,
   isObservedDeltaFulfilled,
   reconcileVolumeOutcome,
   renderPlanningWorldSnapshot,
+  resolveFacetGovernance,
   validateNextVolumeOutput,
   validateOutlineCardPatchOutput,
   validateOutlineCardsOutput,
@@ -1152,6 +1155,41 @@ test("20. validateNextVolumeOutput hoists misplaced sibling keys from unclosed v
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(res.value.arcPlans.length, 2);
   assert.deepEqual(res.value.awakenedVaultIds, ["fs_earthfire_oldcase"]);
+
+  // Also hoists newStageCatalog/newEntities from volumePlan even when arcPlans is already at top level,
+  // and normalizes pure enum alias "reversible" -> "elastic" + mirrors toStateKey -> toState when omitted
+  const partialMisplaced = {
+    volumePlan: {
+      ...misplaced.volumePlan,
+      arcPlans: undefined,
+    },
+    arcPlans: misplaced.volumePlan.arcPlans.map((a, idx) =>
+      idx === 0
+        ? {
+            ...a,
+            requiredDeltas: [
+              {
+                id: "d_rev",
+                dimension: "relationship",
+                subjectId: "char_lu",
+                objectId: "char_su",
+                facetKey: "trust",
+                toStateKey: "trusting",
+                irreversibility: "reversible",
+                costOrTrigger: "协查互证",
+              },
+              ...a.requiredDeltas.slice(1),
+            ],
+          }
+        : a,
+    ),
+  };
+  delete partialMisplaced.volumePlan.arcPlans;
+  const res2 = validateNextVolumeOutput(partialMisplaced);
+  assert.equal(res2.ok, true, JSON.stringify(res2));
+  assert.equal(res2.value.newStageCatalog.length, 2);
+  assert.equal(res2.value.arcPlans[0].requiredDeltas[0].irreversibility, "elastic");
+  assert.equal(res2.value.arcPlans[0].requiredDeltas[0].toState, "trusting");
 });
 
 test("21. Host state machine isolates facet tracks by objectId so two characters' trust tracks never collide", () => {
@@ -1208,4 +1246,479 @@ test("21. Host state machine isolates facet tracks by objectId so two characters
   assert.equal(proj.violations.length, 0, JSON.stringify(proj.violations));
   assert.equal(proj.cards[0].plannedDeltas[0].fromState, "wary");
   assert.equal(proj.cards[1].plannedDeltas[0].fromState, "wary");
+});
+
+test("22. reconcileVolumeOutcome recognizes same-volume closed-enum fulfillment across arc IDs without false positives on mismatched knowledge tracks", () => {
+  const facetRegistry = [
+    {
+      facetKey: "cultivation_rank",
+      displayName: "修为境界",
+      entityTypes: ["character"],
+      valueType: "ordered_enum",
+      orderedValues: ["练气初期", "练气中期", "练气后期", "练气圆满", "筑基初期", "筑基中期"],
+    },
+  ];
+  const volume = {
+    volumeNumber: 1,
+    title: "第一卷",
+    chapterRange: [1, 48],
+    coreConflict: "破局筑基",
+    milestoneDeltas: [
+      { id: "m_v1_039", dimension: "facet", facetKey: "cultivation_rank", subjectId: "char_lu_zhao", fromState: "练气圆满", toState: "筑基初期", toStateKey: "筑基初期", irreversibility: "irreversible", costOrTrigger: "冬至论道筑基" },
+    ],
+    effectiveFromChapter: 0,
+    revisionVersion: 1,
+  };
+  const arcs = [
+    {
+      arcId: "arc_v1_05",
+      volumeNumber: 1,
+      title: "第五幕",
+      chapterRange: [37, 42],
+      coreProblem: "论道冲关",
+      exitGoal: "筑基初期",
+      requiredDeltas: [
+        { id: "d_v1_a05_086", dimension: "facet", facetKey: "cultivation_rank", subjectId: "char_lu_zhao", fromState: "练气圆满", toState: "筑基初期", toStateKey: "筑基初期", irreversibility: "irreversible", costOrTrigger: "论道冲关", fulfillsMilestoneIds: ["m_v1_039"] },
+      ],
+      emotionCurve: [],
+      effectiveFromChapter: 37,
+      revisionVersion: 1,
+    },
+    {
+      arcId: "arc_v1_06",
+      volumeNumber: 1,
+      title: "第六幕",
+      chapterRange: [43, 48],
+      coreProblem: "终局落印",
+      exitGoal: "坐实判词",
+      requiredDeltas: [
+        // Redundant duplicate rank breakthrough from ArcPlanner before milestone subtraction;
+        // Ch.45 actually kept vitality consequence instead of double-breakthrough
+        { id: "d_v1_a06_094", dimension: "facet", facetKey: "cultivation_rank", subjectId: "char_lu_zhao", fromState: "练气圆满", toState: "筑基初期", toStateKey: "筑基初期", irreversibility: "irreversible", costOrTrigger: "终局裁断", fulfillsMilestoneIds: ["m_v1_039"] },
+      ],
+      emotionCurve: [],
+      effectiveFromChapter: 43,
+      revisionVersion: 1,
+    },
+  ];
+  const projectedDeltasInVolume = [
+    { basis: "outline_projection", plannedDeltaId: "d_v1_a05_086", dimension: "facet", facetKey: "cultivation_rank", trackKey: "cultivation_rank", subjectId: "char_lu_zhao", fromState: "练气圆满", toState: "筑基初期", fromStateKey: "练气圆满", toStateKey: "筑基初期", irreversibility: "irreversible", fulfillsMilestoneIds: ["m_v1_039"], evidenceQuote: "Ch.41" },
+    { basis: "outline_projection", plannedDeltaId: "d_v1_a06_094", dimension: "vitality", subjectId: "char_lu_zhao", fromState: "旧伤", toState: "真元亏空加深", irreversibility: "irreversible", evidenceQuote: "Ch.45" },
+  ];
+  const okReport = reconcileVolumeOutcome({
+    volume,
+    arcs,
+    projectedDeltasInVolume,
+    activeEntities: [],
+    activeFacts: [],
+    facetRegistry,
+    reconciledAtChapter: 48,
+  });
+  assert.equal(okReport.status, "reconciled", JSON.stringify(okReport));
+  assert.equal(okReport.missedDeltaIds.length, 0);
+  assert.equal(okReport.missedMilestoneIds.length, 0);
+
+  // Must NOT false-positive across different knowledge trackKeys
+  assert.equal(
+    isObservedDeltaFulfilled(
+      { id: "d_k2", dimension: "knowledge", trackKey: "topic_beta", subjectId: "char_lu_zhao", fromState: "unknown", toState: "confirmed", toStateKey: "confirmed", irreversibility: "info_shift", costOrTrigger: "揭穿乙案" },
+      [
+        { plannedDeltaId: "d_k1", dimension: "knowledge", trackKey: "topic_alpha", subjectId: "char_lu_zhao", fromState: "unknown", toState: "confirmed", toStateKey: "confirmed", irreversibility: "info_shift", evidenceQuote: "Ch.10" },
+      ],
+      facetRegistry,
+      { allowClosedEnumByState: true },
+    ),
+    false,
+  );
+  // Must NOT false-positive when target ordered_enum rank was NOT yet reached
+  assert.equal(
+    isObservedDeltaFulfilled(
+      { id: "d_high", dimension: "facet", facetKey: "cultivation_rank", subjectId: "char_lu_zhao", fromState: "筑基初期", toState: "筑基中期", toStateKey: "筑基中期", irreversibility: "irreversible", costOrTrigger: "突破" },
+      projectedDeltasInVolume,
+      facetRegistry,
+      { allowClosedEnumByState: true },
+    ),
+    false,
+  );
+});
+
+test("23. reconcileVolumeOutcome ignores superseded pending ghost arcs on overlapping chapterRange and accepts audited non-milestone dimension refinement", () => {
+  const volume = {
+    volumeNumber: 2,
+    title: "第二卷",
+    chapterRange: [49, 96],
+    coreConflict: "疫驿追账",
+    milestoneDeltas: [
+      { id: "m_v2_100", dimension: "facet", facetKey: "cultivation_rank", subjectId: "char_lu_zhao", fromState: "筑基初期", toState: "筑基中期", toStateKey: "筑基中期", irreversibility: "irreversible", costOrTrigger: "突破" },
+    ],
+    effectiveFromChapter: 49,
+    revisionVersion: 1,
+  };
+  const facetRegistry = [
+    {
+      facetKey: "cultivation_rank",
+      displayName: "修为",
+      entityTypes: ["character"],
+      valueType: "ordered_enum",
+      orderedValues: ["筑基初期", "筑基中期", "筑基后期"],
+    },
+  ];
+  const arcs = [
+    {
+      arcId: "arc_v2_02",
+      volumeNumber: 2,
+      arcOrder: 9,
+      title: "未执行草图",
+      chapterRange: [58, 66],
+      coreProblem: "旧草图",
+      exitGoal: "旧目标",
+      reconciliationStatus: "pending",
+      requiredDeltas: [
+        { id: "d_v2_a02_111", dimension: "location", subjectId: "char_lu_zhao", fromState: "A", toState: "B", irreversibility: "irreversible", costOrTrigger: "旧草图" },
+      ],
+      emotionCurve: [],
+      effectiveFromChapter: 58,
+      revisionVersion: 1,
+    },
+    {
+      arcId: "arc_v2_09",
+      volumeNumber: 2,
+      arcOrder: 10,
+      title: "实际执行幕",
+      chapterRange: [58, 66],
+      coreProblem: "实际冲突",
+      exitGoal: "实际目标",
+      reconciliationStatus: "reconciled",
+      requiredDeltas: [
+        { id: "d_v2_a09_120", dimension: "facet", facetKey: "cultivation_rank", subjectId: "char_lu_zhao", fromState: "筑基初期", toState: "筑基中期", toStateKey: "筑基中期", irreversibility: "irreversible", costOrTrigger: "突破", fulfillsMilestoneIds: ["m_v2_100"] },
+        { id: "d_v2_a09_121", dimension: "relationship", facetKey: "trust", subjectId: "char_lu_zhao", objectId: "char_ye_qingtang", fromState: "trusting", toState: "bonded", toStateKey: "bonded", irreversibility: "irreversible", costOrTrigger: "托付残页" },
+      ],
+      emotionCurve: [],
+      effectiveFromChapter: 58,
+      revisionVersion: 1,
+    },
+  ];
+  const projectedDeltasInVolume = [
+    { basis: "outline_projection", plannedDeltaId: "d_v2_a09_120", dimension: "facet", facetKey: "cultivation_rank", subjectId: "char_lu_zhao", fromState: "筑基初期", toState: "筑基中期", toStateKey: "筑基中期", irreversibility: "irreversible", fulfillsMilestoneIds: ["m_v2_100"], evidenceQuote: "Ch.62" },
+    // Non-milestone delta refined by audited Patcher from saturated relationship/trust to concrete possession
+    { basis: "outline_projection", plannedDeltaId: "d_v2_a09_121", dimension: "possession", subjectId: "char_lu_zhao", objectId: "char_ye_qingtang", fromState: "旧状态", toState: "把残页副本托付叶青棠保管", irreversibility: "irreversible", evidenceQuote: "Ch.65" },
+  ];
+  const report = reconcileVolumeOutcome({
+    volume,
+    arcs,
+    projectedDeltasInVolume,
+    activeEntities: [],
+    activeFacts: [],
+    facetRegistry,
+    reconciledAtChapter: 96,
+  });
+  assert.equal(report.status, "reconciled", JSON.stringify(report));
+  assert.equal(report.missedDeltaIds.length, 0);
+  assert.equal(report.missedMilestoneIds.length, 0);
+
+  // Milestone-bound delta MUST NOT be bypassed by dimension refinement
+  assert.equal(
+    isObservedDeltaFulfilled(
+      { id: "d_m1", fulfillsMilestoneIds: ["m_v2_100"], dimension: "facet", facetKey: "cultivation_rank", subjectId: "char_lu_zhao", fromState: "筑基初期", toState: "筑基中期", toStateKey: "筑基中期", irreversibility: "irreversible", costOrTrigger: "突破" },
+      [
+        { plannedDeltaId: "d_m1", dimension: "vitality", subjectId: "char_lu_zhao", fromState: "旧伤", toState: "未破境仅疗伤", irreversibility: "irreversible", evidenceQuote: "Ch.62" },
+      ],
+      facetRegistry,
+      { allowClosedEnumByState: true, allowBoundDimensionRefinement: true },
+    ),
+    false,
+  );
+});
+
+test("24. Host state machine preserves explicit non-placeholder fromState on multi-aspect open dimensions (possession/standing/vitality) while strictly hydrating placeholders and location", () => {
+  const ch188 = makeLeanCard({
+    chapterNumber: 188,
+    plannedDeltas: [
+      {
+        id: "d_188_pos",
+        dimension: "possession",
+        subjectId: "char_lu_zhao",
+        toState: "持有赔付清算回执原件，出关引票尚未取得",
+        irreversibility: "irreversible",
+        costOrTrigger: "总账房结清赔付",
+      },
+      {
+        id: "d_188_loc",
+        dimension: "location",
+        subjectId: "char_lu_zhao",
+        toState: "总账房",
+        irreversibility: "elastic",
+        costOrTrigger: "入账房核账",
+      },
+    ],
+  });
+  const ch192 = makeLeanCard({
+    chapterNumber: 192,
+    plannedDeltas: [
+      {
+        id: "d_192_pos_patched",
+        dimension: "possession",
+        subjectId: "char_lu_zhao",
+        fromState: "已于第189章取得盖验出关引票与清算回执，尚缺验放亭副签抄件",
+        toState: "补齐验放亭副签抄件并携全套凭证出关",
+        irreversibility: "irreversible",
+        costOrTrigger: "验放亭对验补签",
+      },
+      {
+        id: "d_192_pos_empty",
+        dimension: "possession",
+        subjectId: "char_lu_zhao",
+        fromState: "",
+        toState: "收起通关木牌",
+        irreversibility: "elastic",
+        costOrTrigger: "过关入囊",
+      },
+      {
+        id: "d_192_loc",
+        dimension: "location",
+        subjectId: "char_lu_zhao",
+        fromState: "模型乱写的假起点",
+        toState: "验放亭",
+        irreversibility: "elastic",
+        costOrTrigger: "赴验放亭",
+      },
+    ],
+  });
+  const proj = hydrateAndProjectPlanningState({
+    cards: [ch192],
+    historicalCards: [ch188],
+  });
+  // Explicit non-placeholder possession fromState is preserved (breaks Auditor-Patcher revert loop)
+  assert.equal(
+    proj.cards[0].plannedDeltas[0].fromState,
+    "已于第189章取得盖验出关引票与清算回执，尚缺验放亭副签抄件",
+  );
+  // Empty/placeholder possession fromState is still hydrated from previous possession track
+  assert.equal(
+    proj.cards[0].plannedDeltas[1].fromState,
+    "补齐验放亭副签抄件并携全套凭证出关",
+  );
+  // Single-valued location ALWAYS authoritatively hydrated by host
+  assert.equal(proj.cards[0].plannedDeltas[2].fromState, "总账房");
+});
+
+test("25. Top-level maxStepJump and minChaptersPerStep on FacetDefinition strictly block 4-tier jumps and rapid breakthroughs", () => {
+  const facetWithTopLevelRules = {
+    facetKey: "cultivation_rank",
+    label: "修为境界",
+    targetEntityTypes: ["character"],
+    valueType: "ordered_enum",
+    orderedValues: [
+      "练气初期", "练气中期", "练气后期", "练气圆满",
+      "筑基初期", "筑基中期", "筑基后期", "筑基圆满",
+      "金丹初期",
+    ],
+    cardinality: "single",
+    // Top-level aliases as emitted by crystallizer in v108
+    maxStepJump: 1,
+    minChaptersPerStep: 4,
+    requireCausalEvent: true,
+  };
+  const gov = resolveFacetGovernance(facetWithTopLevelRules);
+  assert.equal(gov.maxStepJump, 1);
+  assert.equal(gov.minChaptersPerStep, 4);
+  assert.equal(gov.requireCausalEvent, true);
+
+  const histCh41 = makeLeanCard({
+    chapterNumber: 41,
+    plannedDeltas: [
+      {
+        id: "d_41",
+        dimension: "facet",
+        facetKey: "cultivation_rank",
+        subjectId: "char_lu_zhao",
+        fromState: "练气圆满",
+        toState: "筑基初期",
+        irreversibility: "irreversible",
+        costOrTrigger: "冬至论道筑基",
+      },
+    ],
+  });
+  const jumpCh105 = makeLeanCard({
+    chapterNumber: 105,
+    arcId: "arc_v3_01",
+    plannedDeltas: [
+      {
+        id: "d_105",
+        dimension: "facet",
+        facetKey: "cultivation_rank",
+        subjectId: "char_lu_zhao",
+        fromState: "筑基初期",
+        toState: "金丹初期",
+        irreversibility: "irreversible",
+        costOrTrigger: "跳级结丹",
+      },
+    ],
+  });
+  const soonCh43 = makeLeanCard({
+    chapterNumber: 43,
+    arcId: "arc_v1_06",
+    plannedDeltas: [
+      {
+        id: "d_43",
+        dimension: "facet",
+        facetKey: "cultivation_rank",
+        subjectId: "char_lu_zhao",
+        fromState: "筑基初期",
+        toState: "筑基中期",
+        irreversibility: "irreversible",
+        costOrTrigger: "两章后立刻破境",
+      },
+    ],
+  });
+  const tpl = getGenreBeatTemplate("solo_progression_v1");
+  const reportJump = checkOutlineDryRun([jumpCh105], [], tpl, {
+    facetRegistry: [facetWithTopLevelRules],
+    historicalCards: [histCh41],
+  });
+  assert.ok(
+    reportJump.violations.some((v) => v.ruleId === "FACET_STEP_OVERFLOW"),
+    `Expected FACET_STEP_OVERFLOW, got: ${JSON.stringify(reportJump.violations)}`,
+  );
+  const reportSoon = checkOutlineDryRun([soonCh43], [], tpl, {
+    facetRegistry: [facetWithTopLevelRules],
+    historicalCards: [histCh41],
+  });
+  assert.ok(
+    reportSoon.violations.some((v) => v.ruleId === "FACET_STEP_TOO_SOON"),
+    `Expected FACET_STEP_TOO_SOON, got: ${JSON.stringify(reportSoon.violations)}`,
+  );
+});
+
+test("26. Inter-volume time scale gate blocks 350-year collapse while respecting geometric ramps and hour-scale stories, and drift check honors plannedExpectedEndDay", () => {
+  const xianxiaHorizon = {
+    totalValue: 350,
+    unit: "years",
+    estimatedTotalDays: 127750,
+    startCalendarLabel: "灵历三七八一年",
+    rationale: "350年长篇",
+    source: "author_given",
+  };
+  // Vol 4 collapsing to 120 days when phase is 14600d and recommended smooth span is 31690d -> MUST FAIL
+  const collapsed = evaluateInterVolumeTimeSpanScale({
+    volumePlan: {
+      volumeNumber: 4,
+      title: "第4卷",
+      chapterRange: [145, 192],
+      coreConflict: "寒潮",
+      timeSpanBudget: {
+        expectedStartDay: 984,
+        expectedEndDay: 1104,
+        startCalendarLabel: "Day 984",
+        endCalendarLabel: "Day 1104",
+      },
+      effectiveFromChapter: 145,
+      revisionVersion: 1,
+    },
+    timeHorizon: xianxiaHorizon,
+    phaseEstimatedDays: 14600,
+    recommendedTimeSpanDays: 31690,
+    isFinalVolume: false,
+  });
+  assert.equal(collapsed.passed, false);
+
+  // Geometric ramp (7300d phase honored even when linear smooth average is 31690d) -> MUST PASS
+  const healthyGeometric = evaluateInterVolumeTimeSpanScale({
+    volumePlan: {
+      volumeNumber: 3,
+      title: "第3卷",
+      chapterRange: [97, 144],
+      coreConflict: "山门",
+      timeSpanBudget: {
+        expectedStartDay: 901,
+        expectedEndDay: 8201,
+        startCalendarLabel: "Day 901",
+        endCalendarLabel: "Day 8201",
+      },
+      effectiveFromChapter: 97,
+      revisionVersion: 1,
+    },
+    timeHorizon: xianxiaHorizon,
+    phaseEstimatedDays: 7300,
+    recommendedTimeSpanDays: 31690,
+    isFinalVolume: false,
+  });
+  assert.equal(healthyGeometric.passed, true, healthyGeometric.detail);
+
+  // Final volume ending far below 75% of 127750 days -> MUST FAIL
+  const shortFinal = evaluateInterVolumeTimeSpanScale({
+    volumePlan: {
+      volumeNumber: 6,
+      title: "终卷",
+      chapterRange: [251, 300],
+      coreConflict: "飞升",
+      timeSpanBudget: {
+        expectedStartDay: 30000,
+        expectedEndDay: 60000,
+        startCalendarLabel: "Day 30000",
+        endCalendarLabel: "Day 60000",
+      },
+      effectiveFromChapter: 251,
+      revisionVersion: 1,
+    },
+    timeHorizon: xianxiaHorizon,
+    phaseEstimatedDays: 30000,
+    recommendedTimeSpanDays: 97750,
+    isFinalVolume: true,
+  });
+  assert.equal(shortFinal.passed, false);
+
+  // Hour-scale closed dungeon (12 hours) -> exempted & PASS
+  const hourDungeon = evaluateInterVolumeTimeSpanScale({
+    volumePlan: {
+      volumeNumber: 2,
+      title: "下半夜",
+      chapterRange: [11, 20],
+      coreConflict: "逃脱",
+      timeSpanBudget: {
+        expectedStartDay: 1,
+        expectedEndDay: 1,
+        startCalendarLabel: "06:00",
+        endCalendarLabel: "12:00",
+      },
+      effectiveFromChapter: 11,
+      revisionVersion: 1,
+    },
+    timeHorizon: {
+      totalValue: 12,
+      unit: "hours",
+      estimatedTotalDays: 1,
+      startCalendarLabel: "00:00",
+      rationale: "12小时限时副本",
+      source: "author_given",
+    },
+    phaseEstimatedDays: 1,
+    recommendedTimeSpanDays: 1,
+  });
+  assert.equal(hourDungeon.passed, true);
+
+  // End-of-volume drift check honors original `plannedExpectedEndDay` even after `syncVolumeActualEndDay`
+  const drift = evaluateTimeBudgetDrift({
+    currentChapter: 96,
+    storyTime: { day: 899, label: "Day 899" },
+    timeHorizon: xianxiaHorizon,
+    volumePlan: {
+      volumeNumber: 2,
+      title: "第2卷",
+      chapterRange: [49, 96],
+      coreConflict: "疫驿",
+      plannedExpectedEndDay: 2913,
+      actualEndDay: 899,
+      timeSpanBudget: {
+        expectedStartDay: 359,
+        expectedEndDay: 899,
+        startCalendarLabel: "Day 359",
+        endCalendarLabel: "Day 899",
+      },
+      effectiveFromChapter: 49,
+      revisionVersion: 1,
+    },
+    isArcBoundary: true,
+  });
+  assert.equal(drift.severity, "hard_drift", JSON.stringify(drift));
 });

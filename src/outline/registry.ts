@@ -2,6 +2,7 @@ import type {
   ArcPlan,
   ChapterOutlineCard,
   CrystallizedBlueprintDraft,
+  FacetDefinition,
   GenreBeatTemplate,
   OutlineRegistry,
   RevealLifecycleStage,
@@ -167,6 +168,77 @@ export function registerSetpiece(
  * Host-authoritatively stamps canonical `arcId`, `arcOrder`, and `delta.id`
  * across all newly planned arcs so cross-model LLM naming variance never breaks tracking.
  */
+export interface ResolvedFacetGovernance {
+  maxStepJump?: number;
+  minChaptersPerStep?: number;
+  globalCeiling?: string | number;
+  volumeCaps?: Record<number, string | number>;
+  requireCausalEvent?: boolean;
+}
+
+/**
+ * Resolves ordered-facet step/cap governance uniformly across canonical
+ * (`transitionRule` / `scaleGovernance`) and legacy/LLM top-level aliases
+ * (`maxStepJump`, `minChaptersPerStep`, `stepRules`, `maxDeltaPerArc`, `volumeCaps`, `globalCeiling`).
+ */
+export function resolveFacetGovernance(
+  facet: FacetDefinition,
+): ResolvedFacetGovernance {
+  const raw = facet as FacetDefinition & {
+    maxStepJump?: unknown;
+    minChaptersPerStep?: unknown;
+    maxDeltaPerArc?: unknown;
+    globalCeiling?: unknown;
+    volumeCaps?: unknown;
+    requireCausalEvent?: unknown;
+    stepRules?: Record<string, unknown>;
+  };
+  const stepRules =
+    raw.stepRules && typeof raw.stepRules === "object" ? raw.stepRules : undefined;
+  const pickNum = (...vals: unknown[]): number | undefined => {
+    for (const v of vals) {
+      if (typeof v === "number" && Number.isFinite(v)) return v;
+    }
+    return undefined;
+  };
+  const maxStepJump = pickNum(
+    facet.transitionRule?.maxStepJump,
+    facet.scaleGovernance?.maxDeltaPerArc,
+    raw.maxStepJump,
+    stepRules?.maxStepJump,
+    raw.maxDeltaPerArc,
+  );
+  const minChaptersPerStep = pickNum(
+    facet.scaleGovernance?.minChaptersPerStep,
+    raw.minChaptersPerStep,
+    stepRules?.minChaptersPerStep,
+  );
+  const globalCeiling =
+    facet.scaleGovernance?.globalCeiling ??
+    (typeof raw.globalCeiling === "string" || typeof raw.globalCeiling === "number"
+      ? raw.globalCeiling
+      : undefined);
+  const volumeCaps =
+    facet.scaleGovernance?.volumeCaps ??
+    (raw.volumeCaps && typeof raw.volumeCaps === "object" && !Array.isArray(raw.volumeCaps)
+      ? (raw.volumeCaps as Record<number, string | number>)
+      : undefined);
+  const requireCausalEvent =
+    facet.transitionRule?.requireCausalEvent ??
+    (typeof raw.requireCausalEvent === "boolean"
+      ? raw.requireCausalEvent
+      : typeof stepRules?.requireCausalEvent === "boolean"
+        ? stepRules.requireCausalEvent
+        : undefined);
+  return {
+    ...(maxStepJump !== undefined ? { maxStepJump } : {}),
+    ...(minChaptersPerStep !== undefined ? { minChaptersPerStep } : {}),
+    ...(globalCeiling !== undefined ? { globalCeiling } : {}),
+    ...(volumeCaps !== undefined ? { volumeCaps } : {}),
+    ...(requireCausalEvent !== undefined ? { requireCausalEvent } : {}),
+  };
+}
+
 export function sanitizeDeltaAgainstFacets(
   rawDelta: StateDeltaSpec,
   registeredFacetKeys?: Set<string>,

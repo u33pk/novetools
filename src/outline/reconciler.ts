@@ -263,7 +263,11 @@ export function isObservedDeltaFulfilled(
   spec: StateDeltaSpec,
   observedDeltas: ObservedStateDelta[],
   facetRegistry?: FacetDefinition[],
-  options?: { ignorePlannedDeltaId?: boolean },
+  options?: {
+    ignorePlannedDeltaId?: boolean;
+    allowClosedEnumByState?: boolean;
+    allowBoundDimensionRefinement?: boolean;
+  },
 ): boolean {
   const facetsByKey = facetRegistry?.length
     ? new Map(facetRegistry.map((f) => [f.facetKey, f] as const))
@@ -278,7 +282,22 @@ export function isObservedDeltaFulfilled(
         facetsByKey.get(specFacet)?.orderedValues?.length,
     );
   return observedDeltas.some((obs) => {
-    if (obs.subjectId !== spec.subjectId || obs.dimension !== spec.dimension) {
+    if (obs.subjectId !== spec.subjectId) {
+      return false;
+    }
+    if (obs.dimension !== spec.dimension) {
+      // Non-milestone arc deltas whose dimension was refined during audited card patching
+      // (e.g., an already-saturated relationship/trust track converted into a concrete
+      // possession/knowledge consequence on the same subject/object with the same plannedDeltaId).
+      if (
+        options?.allowBoundDimensionRefinement &&
+        !(spec.fulfillsMilestoneIds?.length) &&
+        obs.plannedDeltaId === spec.id &&
+        (spec.objectId === undefined || obs.objectId === spec.objectId) &&
+        obs.toState.trim().length > 0
+      ) {
+        return true;
+      }
       return false;
     }
     if (
@@ -290,11 +309,20 @@ export function isObservedDeltaFulfilled(
     if (spec.objectId !== undefined && obs.objectId !== spec.objectId) {
       return false;
     }
-    if (
-      !options?.ignorePlannedDeltaId &&
-      obs.plannedDeltaId &&
-      obs.plannedDeltaId !== spec.id
-    ) {
+    const closedEnumTrackMatches =
+      isClosedEnumSpec &&
+      (spec.dimension === "facet" ||
+        (spec.dimension === "relationship" &&
+          spec.facetKey === "acquaintance" &&
+          Boolean(spec.objectId) &&
+          obs.objectId === spec.objectId) ||
+        (spec.dimension === "knowledge" &&
+          Boolean(spec.trackKey) &&
+          obs.trackKey === spec.trackKey));
+    const canIgnoreId =
+      Boolean(options?.ignorePlannedDeltaId) ||
+      (Boolean(options?.allowClosedEnumByState) && closedEnumTrackMatches);
+    if (!canIgnoreId && obs.plannedDeltaId && obs.plannedDeltaId !== spec.id) {
       return false;
     }
     if (isDeltaTargetStateFulfilled(spec, obs, facetsByKey)) {
@@ -426,8 +454,27 @@ export function reconcileVolumeOutcome(input: {
   reconciledAtChapter: number;
 }): VolumeReconciliationReport {
   const deltas = input.observedDeltasInVolume ?? input.projectedDeltasInVolume ?? [];
-  const dedupedRequiredById = new Map<string, StateDeltaSpec>();
+  // Deduplicate overlapping same-range arcs (prefer executed arc over unexecuted pending shadow sketch)
+  const effectiveArcsByRange = new Map<string, ArcPlan>();
   for (const arc of input.arcs) {
+    const key = `${arc.chapterRange[0]}..${arc.chapterRange[1]}`;
+    const prev = effectiveArcsByRange.get(key);
+    if (!prev) {
+      effectiveArcsByRange.set(key, arc);
+      continue;
+    }
+    const prevExecuted =
+      Boolean(prev.reconciliationStatus) && prev.reconciliationStatus !== "pending";
+    const currExecuted =
+      Boolean(arc.reconciliationStatus) && arc.reconciliationStatus !== "pending";
+    if (currExecuted && !prevExecuted) {
+      effectiveArcsByRange.set(key, arc);
+    } else if (currExecuted === prevExecuted && (arc.arcOrder ?? 0) >= (prev.arcOrder ?? 0)) {
+      effectiveArcsByRange.set(key, arc);
+    }
+  }
+  const dedupedRequiredById = new Map<string, StateDeltaSpec>();
+  for (const arc of effectiveArcsByRange.values()) {
     for (const spec of arc.requiredDeltas ?? []) {
       dedupedRequiredById.set(spec.id, spec);
     }
@@ -438,7 +485,12 @@ export function reconcileVolumeOutcome(input: {
   const missedHardDeltaIds: string[] = [];
   const carryoverDeltas: StateDeltaSpec[] = [];
   for (const spec of requiredDeltas) {
-    if (isObservedDeltaFulfilled(spec, deltas, input.facetRegistry)) {
+    if (
+      isObservedDeltaFulfilled(spec, deltas, input.facetRegistry, {
+        allowClosedEnumByState: true,
+        allowBoundDimensionRefinement: true,
+      })
+    ) {
       completedDeltaIds.push(spec.id);
     } else {
       missedDeltaIds.push(spec.id);
