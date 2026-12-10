@@ -789,43 +789,44 @@ export interface ConstitutionPatch {
 
 ---
 
-## 13. 下阶段演进规划：大纲低成本去单调与适度释放（待实现 / 规划中）
+## 13. 大纲低成本去单调、世界内生语法防串味与适度释放（v8.5）
 
-> **状态声明**：本节为 **v8.5+ 后续规划设计，当前代码尚未实现**。实施节奏服从全项目优先级：**先完成 300 章 T-07 基线定型与 14B 专用文风渲染闭环（见 `docs/16`），再在大纲层低成本落地本节 P1 方案**。
+> **状态声明**：本节中 **13.2（Step 1：9 引擎 / 3 宏观族冲突轮换 + `diegeticGrammar` 世界内生语法 + Stage 2 `world_medium_drift` 反串味与非调查幕松绑审计）已代码落地**（单测 31/31 通过）；**13.3（适度释放 A/B）、13.4（外部种子注入 Step 2/3）与 13.5（P2 按需重反转）仍为规划待实现项**。
 
-### 13.1 问题定位：为什么先做“低成本去单调”，而不急做“重型惊喜反转引擎”
+### 13.1 问题定位：单调同构 + 现代金融/赛博先验串味
 
-在 v8.4 解决长程事实一致性与 O(1) 规划扩展后，跨卷实测（如 T-07 前两卷 96 章）暴露出的次级体验瓶颈不是事实穿帮，而是**结构玩法同构与局部保守化**：
+在 v8.4 解决长程事实一致性与 O(1) 规划扩展后，跨卷实测（T-07 前 4 卷 162 章）暴露出两项相互叠加的内容体验瓶颈：
 
-1. **换词不换骨的“冲突引擎单调”**：v8.1 已落地的 `pattern-blacklist.ts` 负责拦截相邻卷高频表层机制词重叠，但模型仅靠替换表层名词（例如卷 1 围绕“票根 / 律堂 / 旧账”查案反证，卷 2 换壳为“三驿 / 比对 / 回执”继续查案反证）即可绕过词面去重，导致连续 10+ 幕重复同一套“发现异常 → 核账取证 → 当堂揭穿”流程。
-2. **门禁与修复的均值回归倾向**：部分节奏/过程类经验约束当前按一票否决执行，叠加多轮以“清零违规”为唯一目标的修补，容易把剧情拉回最稳妥、最可预测的路径。
+1. **换词不换骨的“冲突引擎单调”**：v8.1 已落地的 `pattern-blacklist.ts` 负责拦截相邻卷高频表层机制词重叠，但模型仅靠替换表层名词（例如卷 1“票根 / 旧账” → 卷 2“三驿 / 回执” → 卷 3“留样柜 / 批号” → 卷 4“转签簿 / 活印槽”）即可绕过词面去重，连续 16+ 幕停留在同一套查账取证流程。
+2. **大模型先验串味与规划层质感断线**：推理大模型在开放规划下自带强烈的现代金融/供应链合规/软件工程先验（如在传统修真世界自动冒出“三方联保赔付、寒髓配额合同、批号留样、远程登簿、转签节点套利”）；而此前 `ReaderContract.worldMediumAnchor` 仅传给了正文层（`Director` / 正文 `Auditor`），规划层缺失世界观质地约束。
 3. **阶段优先级取舍**：
-   - **P0（主战场）**：打通“大纲 → 导演 → 白描初稿 → 14B 专用文风渲染 → 审校抽取”成品正文闭环；正文层事实保真与人味未过线前，在大纲层堆砌重型反转系统属于错配投入。
-   - **P1（本节核心，低成本高收益）**：用**零额外 Token 的确定性冲突引擎轮换**先根治跨幕/跨卷玩法单调，并在 300 章基线后通过小范围 A/B 验证大纲适度释放方案。
-   - **P2（按需选配，不做默认全书必跑）**：重型惊喜反转套件（`TwistPlan` + 盲测读者预测器 + 对手独立回合 + 多候选骨架择优）会带来 30%~60% 额外规划开销，且在非悬疑/传统升级题材易诱发“为反转而反转”，定位为后续仅在悬疑/智斗/规则怪谈类 `writers_room` 或对应 Genre Skill 激活时按需挂载的可选能力。
+   - **P0（主战场）**：推进 14B 专用文风渲染闭环（见 `docs/16` / `docs/18`）。
+   - **P1 Step 1（已落地，零额外 LLM 调用）**：用纯代码确定性冲突引擎与宏观族轮换冷却 + 每书开书锚定的世界内生语法 `diegeticGrammar` + 复用 Stage 2 独立语义复核的反串味/松绑审计，从底座根治单调与串味。
+   - **P1 Step 2/3（待实验）**：在 Step 1 地基之上，先用经典真人“去专名化冲突核种子库”做免训练上下文抽卡 A/B，确有必要时再验证 14B 情节种子 LoRA（只吐原生局势种子、绝不参与结构规划）。
+   - **P2（按需选配，不做默认全书必跑）**：重型惊喜反转套件（`TwistPlan` + 盲测读者预测器 + 对手独立回合）。
 
-### 13.2 P1-1（零额外 Token）：题材无关“冲突引擎”双层轮换冷却
+### 13.2 P1 Step 1（已实现，零额外 Token）：冲突引擎双层轮换 + `diegeticGrammar` 反串味闭环
 
-与现有 `pattern-blacklist.ts` 互补——后者防**表层意象与机制词复读**，本机制防**底层戏剧玩法复读**：
+落地于 `src/outline/conflict-engine.ts`、`src/domain/memory.ts`、`src/outline/outline-schemas.ts`、`src/outline/slot-gate.ts`、`src/context/compiler.ts`、`src/pipeline/blueprint-machine.ts`、`src/agents/roles/genesis-roles.ts` 与 `src/agents/roles/evaluation-roles.ts`：
 
-1. **通用结构原语（严禁绑定具体题材词表）**：
-   - 在 `ArcPlan` 新增必填字段 `conflictEngine`（以及 `VolumePlan` 汇总主/副引擎分布），取值限定为题材无关的通用冲突类型枚举：
-     - `investigation`（调查取证 / 线索拼图）
-     - `survival_escape`（求生突围 / 限时脱险）
-     - `trial_competition`（试炼竞逐 / 规则比拼）
-     - `negotiation_politics`（博弈谈判 / 势力合纵）
-     - `infiltration_heist`（潜入夺物 / 暗线奇袭）
-     - `defense_escort`（据守护送 / 危机承压）
-     - `expedition_discovery`（探索开拓 / 未知求解）
-     - `direct_confrontation`（正面硬碰 / 决战破局）
-     - `relational_dilemma`（关系抉择 / 信念撕裂 / 余波休整）
-2. **纯代码确定性冷却门禁**（接入 `ArcPlanner` / `NextVolumeLayerExpander` 的 `SLOT_GATING` 与 `DryRunChecker`，不新增 LLM 调用）：
-   - **幕间冷却**：同一 `conflictEngine` 连续出现不得超过 `2` 幕（`maxConsecutiveSameEngine = 2`，高节奏题材可配 `1`）；
-   - **卷内多样性**：单卷达到 `>= 4` 幕时，至少覆盖 `>= 3` 种不同 `conflictEngine`；新卷的主冲突引擎不得与上一卷主冲突引擎完全一致；
-   - **受挫/代价配额（防一路平推）**：每卷至少包含 `>= 1` 条主角不可逆负面代价或局部受挫变化（通过结构化标签标注，严禁用正则从摘要猜语义），打破“每幕线性大胜”的审美疲劳。
-3. **低成本反套路注入**：在 `ArcPlanner` 输入快照中显式展示“近 3 幕已用 `conflictEngine` 及本幕禁用项”，引导模型在规划第一轮即主动切换舞台玩法，而非等门禁打回再补救。
+1. **9 类通用冲突引擎 × 3 大宏观族 + 结局极性（100% 题材无关）**：
+   - **智谋文斗族（`cerebral`）**：`investigation`（调查取证）、`negotiation_politics`（博弈谈判）
+   - **行动奇观族（`kinetic`）**：`survival_escape`（绝境求生）、`infiltration_heist`（潜入夺物）、`defense_escort`（据守护送）、`expedition_discovery`（未知探索/奇观）、`direct_confrontation`（正面交锋/强敌破局）
+   - **竞逐情感族（`character_arena`）**：`trial_competition`（试炼大比/技艺竞逐）、`relational_dilemma`（关系抉择/信念升温或撕裂）
+   - 配套 `ArcPlan.protagonistOutcome`（`decisive_win | costly_advance | partial_setback | strategic_retreat`），避免整卷清一色“憋屈惨胜”或“无脑平推”。
+2. **三道纯代码确定性冷却门禁（开书 / 跨卷 / 卷内 `SLOT_GATING`）**：
+   - **幕间硬冷却**：默认相邻两幕不得复用同 `conflictEngine`（`romance_v1` 放宽 `relational_dilemma` 至连用 2 幕）；开书与跨卷前两幕严禁相同，新卷首幕不得复用上卷尾幕引擎；
+   - **宏观族连发封顶（`maxConsecutiveSameFamily = 2`，`dialectic_arena_v1` 为 `3`）**：根治 `investigation ↔ negotiation_politics` 二人转，连写 2 幕智谋文斗后第 3 幕数学上强制跳入行动奇观族或竞逐情感族；
+   - **卷内多样性与跨卷主引擎轮换**：单卷 `>= 4` 幕至少覆盖 `>= 3` 种引擎、`>= 2` 个宏观族、且卷末幕校验 `protagonistOutcome` 不得全卷单一；新卷 `primaryConflictEngine` 不得复用上卷主引擎，且不得连三卷同属一宏观族。
+3. **世界内生语法 `diegeticGrammar` 与 `worldMediumAnchor` 规划层全程透传**：
+   - `ReaderContract.diegeticGrammar` 在开书立项时由每本书按自身题材钉死三项结构化锚点（经 `evaluateGenesisSlotGate` 强校验）：`nativeConflictVehicles`（`>=2` 类本世界正统冲突与博弈载体）、`anachronismBlacklist`（`>=1` 类严禁乱入的跨界/现代串味语域如现代金融联保套利/工商批号留样/赛博工程节点）、`nativeBreakthroughPath`（本世界正统突破路径）；
+   - `PlanningCanonSnapshot` 永久携带 `worldMediumAnchor`、`diegeticGrammar` 与 `conflictEngineGuard`（不被预算压缩裁剪），同步喂给 `ArcPlanner`、`NextVolumeLayerExpander`、`OutlineDryRunner` 与 `OutlineCardPatcher`，并清理内部提示词里的金融/企业诱导词（如将 `《资产负债表》` 改为 `《前卷因果与状态交接单》`）。
+4. **复用 Stage 2 独立语义复核做“反串味 + 反贴标 + 非调查幕松绑”（零额外 LLM 调用）**：
+   - `PlanningSemanticIssue.category` 新增 `world_medium_drift`，将本幕行动契约（`renderArcTextureAndEngineContract`）注入 `runPlanningSemanticAudit`：
+     - 拦截违背 `anachronismBlacklist` 的金融/赛博/工商串味，以及标了探索/斗法/求生却把高潮写回查账核印的“挂羊头卖狗肉”；
+     - 同时反向给非调查幕松绑：严禁审计员用“缺少书面凭证/签字手续”挑刺探索奇遇、斗法与情感幕，拆除迫使模型退回查账安全区的激励陷阱。
 
-### 13.3 P1-2（300 章基线后 A/B 验证）：“事实从严、叙事从宽”的适度释放
+### 13.3 P1-2（300 章基线后 A/B 验证，待实现）：“事实从严、叙事从宽”的适度释放
 
 一致性只依赖于宿主状态机的**事实不变量**，而不依赖于“模型必须边构思边手写重 JSON 记账”。在 300 章结构化基线定型并经作者确认修订对应铁律条款的前提下，分三层重构约束梯度并做单卷 A/B 对照：
 
@@ -839,7 +840,13 @@ export interface ConstitutionPatch {
 - 将单幕生成拆为两步对照实验：① **自由叙事大纲（无重 Schema）**专注写清人物欲求、博弈碰撞、意外转折与留白；② **隔离结构化抽取**转成轻量章卡喂入既有宿主状态机与确定性门禁（并与原叙事稿双向对账防漏抽）。
 - 验收对照指标：事实不变量违规数（必须维持 `0`）、Stage 1/2 修补轮次、单幕 Token 成本、冲突引擎多样性与人工盲读趣味度。
 
-### 13.4 P2（按需挂载，非默认必跑）：重型惊喜反转与公平悬疑扩展
+### 13.4 P1 Step 2/3（待实验）：外部“非强制冲突核种子”上下文注入路线
+
+为进一步打破单一前沿大模型的构思均值化，同时避免小模型破坏 300 章长程约束，坚持**“只吐局势种子、不参与结构规划、种子仅作非强制灵感”**原则，分两步零浪费验证：
+- **Step 2（免训练经典真人冲突核抽卡库 A/B）**：从 2015 年前经典名作抽取去专名化的冲突核/困境原型，按题材与 `conflictEngine` 分类；`ArcPlanner` 规划前随机抽 3 条注入上下文供大模型借鉴或拒用，先测对内容鲜活度与审计通过率的真实影响；
+- **Step 3（仅当 Step 2 静态库触顶时再训 14B 情节种子 LoRA）**：复用 Step 2 同批语料微调局部局面种子生成器，输入 `[diegeticGrammar + 目标 conflictEngine + 当前 3~5 条旧锚点]` 只输出纯白话局势种子（绝不输出 JSON/Delta），对照 Step 2 静态库与无种子基线做单卷盲测后再决定是否采纳（遵循 `docs/17` M5 实验红线）。
+
+### 13.5 P2（按需挂载，非默认必跑）：重型惊喜反转与公平悬疑扩展
 
 待 P0 正文闭环与 P1 低成本去单调验证稳固后，仅面向强悬疑、规则怪谈、多方智斗书目提供可选模块：
 - **结构化 `TwistPlan` 资产**：声明读者错误预期、真实底层真相（隔离进 `TruthBible`，禁入写手窗口）、`>=2~3` 条公平线索及埋设窗、误导点（仅入角色 `belief`）、揭示窗与旧事件重解清单；配合修复白名单亮点锁，防止审计与 Patcher 把精心埋设的反转修平。

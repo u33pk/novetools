@@ -65,8 +65,12 @@ import type {
 } from "../../domain/index.js";
 import { extractStoryMinutes, inferStoryPeriodOrder } from "../../memory/index.js";
 import {
+  CONFLICT_ENGINE_IDS,
   formatCanonicalArcId,
+  normalizeArcOutcomeToken,
+  normalizeConflictEngineToken,
   normalizeKeyEventPolicies,
+  renderArcTextureAndEngineContract,
   renderPlanningTrackLedger,
   validateArcPlanOutput,
   validateNextVolumeOutput,
@@ -279,12 +283,12 @@ export class GenesisBlueprintRoles {
         "- 第 1 轮只输出世界底座、铁律、角色生态、舞台目录、FacetRegistry、keyEventPolicies 与种子实体/事实（不输出 Roadmap/Volume/Arc）；",
         "- 第 2 轮基于第 1 轮已确定的真实实体 ID、舞台 ID 与 Facet 枚举，输出全书 bookRoadmap、第 1 卷 volumePlans、前两幕 arcPlans 与 seedForeshadowing。",
         "【硬性门禁要求 —— 缺少任何一项都会被打回重填！】",
-        "1. L0 ReaderContract：必须有 logline、coreEmotionalPayoff、highlightScenes、worldMediumAnchor（用 1~2 句话钉死世界客观媒介、失败/死亡真实后果与群像生态分化原则，严禁把特定性格/报秒算CD写成全员模板）、namingCulture（贴合世界媒介的命名文化）、tabooDirectivePairs（每条 taboo 配正面替代写法）。",
+        "1. L0 ReaderContract：必须有 logline、coreEmotionalPayoff、highlightScenes、worldMediumAnchor（用 1~2 句话钉死世界客观媒介、失败/死亡真实后果与群像生态分化原则，严禁把特定性格/报秒算CD写成全员模板）、namingCulture（贴合世界媒介的命名文化）、**diegeticGrammar（世界内生语法：`nativeConflictVehicles` 列出 3~6 类属于本世界的正统冲突/博弈/奇观载体，`anachronismBlacklist` 列出 2~4 类严禁乱入本世界的跨界/现代串味语域如现代金融信贷联保套利、工商批号留样、赛博工程节点接口等，`nativeBreakthroughPath` 写明本世界正统突破/破局路径）**、tabooDirectivePairs（每条 taboo 配正面替代写法）。",
         "2. L1 三层立体角色生态（>= 6 名具名角色，拒绝冷面圣人主角）：authorProfile.characterCards 至少包含 4~6 名核心/高光角色并提供完整 gender ('male'|'female')、isSpotlight、可选 diegeticNicknamePlan、want / fear / misbelief、hardBoundary / habitualDefense / evolvingMisbelief / stakes / voiceSample！同时在 seedEntities 中注册至少 3 名常驻配角（均须注明 gender，lifecycle='active', firstSeenChapter=0, lastSeenChapter=0）与主要势力实体（type='faction'）。若作者要求大群像（如 20 人以上），本步先建核心 6~8 名人物 + 势力实体，其余角色由后续批量扩员器自动补齐。",
         "3. L2 多维物理舞台（>= 6 个不同场景）：seedEntities 中 type='location' 至少 6 个空间显著不同的地点，且 authorProfile.stageCatalog 至少 6 个，每项有 >=2 个非重复 sensoryDetails 与 dramaticAffordance。若作者要求发现锁，discoveryPredicates 必须是结构化 StatePredicateAssertion 数组（subjectId/predicate='knows'/objectEntityId/op='exists'/label），开局已知普通舞台留空；connections 必须使用 {toStageId,minTravelMinutes} 双向可达边。若作者显式要求关键事件，authorProfile.keyEventPolicies 必须逐项保留 eventKey、allowedChapterRanges、maxOccurrences、requiredConflictTypes、requiredSceneFunctions 与 requiredDeltaTarget。",
         "4. 文风与意象严格隔离：authorProfile.styleDna（以及 constitution.styleGuide）中绝不允许出现任何具体道具或环境意象词，只能写句法、叙述距离、对白比例与潜台词法则；具体意象登记到 authorProfile.motifBudget（至少 3 项）。",
         `5. L3/L4 节拍包、时间总盘子与 StateDelta 预算：绑定模板 "${input.template.templateId}"，确立 authorProfile.timeHorizon（含 totalValue/unit/estimatedTotalDays/startCalendarLabel/rationale），并在 volumePlans 与每个 arcPlan 中分配连续的 timeSpanBudget（跨幕日历必须与天数严格连续）。在 seedFacts 中钉死主角与核心配角的初始阶位/位置锚点（如 custom_facet:<facetKey>）。`,
-        "6. 全书宏观灯塔 + 第 1 卷前两幕（远粗近细）：authorProfile.targetTotalChapters 精确填写目标总章数；bookRoadmap.phases 覆盖 1..targetTotalChapters 的 4~8 个阶段（每阶段带 estimatedChapterSpan/thematicGoal/scaleLimitNote/milestoneDeltas）；volumePlans 规划第 1 卷（总章数>=120时首卷 45~80 章）；arcPlans 规划第 1 卷前两幕（每幕 6~10 章，绝不超过 12 章），配备 timeSpanBudget、requiredDeltas（条数>=本幕章数，>=60% 为 irreversible 或 info_shift）、entryPredicates/exitPredicates、逐章 emotionCurve（intensity 1..5 波浪起伏，每幕至少 1 个峰值>=4）、stageRotation（allowedStageIds 覆盖多个已解锁舞台）。",
+        "6. 全书宏观灯塔 + 第 1 卷前两幕（远粗近细 + 玩法轮换）：authorProfile.targetTotalChapters 精确填写目标总章数；bookRoadmap.phases 覆盖 1..targetTotalChapters 的 4~8 个阶段（每阶段带 estimatedChapterSpan/thematicGoal/scaleLimitNote/milestoneDeltas）；volumePlans 规划第 1 卷（总章数>=120时首卷 45~80 章）并填写 `primaryConflictEngine`；arcPlans 规划第 1 卷前两幕（每幕 6~10 章，绝不超过 12 章），**每幕必填 `conflictEngine`（取自 `[investigation | survival_escape | trial_competition | negotiation_politics | infiltration_heist | defense_escort | expedition_discovery | direct_confrontation | relational_dilemma]`，且前两幕严禁使用相同 `conflictEngine`！）与 `protagonistOutcome`（`decisive_win | costly_advance | partial_setback | strategic_retreat`）**，配备 timeSpanBudget、requiredDeltas（条数>=本幕章数，>=60% 为 irreversible 或 info_shift）、entryPredicates/exitPredicates、逐章 emotionCurve（intensity 1..5 波浪起伏，每幕至少 1 个峰值>=4）、stageRotation（allowedStageIds 覆盖多个已解锁舞台）。所有冲突载体必须严格服从第 1 轮确立的 `diegeticGrammar`。",
         "6.1 承重语义结构：knowledge/relationship/belief 的 milestoneDeltas 与 requiredDeltas 带稳定 trackKey/toStateKey；知识阶段用 unknown/aware/suspected/believed/confirmed/refuted，相遇历史用 facetKey=acquaintance（unmet/acquainted/identified），动态信任用 facetKey=trust 且 objectId=关系另一方。",
         `7. 自由发挥与溯源标记：creativeLiberty = "${input.creativeLiberty}"。JSON 字符串内引用请用中文弯引号“”，严禁未转义英文双引号；必须输出单行紧凑无缩进 JSON，每条描述保持凝练（12~35字）。`,
         input.skillGuidance ? `\n${input.skillGuidance}` : "",
@@ -339,6 +343,19 @@ export class GenesisBlueprintRoles {
               coreEmotionalPayoff: "读者核心情绪兑现",
               worldMediumAnchor: "客观媒介与真实得失筹码",
               namingCulture: "贴合世界观媒介的命名文化",
+              diegeticGrammar: {
+                nativeConflictVehicles: [
+                  "本世界正统冲突与博弈载体1（紧扣世界观本身，拒绝现代金融/审计/赛博跨界套壳）",
+                  "本世界正统冲突与博弈载体2",
+                  "本世界正统冲突与博弈载体3",
+                ],
+                anachronismBlacklist: [
+                  "严禁乱入本世界的跨界/现代化串味语域1（如古风修真禁现代金融联保赔付/配额合同套利）",
+                  "严禁乱入本世界的跨界/现代化串味语域2（如古风修真禁现代工商质检批号留样/赛博节点接口协议）",
+                ],
+                nativeBreakthroughPath: "本世界正统成长突破与高潮破局路径",
+                source: "agent_proposed",
+              },
               highlightScenes: ["名场面1", "名场面2"],
               toneBenchmarks: ["参考质感"],
               tabooDirectivePairs: [
@@ -707,6 +724,7 @@ export class GenesisBlueprintRoles {
               chapterRange: [1, 48],
               coreConflict: "第一卷核心矛盾",
               climaxTarget: "第一卷高潮",
+              primaryConflictEngine: "expedition_discovery",
               facetCaps: {},
               effectiveFromChapter,
               revisionVersion: 1,
@@ -729,6 +747,8 @@ export class GenesisBlueprintRoles {
               title: "第一幕 幕名",
               chapterRange: [1, 8],
               coreProblem: "本幕核心变化问题",
+              conflictEngine: "survival_escape",
+              protagonistOutcome: "costly_advance",
               expectedPayoffForeshadowingIds: [],
               expectedPlantForeshadowingTitles: ["开篇伏笔"],
               exitGoal: "出幕目标",
@@ -923,17 +943,31 @@ export class GenesisBlueprintRoles {
           draft.bookRoadmap?.narrativeSpine ?? draft.authorProfile?.narrativeSpine,
         ...(input.truthBible ? { truthBible: input.truthBible } : {}),
       },
-      volumePlans: Array.isArray(draft.volumePlans) ? draft.volumePlans : [],
+      volumePlans: Array.isArray(draft.volumePlans)
+        ? draft.volumePlans.map((v) => {
+            const normPrimary = normalizeConflictEngineToken(v.primaryConflictEngine);
+            return {
+              ...v,
+              ...(normPrimary ? { primaryConflictEngine: normPrimary } : {}),
+            };
+          })
+        : [],
       arcPlans: Array.isArray(draft.arcPlans)
-        ? draft.arcPlans.map((a, idx) => ({
-            ...a,
-            timeSpanBudget: a.timeSpanBudget ?? {
-              expectedStartDay: idx * 30 + 1,
-              expectedEndDay: (idx + 1) * 30,
-              startCalendarLabel: `第${idx + 1}阶段初`,
-              endCalendarLabel: `第${idx + 1}阶段末`,
-            },
-          }))
+        ? draft.arcPlans.map((a, idx) => {
+            const normEng = normalizeConflictEngineToken(a.conflictEngine);
+            const normOut = normalizeArcOutcomeToken(a.protagonistOutcome);
+            return {
+              ...a,
+              ...(normEng ? { conflictEngine: normEng } : {}),
+              ...(normOut ? { protagonistOutcome: normOut } : {}),
+              timeSpanBudget: a.timeSpanBudget ?? {
+                expectedStartDay: idx * 30 + 1,
+                expectedEndDay: (idx + 1) * 30,
+                startCalendarLabel: `第${idx + 1}阶段初`,
+                endCalendarLabel: `第${idx + 1}阶段末`,
+              },
+            };
+          })
         : [],
       seedEntities: (() => {
         const stampGenderPrefix = (
@@ -1977,9 +2011,21 @@ export class GenesisBlueprintRoles {
 
     const protagonistEntityId = (input.draft.authorProfile.characterCards ?? [])
       .find((card) => card.roleType === "protagonist")?.entityId;
+    const textureAndEngineContract = renderArcTextureAndEngineContract({
+      arc: targetArcs[0],
+      worldMediumAnchor:
+        input.planningSnapshot?.worldMediumAnchor ??
+        input.draft.authorProfile.readerContract?.worldMediumAnchor,
+      diegeticGrammar:
+        input.planningSnapshot?.diegeticGrammar ??
+        input.draft.authorProfile.readerContract?.diegeticGrammar,
+    });
 
     const baseSystemPrompt = [
       "你是超长篇小说大纲俯瞰排片师（Outline Dry-Runner / outlinePlanner）。在不写正文的前提下，将本幕按小批（每批最多 4 章）展开为轻量、干净、剧情扎实的 ChapterOutlineCard[]。",
+      ...(textureAndEngineContract
+        ? ["", "【世界内生质感与本幕冲突引擎硬契约（必须落实到具体事件，严禁串味或挂羊头卖狗肉！）】", textureAndEngineContract]
+        : []),
       "【核心分工：宿主当状态机，你当编剧】",
       "- 不需要输出 planningEvents、actorDecisions 或 keyEventRealization（微观拆镜与角色预演留给单章 Director 与幕末复核）。",
       "- 前态 fromState / fromStateKey 由宿主状态机自动从历史与前章回填！你只需清晰填写目标变化 toState（及 knowledge/relationship/belief 的 toStateKey）与具体现场起因/代价 costOrTrigger。",
@@ -2013,7 +2059,7 @@ export class GenesisBlueprintRoles {
             participantIds: Array.from(new Set([sampleLeadId, sampleSecondId])),
             focusCastIds: Array.from(new Set([sampleLeadId, sampleSecondId])),
             ambientCast: ["场景氛围群演描述"],
-            conflictType: "规则博弈",
+            conflictType: "本幕对应冲突类型",
             timeFlowMode: "routine_skip",
             targetStoryTime: {
               day:
@@ -2328,6 +2374,7 @@ export class GenesisBlueprintRoles {
       evidence?: string;
     }>;
     worldSnapshot: string;
+    arcTextureAndEngineContract?: string;
     allowedStageIds: string[];
     activeStages: StageLocationSpec[];
     availableArcDeltaIds?: Array<Record<string, unknown>>;
@@ -2394,6 +2441,9 @@ export class GenesisBlueprintRoles {
       "",
       "【宿主确定性状态快照】",
       input.worldSnapshot || "（暂无历史轨道）",
+      ...(input.arcTextureAndEngineContract
+        ? ["", "【世界内生质感与本幕冲突引擎硬契约（修补时严禁串味或退回查账套路）】", input.arcTextureAndEngineContract]
+        : []),
       "",
       "【相关章卡完整当前 JSON（修改依据）】",
       JSON.stringify(visibleCards),
@@ -2533,7 +2583,13 @@ export class GenesisBlueprintRoles {
       baseSystemPrompt: [
         "你是超长篇小说卷内滚动幕规划师（ArcPlanner）。基于当前真实 Canon 快照（PlanningCanonSnapshot）与本卷剩余里程碑，为当前卷规划下一幕完整、可执行、可对账的 `ArcPlan`（只输出单行紧凑合法 JSON）。",
         "【硬性契约（严格机检）】",
-        `1. 幕坐标锁定：volumeNumber=${input.targetVolume.volumeNumber}，chapterRange 必须严格为 [${startCh}, ${endCh}]（共 ${span} 章），arcId 填 "${canonicalArcId}"。`,
+        `1. 幕坐标与冲突引擎轮换锁定：volumeNumber=${input.targetVolume.volumeNumber}，chapterRange 必须严格为 [${startCh}, ${endCh}]（共 ${span} 章），arcId 填 "${canonicalArcId}"。**必须填写 \`conflictEngine\`（仅限 [${CONFLICT_ENGINE_IDS.join(" | ")}] 之一）与 \`protagonistOutcome\`（[decisive_win | costly_advance | partial_setback | strategic_retreat] 之一）**，严格服从 \`planningSnapshot.conflictEngineGuard\`：${input.planningSnapshot.conflictEngineGuard?.guidanceNote ?? "严禁与上幕重复引擎，并打破单一惨胜节奏"}。`,
+        input.planningSnapshot.worldMediumAnchor || input.planningSnapshot.diegeticGrammar
+          ? `1.5 世界内生质感红线（严禁金融/赛博/工商审计串味！）：${renderArcTextureAndEngineContract({
+              worldMediumAnchor: input.planningSnapshot.worldMediumAnchor,
+              diegeticGrammar: input.planningSnapshot.diegeticGrammar,
+            })}`
+          : "",
         `2. 变化量与结转承接：requiredDeltas 条数精确控制在 ${span} ~ ${span + 1} 条（不要堆过多冗余条目导致结构遗漏），至少 60% 为 irreversible 或 info_shift；每条 dimension 仅限 [relationship | knowledge | belief | location | possession | standing | vitality | facet] 之一；若输入中存在 \`carryoverDeltas\`，须承接并保留原 id，同时填入 \`carryoverDeltaIds\`；${
           input.planningSnapshot.remainingVolumeMilestones.length > 0
             ? "并至少推进 1 条本卷 `remainingVolumeMilestones`；承接里程碑的 Delta 必须在该 Delta 的 `fulfillsMilestoneIds` 中显式填写对应里程碑 ID，禁止只复制里程碑文本而丢失血缘。"
@@ -2563,6 +2619,15 @@ export class GenesisBlueprintRoles {
             title: "本幕标题",
             chapterRange: [startCh, endCh],
             coreProblem: "本幕核心冲突与任务目标",
+            conflictEngine:
+              input.planningSnapshot.conflictEngineGuard?.recommendedEnginesForNextArc[0] ??
+              "expedition_discovery",
+            protagonistOutcome:
+              input.planningSnapshot.conflictEngineGuard?.usedOutcomesInCurrentVolume.length === 1 &&
+              input.planningSnapshot.conflictEngineGuard.usedOutcomesInCurrentVolume[0] ===
+                "costly_advance"
+                ? "decisive_win"
+                : "costly_advance",
             expectedPayoffForeshadowingIds: [],
             expectedPlantForeshadowingTitles: ["新埋伏笔标题"],
             exitGoal: "出幕时必须达成的不可逆局面",
@@ -2700,6 +2765,8 @@ export class GenesisBlueprintRoles {
           arcId: a.arcId,
           title: a.title,
           chapterRange: a.chapterRange,
+          conflictEngine: a.conflictEngine,
+          protagonistOutcome: a.protagonistOutcome,
           coreProblem: a.coreProblem,
           exitGoal: a.exitGoal,
           timeSpanBudget: a.timeSpanBudget,
@@ -2842,6 +2909,7 @@ export class GenesisBlueprintRoles {
         entryPredicates?: VolumePlan["entryPredicates"];
         exitPredicates?: VolumePlan["exitPredicates"];
         timeSpanBudget: NonNullable<VolumePlan["timeSpanBudget"]>;
+        primaryConflictEngine?: VolumePlan["primaryConflictEngine"];
         archetypePlan?: VolumePlan["archetypePlan"];
       };
       arcPlans: Array<Omit<ArcPlan, "effectiveFromChapter" | "revisionVersion">>;
@@ -2861,9 +2929,15 @@ export class GenesisBlueprintRoles {
       role: "crystallizer",
       validate: (raw) => validateNextVolumeOutput(raw),
       baseSystemPrompt: [
-        `你是超长篇小说分形跨卷架构师（Inter-Volume Layer Expander）。现在正在承接第 ${input.balanceSheet.completedVolumeNumber} 卷的《资产负债表》，专门规划**第 ${input.targetVolumeNumber} 卷**（严格覆盖第 ${volStart}..${volEnd} 章），只输出单行紧凑合法 JSON。`,
+        `你是超长篇小说分形跨卷架构师（Inter-Volume Layer Expander）。现在正在承接第 ${input.balanceSheet.completedVolumeNumber} 卷的《前卷因果与状态交接单》，专门规划**第 ${input.targetVolumeNumber} 卷**（严格覆盖第 ${volStart}..${volEnd} 章），只输出单行紧凑合法 JSON。`,
         "【跨卷铁律（绝不可违反！）】",
-        `1. 严禁修改历史卷与宪法：仅规划 volumeNumber=${input.targetVolumeNumber}、chapterRange=[${volStart}, ${volEnd}] 的新卷与新卷**前 2 幕**（**arcPlans 严格只输出 2 幕**，不要一次性输出 3~5 幕，后续幕由卷内 ArcPlanner 滚动生成！每幕 7~10 章，从第 ${volStart} 章连续起排，arcId 用 arc_v${input.targetVolumeNumber}_01 / arc_v${input.targetVolumeNumber}_02；**每幕 \`requiredDeltas\` 条数必须 >= 该幕章数**，例如 8 章的幕至少给 8 条 \`requiredDeltas\`！）。每条 \`requiredDeltas[].dimension\` 与 \`milestoneDeltas[].dimension\` **仅限 [relationship | knowledge | belief | location | possession | standing | vitality | facet] 之一**（严禁自造 debt / cost / status / power 等非标准枚举，题材专属维度一律填 \`"facet"\` 并配 \`facetKey\`！）。严禁覆写全书铁律；若新卷引入新的局部机制，仅可放进可选 \`constitutionPatch\`。`,
+        `1. 严禁修改历史卷与宪法：仅规划 volumeNumber=${input.targetVolumeNumber}、chapterRange=[${volStart}, ${volEnd}] 的新卷与新卷**前 2 幕**（**arcPlans 严格只输出 2 幕**，不要一次性输出 3~5 幕，后续幕由卷内 ArcPlanner 滚动生成！每幕 7~10 章，从第 ${volStart} 章连续起排，arcId 用 arc_v${input.targetVolumeNumber}_01 / arc_v${input.targetVolumeNumber}_02；**每幕 \`requiredDeltas\` 条数必须 >= 该幕章数**，例如 8 章的幕至少给 8 条 \`requiredDeltas\`！）。**volumePlan 必填 \`primaryConflictEngine\`（取自 [${CONFLICT_ENGINE_IDS.join(" | ")}] 且严禁复用 \`planningSnapshot.conflictEngineGuard.bannedPrimaryEnginesForNextVolume\`），前两幕各自必填互不相同的 \`conflictEngine\` 与 \`protagonistOutcome\`（且首幕不得复用上卷尾幕引擎）！** 每条 \`requiredDeltas[].dimension\` 与 \`milestoneDeltas[].dimension\` **仅限 [relationship | knowledge | belief | location | possession | standing | vitality | facet] 之一**（严禁自造 debt / cost / status / power 等非标准枚举，题材专属维度一律填 \`"facet"\` 并配 \`facetKey\`！）。严禁覆写全书铁律；若新卷引入新的局部机制，仅可放进可选 \`constitutionPatch\`。`,
+        input.planningSnapshot.worldMediumAnchor || input.planningSnapshot.diegeticGrammar
+          ? `1.2 世界内生质感红线（绝不可串味为现代金融/工商审计/赛博系统！）：${renderArcTextureAndEngineContract({
+              worldMediumAnchor: input.planningSnapshot.worldMediumAnchor,
+              diegeticGrammar: input.planningSnapshot.diegeticGrammar,
+            })}`
+          : "",
         `1.1 承重状态轨道：knowledge / relationship / belief Delta 必须带稳定 trackKey/fromStateKey/toStateKey，知识阶段仅用 unknown/aware/suspected/believed/confirmed/refuted；相遇历史用 facetKey=acquaintance 与 unmet/acquainted/identified，动态信任统一 facetKey=trust 且 objectId=关系另一方；facet 里程碑也带 trackKey 和对应状态键。关键事件策略必须保留并细化 requiredSceneFunctions。`,
         `2. 严禁复活亡者：\`deceasedEntityIds\` 中的角色绝不得出现在新卷阵容、Delta 或伏笔中。`,
         "3. 强制承接跨卷资产：必须延续存活核心角色（`survivingCoreEntities`），并从 `longArcVaultToAwaken` 中至少挑选 1 条主线长伏笔放入 `awakenedVaultIds` 与新卷前 2 幕的回收/推进计划中。",
@@ -2945,6 +3019,14 @@ export class GenesisBlueprintRoles {
               endCalendarLabel: `第${prevEndDay + dynamicVolSpan}天`,
               rationale: "无缝衔接上卷终点并按全书时间总盘子覆盖本卷跨度",
             },
+            primaryConflictEngine:
+              input.planningSnapshot.conflictEngineGuard?.recommendedEnginesForNextArc.find(
+                (eng) =>
+                  !(
+                    input.planningSnapshot.conflictEngineGuard
+                      ?.bannedPrimaryEnginesForNextVolume ?? []
+                  ).includes(eng),
+              ) ?? "expedition_discovery",
             archetypePlan: {
               structureArchetype: "与近3卷不同的新结构原型",
               conflictEngine: "新冲突引擎",
@@ -2962,6 +3044,10 @@ export class GenesisBlueprintRoles {
               title: "新卷第1幕",
               chapterRange: [volStart, volStart + 8],
               coreProblem: "本幕核心任务",
+              conflictEngine:
+                input.planningSnapshot.conflictEngineGuard?.recommendedEnginesForNextArc[0] ??
+                "expedition_discovery",
+              protagonistOutcome: "costly_advance",
               expectedPayoffForeshadowingIds: input.balanceSheet.longArcVaultToAwaken
                 .slice(0, 1)
                 .map((f) => f.id),
@@ -3078,6 +3164,9 @@ export class GenesisBlueprintRoles {
       entryPredicates: parsed.volumePlan.entryPredicates,
       exitPredicates: parsed.volumePlan.exitPredicates,
       timeSpanBudget: parsed.volumePlan.timeSpanBudget,
+      ...(parsed.volumePlan.primaryConflictEngine
+        ? { primaryConflictEngine: parsed.volumePlan.primaryConflictEngine }
+        : {}),
       ...(parsed.volumePlan.archetypePlan
         ? { archetypePlan: parsed.volumePlan.archetypePlan }
         : {}),

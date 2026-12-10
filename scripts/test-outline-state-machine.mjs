@@ -4,16 +4,22 @@ import {
   applyChapterCardPatches,
   bindCardsToOutlineRegistry,
   checkOutlineDryRun,
+  computeConflictEngineGuards,
   createInitialOutlineRegistry,
+  evaluateArcConflictEngineCompliance,
+  evaluateGenesisSlotGate,
   evaluateInterVolumeTimeSpanScale,
   evaluateSinglePredicate,
   evaluateTimeBudgetDrift,
+  evaluateVolumeConflictEngineCompliance,
   getGenreBeatTemplate,
   hydrateAndProjectPlanningState,
   isObservedDeltaFulfilled,
   reconcileVolumeOutcome,
+  renderArcTextureAndEngineContract,
   renderPlanningWorldSnapshot,
   resolveFacetGovernance,
+  validateArcPlanOutput,
   validateNextVolumeOutput,
   validateOutlineCardPatchOutput,
   validateOutlineCardsOutput,
@@ -1721,4 +1727,289 @@ test("26. Inter-volume time scale gate blocks 350-year collapse while respecting
     isArcBoundary: true,
   });
   assert.equal(drift.severity, "hard_drift", JSON.stringify(drift));
+});
+
+test("27. Conflict engine cooldown blocks consecutive same engine AND 3-arc same-family ping-pong (cerebral lock-in)", () => {
+  const mkArc = (arcId, range, conflictEngine, protagonistOutcome = "costly_advance") => ({
+    arcId,
+    volumeNumber: 1,
+    title: arcId,
+    chapterRange: range,
+    coreProblem: "核心冲突",
+    expectedPayoffForeshadowingIds: [],
+    expectedPlantForeshadowingTitles: [],
+    exitGoal: "出幕",
+    conflictEngine,
+    protagonistOutcome,
+    effectiveFromChapter: range[0],
+    revisionVersion: 1,
+  });
+
+  // Arc 1 = investigation -> Arc 2 = investigation MUST FAIL
+  const arc1 = mkArc("arc_v1_01", [1, 8], "investigation");
+  const guard2 = computeConflictEngineGuards({
+    allPreviousArcs: [arc1],
+    currentVolumeArcs: [arc1],
+    templateId: "solo_progression_v1",
+  });
+  assert.ok(guard2.bannedEnginesForNextArc.includes("investigation"));
+  const sameEngineRes = evaluateArcConflictEngineCompliance({
+    arc: mkArc("arc_v1_02", [9, 16], "investigation"),
+    guard: guard2,
+    currentVolumeArcs: [arc1],
+    templateId: "solo_progression_v1",
+  });
+  assert.equal(sameEngineRes.passed, false);
+
+  // Arc 1 = investigation (cerebral) -> Arc 2 = negotiation_politics (cerebral)
+  // -> Arc 3 = investigation (3rd consecutive cerebral!) MUST BE BLOCKED by macro-family cap!
+  const arc2 = mkArc("arc_v1_02", [9, 16], "negotiation_politics");
+  const guard3 = computeConflictEngineGuards({
+    allPreviousArcs: [arc1, arc2],
+    currentVolumeArcs: [arc1, arc2],
+    templateId: "solo_progression_v1",
+  });
+  assert.ok(guard3.bannedFamiliesForNextArc.includes("cerebral"));
+  assert.ok(guard3.bannedEnginesForNextArc.includes("investigation"));
+  assert.ok(guard3.bannedEnginesForNextArc.includes("negotiation_politics"));
+  const pingPongRes = evaluateArcConflictEngineCompliance({
+    arc: mkArc("arc_v1_03", [17, 26], "investigation"),
+    guard: guard3,
+    currentVolumeArcs: [arc1, arc2],
+    templateId: "solo_progression_v1",
+  });
+  assert.equal(pingPongRes.passed, false);
+
+  // Jumping into kinetic family (expedition_discovery) MUST PASS
+  const kineticRes = evaluateArcConflictEngineCompliance({
+    arc: mkArc("arc_v1_03", [17, 26], "expedition_discovery", "decisive_win"),
+    guard: guard3,
+    currentVolumeArcs: [arc1, arc2],
+    templateId: "solo_progression_v1",
+  });
+  assert.equal(kineticRes.passed, true, kineticRes.detail);
+});
+
+test("28. Volume diversity enforces >=3 distinct engines, >=2 macro families, and non-monotone protagonistOutcome on closing arc", () => {
+  const mkArc = (arcId, range, conflictEngine, protagonistOutcome) => ({
+    arcId,
+    volumeNumber: 1,
+    title: arcId,
+    chapterRange: range,
+    coreProblem: "冲突",
+    expectedPayoffForeshadowingIds: [],
+    expectedPlantForeshadowingTitles: [],
+    exitGoal: "出幕",
+    conflictEngine,
+    protagonistOutcome,
+    effectiveFromChapter: range[0],
+    revisionVersion: 1,
+  });
+
+  // 3 arcs alternating only 2 kinetic engines (all costly_advance)
+  const prev3 = [
+    mkArc("arc_v1_01", [1, 10], "survival_escape", "costly_advance"),
+    mkArc("arc_v1_02", [11, 20], "direct_confrontation", "costly_advance"),
+    mkArc("arc_v1_03", [21, 30], "survival_escape", "costly_advance"),
+  ];
+  const guard4 = computeConflictEngineGuards({
+    allPreviousArcs: prev3,
+    currentVolumeArcs: prev3,
+    templateId: "solo_progression_v1",
+  });
+  // Trying 4th arc as direct_confrontation + costly_advance fails BOTH engine diversity (<3), family diversity (<2), and monotone outcome
+  const fail4 = evaluateArcConflictEngineCompliance({
+    arc: mkArc("arc_v1_04", [31, 40], "direct_confrontation", "costly_advance"),
+    guard: guard4,
+    currentVolumeArcs: prev3,
+    isClosingArcInVolume: true,
+    templateId: "solo_progression_v1",
+  });
+  assert.equal(fail4.passed, false);
+  assert.ok(fail4.violations.length >= 2, JSON.stringify(fail4.violations));
+
+  // Switching to trial_competition (character_arena family, 3rd distinct engine) + decisive_win passes cleanly
+  const pass4 = evaluateArcConflictEngineCompliance({
+    arc: mkArc("arc_v1_04", [31, 40], "trial_competition", "decisive_win"),
+    guard: guard4,
+    currentVolumeArcs: prev3,
+    isClosingArcInVolume: true,
+    templateId: "solo_progression_v1",
+  });
+  assert.equal(pass4.passed, true, pass4.detail);
+});
+
+test("29. Cross-volume primaryConflictEngine cooldown blocks back-to-back repeats, 3rd same-family volume, and identical opening arc engine", () => {
+  const mkVol = (num, primaryConflictEngine) => ({
+    volumeNumber: num,
+    title: `Vol ${num}`,
+    chapterRange: [(num - 1) * 45 + 1, num * 45],
+    coreConflict: "主矛盾",
+    climaxTarget: "高潮",
+    facetCaps: {},
+    primaryConflictEngine,
+    effectiveFromChapter: (num - 1) * 45 + 1,
+    revisionVersion: 1,
+  });
+  const mkArc = (arcId, vol, range, conflictEngine) => ({
+    arcId,
+    volumeNumber: vol,
+    title: arcId,
+    chapterRange: range,
+    coreProblem: "冲突",
+    expectedPayoffForeshadowingIds: [],
+    expectedPlantForeshadowingTitles: [],
+    exitGoal: "出幕",
+    conflictEngine,
+    effectiveFromChapter: range[0],
+    revisionVersion: 1,
+  });
+
+  const v1 = mkVol(1, "investigation");
+  const v2 = mkVol(2, "negotiation_politics");
+  const v2Close = mkArc("arc_v2_05", 2, [81, 90], "direct_confrontation");
+
+  // Vol 3 trying cerebral again (investigation) AND repeating closing arc direct_confrontation MUST FAIL
+  const badV3 = evaluateVolumeConflictEngineCompliance({
+    volume: mkVol(3, "investigation"),
+    initialArcs: [
+      mkArc("arc_v3_01", 3, [91, 99], "direct_confrontation"),
+      mkArc("arc_v3_02", 3, [100, 108], "direct_confrontation"),
+    ],
+    previousVolumes: [v1, v2],
+    previousClosingArc: v2Close,
+    templateId: "solo_progression_v1",
+  });
+  assert.equal(badV3.passed, false);
+  assert.equal(badV3.violations.length, 3, JSON.stringify(badV3.violations));
+
+  // Vol 3 switching to expedition_discovery with distinct opening arcs passes
+  const goodV3 = evaluateVolumeConflictEngineCompliance({
+    volume: mkVol(3, "expedition_discovery"),
+    initialArcs: [
+      mkArc("arc_v3_01", 3, [91, 99], "expedition_discovery"),
+      mkArc("arc_v3_02", 3, [100, 108], "trial_competition"),
+    ],
+    previousVolumes: [v1, v2],
+    previousClosingArc: v2Close,
+    templateId: "solo_progression_v1",
+  });
+  assert.equal(goodV3.passed, true, goodV3.detail);
+});
+
+test("30. romance_v1 relaxes relational_dilemma to 2 consecutive arcs, and arc schema normalizes case/hyphen tokens cleanly", () => {
+  const arc1 = {
+    arcId: "arc_v1_01",
+    volumeNumber: 1,
+    title: "初遇",
+    chapterRange: [1, 8],
+    coreProblem: "相识",
+    expectedPayoffForeshadowingIds: [],
+    expectedPlantForeshadowingTitles: [],
+    exitGoal: "升温",
+    conflictEngine: "relational_dilemma",
+    effectiveFromChapter: 1,
+    revisionVersion: 1,
+  };
+  const guardRom = computeConflictEngineGuards({
+    allPreviousArcs: [arc1],
+    currentVolumeArcs: [arc1],
+    templateId: "romance_v1",
+  });
+  assert.equal(guardRom.bannedEnginesForNextArc.includes("relational_dilemma"), false);
+
+  const schemaRes = validateArcPlanOutput({
+    arcPlan: {
+      arcId: "arc_v1_02",
+      volumeNumber: 1,
+      title: "第二幕",
+      chapterRange: [9, 16],
+      coreProblem: "探索古修遗府",
+      conflictEngine: "Expedition-Discovery",
+      protagonistOutcome: "Decisive-Win",
+      exitGoal: "破禁夺宝",
+      requiredDeltas: [
+        { id: "d1", dimension: "location", subjectId: "char_a", toState: "秘境", irreversibility: "irreversible", costOrTrigger: "入谷" },
+        { id: "d2", dimension: "possession", subjectId: "char_a", toState: "残卷", irreversibility: "irreversible", costOrTrigger: "破阵" },
+        { id: "d3", dimension: "knowledge", subjectId: "char_a", trackKey: "t1", toState: "知悉", toStateKey: "aware", irreversibility: "info_shift", costOrTrigger: "解读" },
+      ],
+      emotionCurve: [
+        { chapterNumber: 9, primaryEmotion: "紧张", intensity: 3, readerPayoff: "入局" },
+        { chapterNumber: 10, primaryEmotion: "惊奇", intensity: 4, readerPayoff: "见奇观" },
+        { chapterNumber: 11, primaryEmotion: "畅快", intensity: 5, readerPayoff: "破局" },
+      ],
+      stageRotation: { allowedStageIds: ["loc_1"], maxConsecutiveSameStage: 2 },
+      timeSpanBudget: { expectedStartDay: 10, expectedEndDay: 40, startCalendarLabel: "D10", endCalendarLabel: "D40" },
+    },
+  });
+  assert.equal(schemaRes.ok, true, JSON.stringify(schemaRes));
+  assert.equal(schemaRes.value.arcPlan.conflictEngine, "expedition_discovery");
+  assert.equal(schemaRes.value.arcPlan.protagonistOutcome, "decisive_win");
+});
+
+test("31. DiegeticGrammar contract renders world texture & anachronism blacklist, and Genesis SlotGate rejects missing diegeticGrammar or duplicate Arc 1/2 engines", () => {
+  const rendered = renderArcTextureAndEngineContract({
+    arc: {
+      arcId: "arc_v2_01",
+      volumeNumber: 2,
+      title: "毒瘴寒潭",
+      chapterRange: [49, 57],
+      coreProblem: "秘境寻灵药",
+      expectedPayoffForeshadowingIds: [],
+      expectedPlantForeshadowingTitles: [],
+      exitGoal: "夺丹脱身",
+      conflictEngine: "expedition_discovery",
+      protagonistOutcome: "decisive_win",
+      effectiveFromChapter: 49,
+      revisionVersion: 1,
+    },
+    worldMediumAnchor: "古典修真世界，实力、灵脉与寿元决定话语权",
+    diegeticGrammar: {
+      nativeConflictVehicles: ["古修秘境禁制", "宗门灵脉争夺", "丹器阵符斗法"],
+      anachronismBlacklist: ["现代金融联保赔付/配额合同", "工商批号留样/赛博节点接口"],
+      nativeBreakthroughPath: "功法体悟与生死斗法",
+    },
+  });
+  assert.ok(rendered.includes('engine="expedition_discovery"'));
+  assert.ok(rendered.includes("古修秘境禁制"));
+  assert.ok(rendered.includes("现代金融联保赔付"));
+
+  // Minimal Genesis draft missing diegeticGrammar & duplicating Arc 1/2 conflictEngine
+  const badDraft = {
+    effectiveFromChapter: 0,
+    authorProfile: {
+      coreHooks: ["凡人药徒逆天改命"],
+      taboos: [],
+      narrativePerspective: "第三人称限制视角",
+      pacingPreference: "强节拍",
+      romancePolicy: "双线独立",
+      toneBenchmarks: ["沉稳"],
+      targetTotalChapters: 300,
+      targetChapterWords: { min: 2500, max: 3500 },
+      updatedAtChapter: 0,
+      templateId: "solo_progression_v1",
+      readerContract: {
+        logline: "药徒修仙",
+        coreEmotionalPayoff: "步步破境",
+        highlightScenes: ["秘境夺丹"],
+        toneBenchmarks: ["古朴"],
+        tabooDirectivePairs: [],
+      },
+    },
+    constitution: { worldLaws: ["灵气有限"], scaleAnchors: [], protagonistCore: [], styleGuide: [], taboos: [], updatedAtChapter: 0 },
+    facetRegistry: [],
+    bookRoadmap: { coreTheme: "求道", endgameVision: "渡劫", majorMysteries: [], phases: [], updatedAtChapter: 0, templateId: "solo_progression_v1" },
+    volumePlans: [{ volumeNumber: 1, title: "第一卷", chapterRange: [1, 48], coreConflict: "起步", climaxTarget: "筑基", facetCaps: {}, primaryConflictEngine: "investigation", effectiveFromChapter: 0, revisionVersion: 1 }],
+    arcPlans: [
+      { arcId: "arc_v1_01", volumeNumber: 1, title: "第一幕", chapterRange: [1, 8], coreProblem: "a", expectedPayoffForeshadowingIds: [], expectedPlantForeshadowingTitles: [], exitGoal: "b", conflictEngine: "investigation", effectiveFromChapter: 0, revisionVersion: 1 },
+      { arcId: "arc_v1_02", volumeNumber: 1, title: "第二幕", chapterRange: [9, 16], coreProblem: "c", expectedPayoffForeshadowingIds: [], expectedPlantForeshadowingTitles: [], exitGoal: "d", conflictEngine: "investigation", effectiveFromChapter: 0, revisionVersion: 1 },
+    ],
+    seedEntities: [],
+    seedFacts: [],
+    seedForeshadowing: [],
+    seedWikiPages: [],
+  };
+  const gate = evaluateGenesisSlotGate(badDraft, { templateId: "solo_progression_v1" });
+  assert.ok(gate.missingSlotIds.includes("diegetic_grammar"));
+  assert.ok(gate.missingSlotIds.includes("conflict_engine_rotation"));
 });

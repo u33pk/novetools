@@ -13,6 +13,7 @@ import type {
 } from "../domain/index.js";
 import type { MemoryService } from "../memory/index.js";
 import {
+  computeConflictEngineGuards,
   computeRuntimeOutlineGuards,
   createInitialOutlineRegistry,
   getGenreBeatTemplate,
@@ -1408,6 +1409,24 @@ export class ContextCompiler {
       volumeNumber: targetVolumeNumber,
       maxTotalTokens: 300,
     });
+    const allStoredArcs = store.getArcPlans();
+    const precedingAllArcs = allStoredArcs.filter(
+      (a) => a.chapterRange[1] < targetStartCh,
+    );
+    const precedingVolArcs = precedingAllArcs.filter(
+      (a) => a.volumeNumber === targetVolumeNumber,
+    );
+    const previousVolumesForGuard = volumePlans.filter(
+      (v) => v.volumeNumber < targetVolumeNumber,
+    );
+    const conflictEngineGuard = computeConflictEngineGuards({
+      allPreviousArcs: precedingAllArcs,
+      currentVolumeArcs: precedingVolArcs,
+      previousVolumes: previousVolumesForGuard,
+      templateId: template.templateId,
+    });
+    const worldMediumAnchor = authorProfile?.readerContract?.worldMediumAnchor?.trim() || undefined;
+    const diegeticGrammar = authorProfile?.readerContract?.diegeticGrammar;
 
     const policyWindowStart = Math.max(
       1,
@@ -1481,6 +1500,9 @@ export class ContextCompiler {
             planningSkillGuidance: planningSkillSlice.text,
           }
         : {}),
+      ...(worldMediumAnchor ? { worldMediumAnchor } : {}),
+      ...(diegeticGrammar ? { diegeticGrammar } : {}),
+      conflictEngineGuard,
       tokenEstimate: 0,
     };
 

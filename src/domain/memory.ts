@@ -277,6 +277,62 @@ export interface TabooDirectivePair {
   source?: ProvenanceTag;
 }
 
+export type ConflictEngine =
+  | "investigation"
+  | "survival_escape"
+  | "trial_competition"
+  | "negotiation_politics"
+  | "infiltration_heist"
+  | "defense_escort"
+  | "expedition_discovery"
+  | "direct_confrontation"
+  | "relational_dilemma";
+
+export type ConflictEngineFamily =
+  | "cerebral"
+  | "kinetic"
+  | "character_arena";
+
+export type ArcOutcomePolarity =
+  | "decisive_win"
+  | "costly_advance"
+  | "partial_setback"
+  | "strategic_retreat";
+
+/**
+ * Genre-agnostic world-texture contract anchored at Genesis per book.
+ * Prevents LLM pretraining priors (e.g. corporate finance, supply-chain auditing,
+ * cyber/software jargon) from leaking into incompatible worlds (e.g. xianxia/historical).
+ */
+export interface DiegeticGrammar {
+  /** Native conflict & negotiation vehicles authentic to this world (e.g., 3~6 items) */
+  nativeConflictVehicles: string[];
+  /** Cross-genre / anachronistic jargon & plot tropes strictly forbidden in this world */
+  anachronismBlacklist: string[];
+  /** Authentic path for major breakthroughs / climactic resolution in this world */
+  nativeBreakthroughPath?: string;
+  source?: ProvenanceTag;
+}
+
+export interface ConflictEngineGuard {
+  recentArcEngines: Array<{
+    arcId: string;
+    volumeNumber: number;
+    conflictEngine: ConflictEngine;
+    family: ConflictEngineFamily;
+    protagonistOutcome?: ArcOutcomePolarity;
+  }>;
+  bannedEnginesForNextArc: ConflictEngine[];
+  bannedFamiliesForNextArc: ConflictEngineFamily[];
+  recommendedEnginesForNextArc: ConflictEngine[];
+  usedEnginesInCurrentVolume: ConflictEngine[];
+  usedFamiliesInCurrentVolume: ConflictEngineFamily[];
+  usedOutcomesInCurrentVolume: ArcOutcomePolarity[];
+  bannedPrimaryEnginesForNextVolume: ConflictEngine[];
+  bannedPrimaryFamiliesForNextVolume: ConflictEngineFamily[];
+  guidanceNote: string;
+}
+
 export interface ReaderContract {
   logline: string;
   coreEmotionalPayoff: string;
@@ -286,6 +342,8 @@ export interface ReaderContract {
   worldMediumAnchor?: string;
   /** Genre-agnostic naming culture matching the world medium (e.g. quirky gamer handles vs historical/modern realism) */
   namingCulture?: string;
+  /** World-native conflict vehicles & anachronism blacklist anchored at genesis */
+  diegeticGrammar?: DiegeticGrammar;
   tabooDirectivePairs: TabooDirectivePair[];
   source?: ProvenanceTag;
 }
@@ -793,6 +851,12 @@ export interface PlanningCanonSnapshot {
   activeSkillIds?: string[];
   /** Bounded `planning` phase slice compiled from active Genre Craft Skills */
   planningSkillGuidance?: string;
+  /** World medium & stakes anchor pinned into planning context (never stripped by compression) */
+  worldMediumAnchor?: string;
+  /** World-native conflict vehicles & anachronism blacklist pinned into planning context */
+  diegeticGrammar?: DiegeticGrammar;
+  /** Deterministic conflict-engine cooldown & diversity guard for next arc / next volume */
+  conflictEngineGuard?: ConflictEngineGuard;
   tokenEstimate: number;
 }
 
@@ -927,6 +991,8 @@ export interface VolumePlan {
   volumeSkillIds?: string[];
   /** Open-ended structural differentiation plan for this volume vs previous volumes */
   archetypePlan?: MacroArchetypeSignature;
+  /** Structured primary conflict engine for cross-volume rotation cooldown */
+  primaryConflictEngine?: ConflictEngine;
   /** Actual committed end story day recorded on volume settlement (preserves original planned budget in timeSpanBudget) */
   actualEndDay?: number;
   /** Original planned end day preserved when timeSpanBudget.expectedEndDay is synced to actualEndDay on settlement */
@@ -960,6 +1026,10 @@ export interface ArcPlan {
   };
   maxChaptersLimit?: number;
   timeSpanBudget?: TimeSpanBudget;
+  /** Genre-agnostic dramatic conflict engine for arc-to-arc & family-level rotation cooldown */
+  conflictEngine?: ConflictEngine;
+  /** Arc ending polarity (prevents monotonous "every arc is a narrow costly survival" fatigue) */
+  protagonistOutcome?: ArcOutcomePolarity;
   reconciliationStatus?: "pending" | "reconciled" | "carryover" | "drifted";
 }
 

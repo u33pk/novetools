@@ -35,11 +35,14 @@ import {
   bindCardsToOutlineRegistry,
   buildSpatialGateOptions,
   checkOutlineDryRun,
+  computeConflictEngineGuards,
   createInitialOutlineRegistry,
   describeAllocationSpec,
+  evaluateArcConflictEngineCompliance,
   evaluateBlueprintComplexity,
   evaluateGenesisSlotGate,
   evaluateInterVolumeTimeSpanScale,
+  evaluateVolumeConflictEngineCompliance,
   evaluateVolumePatternOverlap,
   extractVolumeMechanicTerms,
   getGenreBeatTemplate,
@@ -49,6 +52,7 @@ import {
   normalizeCharacterSimRequirements,
   normalizeNarrativeFocus,
   normalizeTimeTransitions,
+  renderArcTextureAndEngineContract,
   renderPlanningTrackLedger,
   renderPlanningWorldSnapshot,
   sizeAndSplitArcs,
@@ -671,6 +675,20 @@ export class BlueprintStateMachine {
             recommendedTimeSpanDays: balanceSheet.recommendedTimeSpanDays,
             isFinalVolume: volEnd >= totalTarget,
           });
+          const previousVolumes = this.store
+            .getVolumePlans()
+            .filter((v) => v.volumeNumber < targetVolNum);
+          const previousClosingArc = existingArcs
+            .filter((a) => a.volumeNumber < targetVolNum)
+            .sort((a, b) => a.chapterRange[1] - b.chapterRange[1])
+            .at(-1);
+          const volumeConflictEngineCheck = evaluateVolumeConflictEngineCompliance({
+            volume: expanded.volumePlan,
+            initialArcs: draft.arcPlans,
+            previousVolumes,
+            previousClosingArc,
+            templateId: template.templateId,
+          });
           const checks = [
             {
               slotId: "vol_range",
@@ -746,6 +764,12 @@ export class BlueprintStateMachine {
               label: "新卷时间跨度尺度校验（防长周期塌缩）",
               passed: volumeTimeScale.passed,
               detail: volumeTimeScale.detail,
+            },
+            {
+              slotId: "volume_conflict_engine_rotation",
+              label: "跨卷主冲突引擎与前两幕玩法轮换",
+              passed: volumeConflictEngineCheck.passed,
+              detail: volumeConflictEngineCheck.detail,
             },
           ];
           const missingSlotIds = checks.filter((c) => !c.passed).map((c) => c.slotId);
@@ -1537,10 +1561,20 @@ export class BlueprintStateMachine {
         });
       })();
 
+    const auditedArc =
+      draft.arcPlans.find((a) => a.arcId === safeCards[0]?.arcId) ??
+      draft.arcPlans[0];
+    const arcTextureAndEngineContract = renderArcTextureAndEngineContract({
+      arc: auditedArc,
+      worldMediumAnchor: draft.authorProfile.readerContract?.worldMediumAnchor,
+      diegeticGrammar: draft.authorProfile.readerContract?.diegeticGrammar,
+    });
+
     return evaluateOutlineCandidateSemantics({
       cards: safeCards,
       historicalCards,
       worldSnapshot: effectiveSnapshot,
+      ...(arcTextureAndEngineContract ? { arcTextureAndEngineContract } : {}),
       antagonistProfiles: antagonistProfiles.length > 0 ? antagonistProfiles : undefined,
       narrativeFocus: draft.authorProfile.narrativeFocus,
       keyEventPolicies: draft.authorProfile.keyEventPolicies,
@@ -1837,6 +1871,11 @@ export class BlueprintStateMachine {
             message: v.message,
           })),
           worldSnapshot: state.worldSnapshot,
+          arcTextureAndEngineContract: renderArcTextureAndEngineContract({
+            arc: targetArcs[0],
+            worldMediumAnchor: draft.authorProfile.readerContract?.worldMediumAnchor,
+            diegeticGrammar: draft.authorProfile.readerContract?.diegeticGrammar,
+          }),
           allowedStageIds:
             allowedStageIdsForPatch.length > 0
               ? allowedStageIdsForPatch
@@ -2012,6 +2051,11 @@ export class BlueprintStateMachine {
         cards: state.cards,
         violations: semanticViolations,
         worldSnapshot: state.worldSnapshot,
+        arcTextureAndEngineContract: renderArcTextureAndEngineContract({
+          arc: targetArcs[0],
+          worldMediumAnchor: draft.authorProfile.readerContract?.worldMediumAnchor,
+          diegeticGrammar: draft.authorProfile.readerContract?.diegeticGrammar,
+        }),
         allowedStageIds:
           allowedStageIdsForPatch.length > 0
             ? allowedStageIdsForPatch
@@ -3240,6 +3284,24 @@ export class BlueprintStateMachine {
             stampedArc.timeSpanBudget!.expectedStartDay &&
           (closingArcMinEndDay === undefined ||
             stampedArc.timeSpanBudget!.expectedEndDay >= closingArcMinEndDay);
+        const allPreviousArcsForGuard = this.store
+          .getArcPlans()
+          .filter((a) => a.chapterRange[1] < startCh);
+        const arcConflictGuard = computeConflictEngineGuards({
+          allPreviousArcs: allPreviousArcsForGuard,
+          currentVolumeArcs: precedingArcsInVol,
+          previousVolumes: this.store
+            .getVolumePlans()
+            .filter((v) => v.volumeNumber < targetVolume.volumeNumber),
+          templateId: template.templateId,
+        });
+        const arcConflictEngineCheck = evaluateArcConflictEngineCompliance({
+          arc: stampedArc,
+          guard: arcConflictGuard,
+          currentVolumeArcs: precedingArcsInVol,
+          isClosingArcInVolume: isClosingArcInVol,
+          templateId: template.templateId,
+        });
         const checks = [
           {
             slotId: "arc_span_and_deltas",
@@ -3260,6 +3322,12 @@ export class BlueprintStateMachine {
               (stampedArc.timeSpanBudget?.expectedEndDay ?? 0) < closingArcMinEndDay
                 ? `收卷尾幕终点仅至 Day ${stampedArc.timeSpanBudget?.expectedEndDay ?? "?"}，远低于本卷原定跨度 ${plannedVolSpanDays} 天的 50%（至少应推进至 Day ${closingArcMinEndDay}，请合理安排闭关/行旅等时间跨越）`
                 : `预算 Day ${stampedArc.timeSpanBudget?.expectedStartDay ?? "?"}..${stampedArc.timeSpanBudget?.expectedEndDay ?? "?"}（下限 Day ${minExpectedDay}）`,
+          },
+          {
+            slotId: "arc_conflict_engine_rotation",
+            label: "幕级冲突引擎与宏观族轮换冷却",
+            passed: arcConflictEngineCheck.passed,
+            detail: arcConflictEngineCheck.detail,
           },
           {
             slotId: "arc_no_deceased",

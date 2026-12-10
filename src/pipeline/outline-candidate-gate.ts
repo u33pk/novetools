@@ -308,6 +308,7 @@ export async function evaluateOutlineCandidateSemantics(input: {
   cards: ChapterOutlineCard[];
   historicalCards?: ChapterOutlineCard[];
   worldSnapshot?: string;
+  arcTextureAndEngineContract?: string;
   antagonistProfiles?: Array<{
     id: string;
     name: string;
@@ -351,6 +352,7 @@ export async function evaluateOutlineCandidateSemantics(input: {
       candidateViolations: input.candidateViolations,
       historicalCards: history,
       worldSnapshot: input.worldSnapshot,
+      arcTextureAndEngineContract: input.arcTextureAndEngineContract,
       antagonistProfiles: input.antagonistProfiles,
       narrativeFocus: input.narrativeFocus,
       keyEventPolicies: input.keyEventPolicies,

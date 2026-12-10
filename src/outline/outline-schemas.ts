@@ -1,5 +1,9 @@
 import type { ChapterOutlineCard } from "../domain/index.js";
 import {
+  normalizeArcOutcomeToken,
+  normalizeConflictEngineToken,
+} from "./conflict-engine.js";
+import {
   arr,
   bool,
   compile,
@@ -349,6 +353,25 @@ export const outlineChapterCardsOutputSchema = obj(
   { open: true },
 );
 
+const conflictEngineSchema = union([
+  lit("investigation"),
+  lit("survival_escape"),
+  lit("trial_competition"),
+  lit("negotiation_politics"),
+  lit("infiltration_heist"),
+  lit("defense_escort"),
+  lit("expedition_discovery"),
+  lit("direct_confrontation"),
+  lit("relational_dilemma"),
+]);
+
+const arcOutcomePolaritySchema = union([
+  lit("decisive_win"),
+  lit("costly_advance"),
+  lit("partial_setback"),
+  lit("strategic_retreat"),
+]);
+
 export const arcPlanOutputSchema = obj(
   {
     arcPlan: obj(
@@ -358,6 +381,8 @@ export const arcPlanOutputSchema = obj(
         title: str({ minLength: 1 }),
         chapterRange: arr(int({ minimum: 1 }), { minItems: 2, maxItems: 2 }),
         coreProblem: str({ minLength: 1 }),
+        conflictEngine: opt(conflictEngineSchema),
+        protagonistOutcome: opt(arcOutcomePolaritySchema),
         expectedPayoffForeshadowingIds: opt(arr(str())),
         expectedPlantForeshadowingTitles: opt(arr(str())),
         exitGoal: str({ minLength: 1 }),
@@ -467,6 +492,7 @@ export const nextVolumeBlueprintOutputSchema = obj(
         entryPredicates: opt(arr(statePredicateAssertionSchema)),
         exitPredicates: opt(arr(statePredicateAssertionSchema)),
         timeSpanBudget: timeSpanBudgetSchema,
+        primaryConflictEngine: opt(conflictEngineSchema),
         archetypePlan: opt(
           obj(
             {
@@ -492,6 +518,8 @@ export const nextVolumeBlueprintOutputSchema = obj(
           title: str({ minLength: 1 }),
           chapterRange: arr(int({ minimum: 1 }), { minItems: 2, maxItems: 2 }),
           coreProblem: str({ minLength: 1 }),
+          conflictEngine: opt(conflictEngineSchema),
+          protagonistOutcome: opt(arcOutcomePolaritySchema),
           expectedPayoffForeshadowingIds: opt(arr(str())),
           expectedPlantForeshadowingTitles: opt(arr(str())),
           exitGoal: str({ minLength: 1 }),
@@ -1017,6 +1045,10 @@ export function validateArcPlanOutput<T>(
       if (Array.isArray(arc.requiredDeltas)) {
         arc.requiredDeltas = normalizeArcDeltaEnums(arc.requiredDeltas);
       }
+      const normEngine = normalizeConflictEngineToken(arc.conflictEngine);
+      if (normEngine) arc.conflictEngine = normEngine;
+      const normOutcome = normalizeArcOutcomeToken(arc.protagonistOutcome);
+      if (normOutcome) arc.protagonistOutcome = normOutcome;
       top.arcPlan = arc;
     }
     if (Array.isArray(top.newEntities)) {
@@ -1063,6 +1095,8 @@ export function validateNextVolumeOutput<T>(
       if (Array.isArray(vp.milestoneDeltas)) {
         vp.milestoneDeltas = normalizeArcDeltaEnums(vp.milestoneDeltas);
       }
+      const normPrimary = normalizeConflictEngineToken(vp.primaryConflictEngine);
+      if (normPrimary) vp.primaryConflictEngine = normPrimary;
       top.volumePlan = vp;
     }
     if (Array.isArray(top.arcPlans)) {
@@ -1074,6 +1108,10 @@ export function validateNextVolumeOutput<T>(
         if (Array.isArray(arc.requiredDeltas)) {
           arc.requiredDeltas = normalizeArcDeltaEnums(arc.requiredDeltas);
         }
+        const normEngine = normalizeConflictEngineToken(arc.conflictEngine);
+        if (normEngine) arc.conflictEngine = normEngine;
+        const normOutcome = normalizeArcOutcomeToken(arc.protagonistOutcome);
+        if (normOutcome) arc.protagonistOutcome = normOutcome;
         return arc;
       });
     }

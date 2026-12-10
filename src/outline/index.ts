@@ -3,6 +3,7 @@ export * from "./book-plan-audit.js";
 export * from "./card-patch.js";
 export * from "./choice-requirements.js";
 export * from "./complexity-triage.js";
+export * from "./conflict-engine.js";
 export * from "./cooldown-tracker.js";
 export * from "./dry-run-checker.js";
 export * from "./gate-context.js";

@@ -770,6 +770,7 @@ export class EvaluationRoles {
     candidateViolations?: DryRunViolation[];
     historicalCards?: ChapterOutlineCard[];
     worldSnapshot?: string;
+    arcTextureAndEngineContract?: string;
     antagonistProfiles?: Array<{
       id: string;
       name: string;
@@ -798,15 +799,17 @@ export class EvaluationRoles {
         "- 严禁把合法阶段前进（如 aware→suspected、suspected→believed）判为回退！",
         "- 大纲章卡采用轻量化设计，不再要求内嵌 planningEvents、actorDecisions 或 keyEventRealization；严禁因缺少这些已废弃的微结构而报错！",
         "- **大纲粒度边界（严禁正文法医式微动作吹毛求疵）**：大纲章卡每章仅 60~120 字摘要，天然保留合理的正文执行留白！只要人物已在前章合法在场接触或查验过某证物/案卷/线索（例如入库比对旧卷纸茬、搜查某院落），后续章节自然带出该证物的拓样、抄录或实物副本属于正文展开细节，**不得当作“缺少取得动作”的逻辑漏洞拦截**！同理，纯文字润色偏好或非矛盾的细节补全建议一律不报。",
-        "- 只拦截真正会写崩长篇的实质逻辑硬伤；如果本幕在下列四个真实语义靶点上无实质逻辑矛盾，请直接返回空数组 issues: []，绝不为凑数强行挑刺。",
+        "- **给非调查类幕松绑（严禁把模型逼回查账套路！）**：若本幕冲突引擎属于行动奇观族（`survival_escape / infiltration_heist / defense_escort / expedition_discovery / direct_confrontation`）或竞逐情感族（`trial_competition / relational_dilemma`），只要遭遇、斗法、奇遇或情感爆发符合舞台物理连通与角色实力边界，即为合法叙事推进，**严禁用“缺少书面凭证/签字手续/查账证据链”去挑刺非调查类幕**！",
+        "- 只拦截真正会写崩长篇或严重串味的实质硬伤；如果本幕在下列五大真实语义靶点上无实质矛盾，请直接返回空数组 issues: []，绝不为凑数强行挑刺。",
         "",
-        "【专攻四大真实语义靶点】",
+        "【专攻五大真实语义靶点】",
         "1. `actor_decision`（反派智商与关键转折合理性）：对照宿主提供的 worldSnapshot（各角色截至每章的确定性知情边界）与 antagonistProfiles，审查反派（如持续反派）及标了 requiresCharacterSim=true 的关键转折章：行动者是否越权知情（使用了当时尚未建立的信息）？是否存在明显更优、更低代价的合理胜机却无故降智/放水？行动是否违背自身核心目标与处境？",
         "2. `discovery`（发现依据与文本/舞台自洽）：审查新增 knowledge Delta（特别是解锁隐秘/受限地点的 Delta）的 costOrTrigger 与本章 summary、stageId、participantIds：该人物当时是否在场或有明确可靠的消息来源？是否存在地点/人物/事件描述自相矛盾（如舞台写山道而 costOrTrigger 写药铺后院）？是否存在靠无关传闻/普通线索凭空定位隐秘地点？",
         "3. `key_event`（关键事件功能防空心化）：若本幕包含 keyEventKey，核对 summary、keyEventBeatNote 与突破 Delta 是否真正兑现策略声明的 requiredSceneFunctions（如认知挑战→证据转向→引发突破），禁止贴标签原地闭关顿悟。",
         "4. `narrative_focus` / `reveal_replay` / `state_continuity`（主角主导性、防换皮重播与文本前后矛盾）：single_protagonist 模式下高潮与破局是否由主角本人主导行动（而非沦为旁观者让配角替破局）？是否换个说法重演了前文已确认的底牌或已演过的同构套路？文本描述是否与前文既有事实（如人物生死/物理状态/身份资格）自相矛盾？",
+        "5. `world_medium_drift`（世界内生质感反串味 + 冲突引擎反“挂羊头卖狗肉”）：若输入提供了 `arcTextureAndEngineContract`，严格核对：① 章卡是否违背本书 `anachronismBlacklist` 冒出严重跨界串味（例如传统修真/古风世界里出现现代金融联保赔付、配额套利合同、现代工商质检批号留样/远程登簿、或赛博工程节点/协议接口词）？② 本幕声明的 `conflictEngine` 是否名不副实（例如声明为 `expedition_discovery / direct_confrontation / survival_escape / trial_competition`，实际却把核心高潮写成了查旧账、核批号、对印槽或文书程序质证）？一旦坐实，标 `world_medium_drift` 打回重写本世界正统剧情载体！",
         "",
-        "category 只能取以下六个精确值：key_event、discovery、narrative_focus、actor_decision、state_continuity、reveal_replay。严禁自造 category 名称。",
+        "category 只能取以下七个精确值：key_event、discovery、narrative_focus、actor_decision、state_continuity、reveal_replay、world_medium_drift。严禁自造 category 名称。",
         "每个问题必须给出精确 chapterNumber、category、severity（硬逻辑矛盾标 blocker，可局部修补的文本/依据瑕疌标 warning）、message、path（指向 cards[index].field）、repairScope（objective_patch | single_scene | structural_replan）与可核验的 evidence（必须逐字引用当前或历史章卡中的摘要、costOrTrigger 或世界快照事实）。",
         "candidateViolations 中的可驳回软 warning 必须逐条复核：若为 SEMANTIC_NORMALIZATION_LOW_CONFIDENCE（System One 灰区提示某新主题可能与旧主题重叠），请实质核对两条主题内容——若确属独立新线索（而非换皮重演旧真相），请将 \"SEMANTIC_NORMALIZATION_LOW_CONFIDENCE\" 放入 dismissedRuleIds 放行；若确属同一主题重复，请直接输出对应的 reveal_replay/state_continuity 问题（注意：即使同时把 \"SEMANTIC_NORMALIZATION_LOW_CONFIDENCE\" 放入 dismissedRuleIds 以放行其他独立新线索，系统仍会完整保留你在 issues[] 中显式输出的问题）。其余软 warning 只有证据证明它是有效 callback 或产生新效果时，才可放入 dismissedRuleIds；否则保留。",
         "只输出单行紧凑合法 JSON：",
@@ -828,6 +831,9 @@ export class EvaluationRoles {
       ].join("\n"),
       userPrompt: JSON.stringify({
         worldSnapshot: input.worldSnapshot,
+        ...(input.arcTextureAndEngineContract
+          ? { arcTextureAndEngineContract: input.arcTextureAndEngineContract }
+          : {}),
         antagonistProfiles: input.antagonistProfiles,
         cards: input.cards,
         candidateViolations: input.candidateViolations,
@@ -847,6 +853,7 @@ export class EvaluationRoles {
       "actor_decision",
       "state_continuity",
       "reveal_replay",
+      "world_medium_drift",
     ]);
     const chapterNumbers = new Set(input.cards.map((card) => card.chapterNumber));
     const issuePayload: unknown = parsed.issues;
@@ -887,6 +894,12 @@ export class EvaluationRoles {
             key_event_realization: "key_event",
             pov_focus: "narrative_focus",
             narrative_pov: "narrative_focus",
+            anachronism: "world_medium_drift",
+            genre_drift: "world_medium_drift",
+            medium_drift: "world_medium_drift",
+            world_drift: "world_medium_drift",
+            engine_mismatch: "world_medium_drift",
+            conflict_engine_mismatch: "world_medium_drift",
           };
           const normalized = String(issue.category ?? "").trim().toLowerCase();
           return (aliases[normalized] ?? normalized) as PlanningSemanticIssue["category"];

@@ -167,7 +167,8 @@ export interface PlanningSemanticIssue {
     | "narrative_focus"
     | "actor_decision"
     | "state_continuity"
-    | "reveal_replay";
+    | "reveal_replay"
+    | "world_medium_drift";
   severity: "warning" | "blocker";
   message: string;
   evidence: string;

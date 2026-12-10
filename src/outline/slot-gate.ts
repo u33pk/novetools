@@ -4,6 +4,7 @@ import type {
   GenesisSlotGateReport,
   StageRotationPolicy,
 } from "../domain/index.js";
+import { evaluateVolumeConflictEngineCompliance } from "./conflict-engine.js";
 import { getGenreBeatTemplate } from "./templates/index.js";
 
 const CONCRETE_PROP_PATTERNS = [
@@ -62,6 +63,25 @@ export function evaluateGenesisSlotGate(
       hasLogline && hasPayoff && hasPositiveHooks
         ? `已确立卖点与情绪承诺：${contract!.coreEmotionalPayoff}`
         : "缺少完整 ReaderContract（需包含 logline、coreEmotionalPayoff 与至少 1 条核心卖点）",
+  });
+
+  // 1.5 World medium anchor & diegetic grammar (anti-anachronism anchor for planning & writing)
+  const hasMediumAnchor = Boolean(contract?.worldMediumAnchor?.trim());
+  const nativeVehicles = (contract?.diegeticGrammar?.nativeConflictVehicles ?? [])
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const anachronismList = (contract?.diegeticGrammar?.anachronismBlacklist ?? [])
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const diegeticGrammarPassed =
+    hasMediumAnchor && nativeVehicles.length >= 2 && anachronismList.length >= 1;
+  checks.push({
+    slotId: "diegetic_grammar",
+    label: "世界内生语法与反串味黑名单",
+    passed: diegeticGrammarPassed,
+    detail: diegeticGrammarPassed
+      ? `已锚定世界媒介、${nativeVehicles.length} 类原生冲突载体与 ${anachronismList.length} 项反串味黑名单`
+      : "ReaderContract 必须填写 worldMediumAnchor 与 diegeticGrammar（nativeConflictVehicles >= 2 项本世界正统冲突载体、anachronismBlacklist >= 1 项严禁串味的现代/异质语域）",
   });
 
   // 2. Positive taboo pairing
@@ -317,6 +337,25 @@ export function evaluateGenesisSlotGate(
     detail: arcsValid
       ? `前 ${firstTwoArcs.length} 幕均具备足额 requiredDeltas 与情绪波浪曲线`
       : `前两幕至少需 2 幕、每幕 3..${maxChaptersPerArc} 章，且每幕 requiredDeltas >= 章数、含逐章 emotionCurve`,
+  });
+
+  // 7.5 First volume & initial arcs conflict-engine rotation check
+  const conflictEngineRes = vol1
+    ? evaluateVolumeConflictEngineCompliance({
+        volume: vol1,
+        initialArcs: firstTwoArcs,
+        templateId: tplId,
+      })
+    : {
+        passed: false,
+        violations: ["缺少第 1 卷 VolumePlan"],
+        detail: "缺少第 1 卷 VolumePlan，无法校验冲突引擎",
+      };
+  checks.push({
+    slotId: "conflict_engine_rotation",
+    label: "首卷主冲突引擎与前两幕玩法轮换",
+    passed: conflictEngineRes.passed,
+    detail: conflictEngineRes.detail,
   });
 
   // 8. StyleDNA & MotifBudget separation
