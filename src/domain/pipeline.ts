@@ -256,6 +256,7 @@ export type ChapterRunStage =
   | "SELECTING_BRIEF"
   | "COMPILING_CONTEXT"
   | "DRAFTING"
+  | "RENDERING_STYLE"
   | "STYLE_SCANNING"
   | "STYLE_EDITING"
   | "AUDITING"
@@ -1001,6 +1002,49 @@ export interface ChapterCandidateSnapshot {
   auditReport: AuditReport;
 }
 
+export type StyleRenderSegmentPosition =
+  | "chapter_open"
+  | "body"
+  | "chapter_close";
+
+export interface StyleRenderSegmentTelemetry {
+  segmentId: string;
+  segmentPos: StyleRenderSegmentPosition;
+  source: "local_direct" | "seed_integrated" | "local_repaired" | "fallback_best_effort";
+  charCount: number;
+  inLengthRange: boolean;
+  seedCount: number;
+  selectedSeedIndex?: number;
+  repairAttempts: number;
+  l0Passed: boolean;
+  l0Violations: string[];
+  systemOneChecked: boolean;
+  systemOnePassed: boolean;
+  systemOneFlags: string[];
+  factJudgePassed: boolean;
+  factJudgeMissingBeats: string[];
+  elapsedMs: number;
+}
+
+export interface StyleRenderReport {
+  mode: "seed_integrated" | "select_first_with_fallback" | "local_only";
+  cluster: string;
+  localModelId: string;
+  integratorModelId?: string;
+  totalSegments: number;
+  inLengthRangeCount: number;
+  bodyClicheLeakCount: number;
+  crossSegmentRepeatCount: number;
+  factPassedCount: number;
+  systemOneFlaggedCount: number;
+  localDirectAdoptedCount: number;
+  stageDSurgicalEditsApplied: number;
+  totalChars: number;
+  totalElapsedMs: number;
+  segments: StyleRenderSegmentTelemetry[];
+  warnings: string[];
+}
+
 export interface ChapterRunRecord {
   runId: string;
   chapterNumber: number;
@@ -1017,6 +1061,9 @@ export interface ChapterRunRecord {
   brief?: ChapterBrief;
   compiledContext?: CompiledContextBundle;
   draft?: ChapterDraftPayload;
+  /** Preserved Writer plain-prose draft prior to RENDERING_STYLE so pause/resume is idempotent */
+  rawDraftBeforeStyleRender?: string;
+  styleRenderReport?: StyleRenderReport;
   initialAiToneScore?: number;
   styleQualityReport?: ProseQualityReport;
   styleEditRound?: number;

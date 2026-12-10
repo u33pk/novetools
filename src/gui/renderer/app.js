@@ -1151,6 +1151,7 @@ function renderStudioPipelineRight() {
       step: "03",
       title: "去AI味扫描与手术刀 (STYLE_EDITING)",
       dot:
+        effectiveStage === "RENDERING_STYLE" ||
         effectiveStage === "STYLE_SCANNING" ||
         effectiveStage === "STYLE_EDITING"
           ? isPausedRun
@@ -1163,7 +1164,8 @@ function renderStudioPipelineRight() {
             : "",
       summary:
         isPausedRun &&
-        (effectiveStage === "STYLE_SCANNING" ||
+        (effectiveStage === "RENDERING_STYLE" ||
+          effectiveStage === "STYLE_SCANNING" ||
           effectiveStage === "STYLE_EDITING")
           ? `已暂停在 ${effectiveStage} 检查点，点击【▶ 续跑】继续`
           : report

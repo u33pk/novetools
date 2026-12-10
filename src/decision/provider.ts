@@ -2,6 +2,7 @@ import type {
   DecisionConfig,
   GenesisWorkstreamAssessment,
   OffendingSpan,
+  StyleRenderSegmentPosition,
 } from "../domain/index.js";
 import { resolveEffectiveApiKey } from "../embedding/index.js";
 
@@ -93,6 +94,24 @@ export interface MemorySalienceScore {
   keepActive: boolean;
 }
 
+export interface RenderedSegmentSemanticAuditFlag {
+  code:
+    | "PHYSICAL_ABSURDITY"
+    | "CROSS_SEGMENT_CONTRADICTION"
+    | "MECHANICAL_CLOSURE_SLOP";
+  probability: number;
+  threshold: number;
+  diagnostic: string;
+}
+
+export interface RenderedSegmentSemanticAuditResult {
+  passed: boolean;
+  physicalAbsurdityProb: number;
+  crossSegmentContradictionProb?: number;
+  mechanicalClosureSlopProb?: number;
+  flags: RenderedSegmentSemanticAuditFlag[];
+}
+
 export interface TypedDecisionProvider {
   isEnabled(): boolean;
   decide(
@@ -140,6 +159,17 @@ export interface TypedDecisionProvider {
     storyTheme: string,
     signal?: AbortSignal,
   ): Promise<MemorySalienceScore[]>;
+  /** docs/19 §3.3: fast System One noul guard for rendered style segments (absurdity / contradiction / body closure slop) */
+  auditRenderedSegmentWithSystemOne(
+    input: {
+      segmentText: string;
+      segmentPos: StyleRenderSegmentPosition;
+      prevSegmentText?: string;
+      prevTail?: string;
+      beats?: string[];
+    },
+    signal?: AbortSignal,
+  ): Promise<RenderedSegmentSemanticAuditResult | null>;
 }
 
 /**
@@ -1010,6 +1040,111 @@ export class SystemOneDecisionProvider implements TypedDecisionProvider {
       }),
     );
     return results;
+  }
+
+  async auditRenderedSegmentWithSystemOne(
+    input: {
+      segmentText: string;
+      segmentPos: StyleRenderSegmentPosition;
+      prevSegmentText?: string;
+      prevTail?: string;
+      beats?: string[];
+    },
+    signal?: AbortSignal,
+  ): Promise<RenderedSegmentSemanticAuditResult | null> {
+    if (!this.enabled) return null;
+    const text = (input.segmentText ?? "").trim();
+    if (text.length < 30) return null;
+
+    const prevContext = (input.prevSegmentText || input.prevTail || "")
+      .trim()
+      .slice(-360);
+    const beatsSummary = (input.beats ?? [])
+      .map((b, i) => `${i + 1}. ${b}`)
+      .join("\n");
+
+    const stateParts = [
+      prevContext ? `[Previous Passed Segment]\n${prevContext}` : "",
+      beatsSummary ? `[Intended Events]\n${beatsSummary}` : "",
+      `[Current Rendered Segment (${input.segmentPos})]\n${text}`,
+    ].filter(Boolean);
+
+    const questions: Record<string, SystemOneQuestionSpec> = {
+      physical_absurdity: {
+        type: "noul",
+        instructions:
+          "Does the Current Rendered Segment contain a glaring physical, anatomical, or common-sense absurdity or nonsensical phrasing (for example: a boat 'slowing down its footsteps', a wooden crate described as woven from bamboo strips, hearing the sound of lantern light hitting the ground, mistaking a boat on the river for a sedan chair, asking another person whether items inside one's own pocket are still on oneself, or impossible spatial/object physics)? Normal classical Chinese idioms or dramatic metaphors are NOT absurdities.",
+      },
+    };
+
+    if (prevContext) {
+      questions.cross_segment_contradiction = {
+        type: "noul",
+        instructions:
+          "Does the Current Rendered Segment directly contradict a concrete physical fact, weather state, lighting state, held object, injury, or movement direction established in the Previous Passed Segment (for example: previous segment says the rain stopped yet current segment says rain is still soaking things; previous segment extinguished the lamp yet light is still on without relighting; boat already docked at shore yet characters board the boat instead of disembarking; or a character tied inside a chest suddenly walks around)? Normal scene progression is false.",
+      };
+    }
+
+    if (input.segmentPos === "body") {
+      questions.mechanical_closure_slop = {
+        type: "noul",
+        instructions:
+          "Because this is a mid-chapter 'body' segment (NOT the chapter ending), does it end with a stiff, repetitive, formulaic wrap-up summary, moralizing narrator comment, generic '计议已定/心中稍安/待机而动' closure cliché, or forced rhyming couplet instead of cutting cleanly on live action or dialogue? A crisp concrete action or spoken line ending is false.",
+      };
+    }
+
+    const res = await this.decide(stateParts.join("\n\n"), questions, signal);
+    if (!res) return null;
+
+    const absAns = res.answers.physical_absurdity;
+    const conAns = res.answers.cross_segment_contradiction;
+    const slopAns = res.answers.mechanical_closure_slop;
+
+    const physicalAbsurdityProb = absAns?.type === "noul" ? absAns.noul : 0;
+    const crossSegmentContradictionProb =
+      conAns?.type === "noul" ? conAns.noul : undefined;
+    const mechanicalClosureSlopProb =
+      slopAns?.type === "noul" ? slopAns.noul : undefined;
+
+    const flags: RenderedSegmentSemanticAuditFlag[] = [];
+    if (physicalAbsurdityProb >= 0.65) {
+      flags.push({
+        code: "PHYSICAL_ABSURDITY",
+        probability: physicalAbsurdityProb,
+        threshold: 0.65,
+        diagnostic: `[JEV 常识/物理荒谬 p=${physicalAbsurdityProb.toFixed(2)}] 段落疑似存在物理、动作或生活常识错乱（如船放慢脚步、木箱竹编、听见灯笼照地声、自相矛盾的检物/上下船动作），请定位并切除荒谬表述，改写为合乎情理的具体动作。`,
+      });
+    }
+    if (
+      crossSegmentContradictionProb !== undefined &&
+      crossSegmentContradictionProb >= 0.65
+    ) {
+      flags.push({
+        code: "CROSS_SEGMENT_CONTRADICTION",
+        probability: crossSegmentContradictionProb,
+        threshold: 0.65,
+        diagnostic: `[JEV 跨段状态矛盾 p=${crossSegmentContradictionProb.toFixed(2)}] 本段与上一段已确立的天气、光源、持物、伤势、位置或动作方向冲突，请严格顺接上段终态修正矛盾处。`,
+      });
+    }
+    if (
+      mechanicalClosureSlopProb !== undefined &&
+      mechanicalClosureSlopProb >= 0.72
+    ) {
+      flags.push({
+        code: "MECHANICAL_CLOSURE_SLOP",
+        probability: mechanicalClosureSlopProb,
+        threshold: 0.72,
+        diagnostic: `[JEV body段机械收束 p=${mechanicalClosureSlopProb.toFixed(2)}] 本段为章中过渡段，结尾出现工整总结/说教/模板闭合句，请删去段尾总结，让动作或对白自然截出。`,
+      });
+    }
+
+    return {
+      passed: flags.length === 0,
+      physicalAbsurdityProb,
+      crossSegmentContradictionProb,
+      mechanicalClosureSlopProb,
+      flags,
+    };
   }
 }
 

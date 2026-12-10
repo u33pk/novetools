@@ -52,6 +52,7 @@ import {
   detectMetaLeaks,
   ProseStyleScanner,
 } from "../quality/index.js";
+import { HybridStyleRenderer } from "../rendering/index.js";
 import type { BlueprintStateMachine } from "./blueprint-machine.js";
 import {
   evaluateOutlineCandidateSemantics,
@@ -172,6 +173,7 @@ export class ChapterStateMachine {
     "SELECTING_BRIEF",
     "COMPILING_CONTEXT",
     "DRAFTING",
+    "RENDERING_STYLE",
     "STYLE_SCANNING",
     "STYLE_EDITING",
     "AUDITING",
@@ -300,6 +302,8 @@ export class ChapterStateMachine {
     run.briefGateReport = undefined;
     run.compiledContext = undefined;
     run.draft = undefined;
+    run.rawDraftBeforeStyleRender = undefined;
+    run.styleRenderReport = undefined;
     run.styleQualityReport = undefined;
     run.styleEditRound = 0;
     run.styleReplacements = [];
@@ -395,6 +399,12 @@ export class ChapterStateMachine {
         run.stage = "COMPILING_CONTEXT";
       } else if (!run.draft) {
         run.stage = "DRAFTING";
+      } else if (
+        this.config.styleRenderer &&
+        this.config.styleRenderer.mode !== "off" &&
+        !run.styleRenderReport
+      ) {
+        run.stage = "RENDERING_STYLE";
       } else if (!run.styleQualityReport) {
         run.stage = "STYLE_SCANNING";
       } else if (
@@ -827,6 +837,80 @@ export class ChapterStateMachine {
             });
 
             run.draft = draft;
+            run.rawDraftBeforeStyleRender = draft.content;
+            run.styleRenderReport = undefined;
+            run.styleEditRound = 0;
+            if (
+              this.config.styleRenderer &&
+              this.config.styleRenderer.mode !== "off"
+            ) {
+              this.transitionStage(run, "RENDERING_STYLE");
+            } else {
+              this.transitionStage(run, "STYLE_SCANNING");
+            }
+            break;
+          }
+
+          case "RENDERING_STYLE": {
+            if (!run.draft) {
+              this.transitionStage(run, "DRAFTING");
+              break;
+            }
+            if (
+              !this.config.styleRenderer ||
+              this.config.styleRenderer.mode === "off"
+            ) {
+              this.transitionStage(run, "STYLE_SCANNING");
+              break;
+            }
+
+            const sourceContent =
+              run.rawDraftBeforeStyleRender ?? run.draft.content;
+            if (!run.rawDraftBeforeStyleRender) {
+              run.rawDraftBeforeStyleRender = sourceContent;
+            }
+
+            const knownEntities = Array.from(
+              new Set([
+                ...this.store
+                  .listEntities()
+                  .flatMap((e) => [e.canonicalName, ...(e.aliases ?? [])]),
+                ...(this.memory.getAuthorProfile()?.stageCatalog ?? []).map(
+                  (s) => s.name,
+                ),
+              ]),
+            ).filter((n) => Boolean(n && n.trim().length >= 2));
+
+            const renderer = new HybridStyleRenderer({
+              config: this.config.styleRenderer,
+              roleRunner: this.roleRunner,
+              decisionProvider: this.decisionProvider,
+              onSegmentProgress: (ev) => {
+                this.emitStreamDelta(run.runId, {
+                  role: "styleEditor",
+                  deltaType: "text",
+                  textDelta: `[RENDERING_STYLE ${ev.index + 1}/${ev.total} ${ev.segmentId} ${ev.phase}] ${ev.detail ?? ""}\n`,
+                });
+              },
+            });
+
+            const renderRes = await renderer.renderChapterDraft({
+              draft: {
+                ...run.draft,
+                content: sourceContent,
+                wordCount: sourceContent.length,
+              },
+              brief: run.brief,
+              knownEntities,
+              signal,
+            });
+
+            run.draft = {
+              ...run.draft,
+              content: renderRes.renderedContent,
+              wordCount: renderRes.renderedContent.length,
+            };
+            run.styleRenderReport = renderRes.report;
             run.styleEditRound = 0;
             this.transitionStage(run, "STYLE_SCANNING");
             break;

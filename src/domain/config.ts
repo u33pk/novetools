@@ -148,6 +148,56 @@ export interface DirectorChallengeConfig {
   maxModelCalls?: number;
 }
 
+export type StyleRendererMode =
+  | "off"
+  | "seed_integrated"
+  | "select_first_with_fallback"
+  | "local_only";
+
+export interface LocalStyleSeedEndpointConfig {
+  /** OpenAI-compatible base URL, e.g. `http://10.4.36.127:8000/v1` */
+  baseUrl: string;
+  apiKey?: string;
+  apiKeyEnv?: string;
+  /** Served LoRA / model name, e.g. `style-zhanghui` or `style-intimate` */
+  modelId: string;
+  /** `chat` uses `/chat/completions` (default for vLLM with chat template); `completions` uses `/completions` */
+  apiMode?: "chat" | "completions";
+  /** Number of diverse local seeds sampled per segment (default: 3) */
+  seedCount?: number;
+  /** Starting RNG seed for deterministic multi-seed sampling (default: 42) */
+  baseSeed?: number;
+  temperature?: number;
+  topP?: number;
+  minP?: number;
+  repetitionPenalty?: number;
+  maxTokens?: number;
+  /** Served context ceiling on local vLLM (default: 2048); prompt + maxTokens is clamped below this */
+  maxModelLen?: number;
+  timeoutMs?: number;
+}
+
+export interface StyleRendererConfig {
+  mode: StyleRendererMode;
+  /** Style cluster tag injected into `<|style:...|>` prompt header (default: `style_zhanghui`) */
+  cluster: string;
+  localSeed: LocalStyleSeedEndpointConfig;
+  /** Constrained integrator profile override (default: `mimo-v2.6-pro` via `styleEditor` role) */
+  integrator?: Partial<RoleModelProfile>;
+  /** Read-only atomic fact judge profile override (default: `extractor` role) */
+  factJudge?: Partial<RoleModelProfile>;
+  /** Draft-to-segments decomposer profile override (default: `extractor` role) */
+  segmenter?: Partial<RoleModelProfile>;
+  /** Hard effective char range per rendered segment (default: [150, 320]) */
+  targetCharsRange?: [number, number];
+  /** Max targeted repair rounds per segment after initial render (default: 2) */
+  maxRepairAttempts?: number;
+  /** Enable JEV-1.14 System One physical absurdity / contradiction / slop guard (default: true) */
+  enableSystemOneGuard?: boolean;
+  /** Optional extra forbidden training-corpus classic names */
+  forbiddenClassicNames?: string[];
+}
+
 export interface NoveConfig {
   version: 1;
   project: ProjectMetaConfig;
@@ -159,5 +209,6 @@ export interface NoveConfig {
   evaluation?: EvaluationConfig;
   budgets: ContextAndPipelineBudgets;
   directorChallenge?: DirectorChallengeConfig;
+  styleRenderer?: StyleRendererConfig;
   genesis?: GenesisConfig;
 }

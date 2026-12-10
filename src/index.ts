@@ -9,6 +9,7 @@ export * from "./memory/index.js";
 export * from "./outline/index.js";
 export * from "./pipeline/index.js";
 export * from "./quality/index.js";
+export * from "./rendering/index.js";
 export * from "./skills/index.js";
 export * from "./storage/index.js";
 export * from "./tools/index.js";

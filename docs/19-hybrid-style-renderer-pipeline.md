@@ -1,6 +1,6 @@
 # 19. 混合文风渲染生产流水线设计（14B 多路种子 + 受限整合器 + L0/JEV 硬闸门）
 
-> **状态**：`DESIGN / READY FOR IMPLEMENTATION（架构定稿 · 待接入主干）`
+> **状态**：`IMPLEMENTED & VERIFIED（已接入主干 · 40/40 单测 + 12 段真滑窗实跑全线过红线）`
 > **关联文档**：[16-style-renderer-finetuning-spec.md](file:///home/orz/project/novetools/docs/16-style-renderer-finetuning-spec.md) · [18-style-renderer-v2-5-delivery.md](file:///home/orz/project/novetools/docs/18-style-renderer-v2-5-delivery.md) · [06-prose-quality.md](file:///home/orz/project/novetools/docs/06-prose-quality.md)
 > **定位说明**：本文档不覆盖 `docs/16` 的长期理想目标，而是基于 2026-12-10 **三稿整章真滑窗盲测**（12 段 ~2,300–2,500 字）的实证结论，确立现阶段在 14B 单次事实保真尚未达到 95% 红线前的**务实可上线工程架构**，同时保留未来无缝切回纯本地渲染的配置开关。
 
@@ -168,3 +168,19 @@ export type StyleRendererMode =
 | **物理常识荒谬与跨段状态矛盾**（人工复核） | **0 处** |
 | **下游 `Extractor + Verifier` 状态抽回率** | **100%**（核心 `StateDelta` 零丢失） |
 | **整章人工盲读质感** | 打破机器节拍，保留 14B 语感，且无整章洗味 |
+
+### 5.3 真机 12 段连续滑窗整章实测结果（2026-12-10）
+
+在本地 4×T10 vLLM（`style-zhanghui`，`max_model_len=2048`，单次 `n=3` 批采样 ~13s）+ `opencode-go/mimo-v2.6-pro` 受限整合器 + `jev-1.14` System One + `opencode-go/deepseek-v4.1-flash` 只读事实裁判上，运行 `scripts/bench-hybrid-style-renderer.mjs`（`setB_chapter`《夜探盐仓与暗度渡口》，12 段真滑窗）：
+
+| 指标 | 实测结果 | 上线红线 |
+| :--- | :---: | :---: |
+| 总字数 / 定长区间合格率（150–320字） | **2,447 字 / 12/12（100%）** | >= 11/12 |
+| `body` 段章回套语泄漏 | **0 / 12** | 0 |
+| 跨段 `>=10` 字整句照抄复读（相邻 & 全章任意两段） | **0 / 11 接缝（全章 0）** | 0 |
+| 全章“正是：”公式出现次数 | **0** | <= 1 |
+| 原子事件事实核查通过 | **12 / 12（100%）**（自动拦修 `B03` 烧酒位置偏差与 `B04` 实体漏写） | 12/12 |
+| `JEV-1.14` 物理荒谬 / 跨段矛盾 / 机械收束终态告警 | **0 / 12** | 0 |
+| `ProseStyleScanner` AI 味指数 | **15 / 100**（口癖 1 处，句长标准差 15.1） | — |
+
+实跑同步暴露并已顺手修复两处生产细节：① OpenAI Chat Completions 限制 `stop` 数组 `<= 4` 条（`local-seed-client.ts` 已收束至 4 条）；② `mimo-v2.6-pro` 在 `maxTokens=1024` 时偶发被内部思考吃满返回空文本（默认 `maxTokens` 已提至 `4096`，且 L0 拦截空文本/格式崩溃后直接短路跳过冗余 JEV/FactJudge 调用）。

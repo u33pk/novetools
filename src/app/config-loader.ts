@@ -225,6 +225,29 @@ export const DEFAULT_NOVE_CONFIG: NoveConfig = {
   directorChallenge: {
     enabled: false,
   },
+  styleRenderer: {
+    mode: "off",
+    cluster: "style_zhanghui",
+    localSeed: {
+      baseUrl: "http://127.0.0.1:8000/v1",
+      apiKey: "",
+      apiKeyEnv: "STYLE_RENDERER_API_KEY",
+      modelId: "style-zhanghui",
+      apiMode: "chat",
+      seedCount: 3,
+      baseSeed: 42,
+      temperature: 0.82,
+      topP: 0.95,
+      minP: 0.06,
+      repetitionPenalty: 1.06,
+      maxTokens: 480,
+      maxModelLen: 2048,
+      timeoutMs: 90000,
+    },
+    targetCharsRange: [150, 320],
+    maxRepairAttempts: 2,
+    enableSystemOneGuard: true,
+  },
   genesis: {
     defaultInteractionMode: "proposal_first",
     creativeLiberty: "expansive",
@@ -326,6 +349,14 @@ export function loadOrInitNoveConfig(options?: {
     directorChallenge: {
       ...DEFAULT_NOVE_CONFIG.directorChallenge!,
       ...raw.directorChallenge,
+    },
+    styleRenderer: {
+      ...DEFAULT_NOVE_CONFIG.styleRenderer!,
+      ...raw.styleRenderer,
+      localSeed: {
+        ...DEFAULT_NOVE_CONFIG.styleRenderer!.localSeed,
+        ...raw.styleRenderer?.localSeed,
+      },
     },
     genesis: {
       ...DEFAULT_NOVE_CONFIG.genesis!,
