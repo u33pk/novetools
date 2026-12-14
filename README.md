@@ -135,5 +135,6 @@ src/
 - [`docs/15-showrunner-selection.md`](docs/15-showrunner-selection.md) — Showrunner / TruthBible 单变量选型协议、T-03 三模型实测与后续 ArcPlan 选型边界
 - [`docs/16-style-renderer-finetuning-spec.md`](docs/16-style-renderer-finetuning-spec.md) — 专用文风渲染小模型（8B~14B）微调与多风格体系训练规范
 - [`docs/17-experimental-small-model-divergence-and-jev-reranking.md`](docs/17-experimental-small-model-divergence-and-jev-reranking.md) — [实验性 · 暂未采纳] 小模型高熵发散与 System One (`jev`) 组合探索备忘
+- [`docs/18-style-renderer-v2-5-delivery.md`](docs/18-style-renderer-v2-5-delivery.md) — `Qwen3-14B-Base` LoRA（`style_zhanghui v2.5`）微调交付报告与滑窗验收记录
 - [`docs/19-hybrid-style-renderer-pipeline.md`](docs/19-hybrid-style-renderer-pipeline.md) — 混合文风渲染生产流水线（14B 多路种子 + 受限整合器 + L0/JEV/原子事实三闸门，已接入主干并完成双 LoRA 多章实测）
 - [`docs/HANDOFF.md`](docs/HANDOFF.md) — 最新工程交接基线、v8.4~v8.5 与混合渲染验收记录及复现命令

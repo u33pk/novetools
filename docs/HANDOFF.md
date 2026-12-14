@@ -138,7 +138,7 @@ sqlite3 -readonly -header -column \
 
 ## 6. 明确排除、不要提交的内容与红线
 
-- **不要修改或提交**：`.nove/`、`docs/16-style-renderer-finetuning-spec.md`、`docs/18-style-renderer-v2-5-delivery.md`、`scripts/eval-style-renderer.mjs`、`scripts/fixtures/`。
+- **不要提交**：`.nove/config.json`、`.nove/` 本地运行与实验产物、`scripts/eval-style-renderer.mjs`、`scripts/fixtures/`（注：纯占位符的 `.nove/config.example.json` 受 Git 跟踪；`docs/16` 与 `docs/18` 已正式入仓）。
 - **核心红线**：
   - T-07 严格模式严禁人工 override、严禁重置计数或用临时副本回放冒充验收；
   - 纯规划压测只写 `OutlineProjectionState`，严禁写入正式 `chapters / chapter_runs / temporal_facts`；
