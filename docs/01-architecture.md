@@ -43,8 +43,8 @@
 │  [CharacterChoiceSim (关键抉择章)] ─► [三轨 Director] ─► [ContextCompiler]│
 │      ▲                                                       │          │
 │      │ (REJECT_STRUCTURAL)                                   ▼          │
-│  [Auditor] ◄─ [STYLE_SCANNING (纯代码 + System One) ⇄ STYLE_EDITING] ◄─ [Writer]
-│      │ (PASS)                                                           │
+│  [Auditor] ◄─ [STYLE_SCANNING ⇄ STYLE_EDITING] ◄─ [RENDERING_STYLE(可选)] ◄─ [Writer]
+│      │ (PASS)                                     (14B种子+受限整合+L0/JEV/事实) │
 │      ▼                                                                  │
 │  [Extractor Agent] ──► [Deterministic Verifier] ──► [ACID Committer]    │
 └──────────────────────────────────────────────────────────┬──────────────┘
@@ -79,4 +79,5 @@
 | `createModels` (`pi-ai`) | 按阶段配置不同模型与 `thinkingLevel`（如规划/审校/Dreaming 用强推理模型，正文写作选文风优异模型）。 |
 | `streamFn` 包装层 | 注入分角色 `temperature`、`samplingParams`（如 `repetition_penalty`）、`cacheRetention`、自定义 HTTP `headers`（支持 `{{sessionId}}`/`{{role}}`/`{{uuid}}`/`{{env:...}}` 模板变量及 `x-opencode-session` 自动注入），并由 `pi-ai` 按模型能力自动过滤不兼容的 `temperature`（如思考模型与 `Claude Opus 4.7+`）。 |
 | Embedding 独立抽象 | `@earendil-works/pi-ai` 不提供 Embedding API，由项目内的 `EmbeddingProvider` 接口独立承载。 |
-| System One 决策独立抽象 | `@earendil-works/pi-ai` 不提供非自回归类型化决策原语，由项目内 `src/decision/` 的 `TypedDecisionProvider`（标准 `/v1/systemone` 协议，兼容 `jev-1.14` / `gemini-decision-1` / 自托管 `laya`）独立承载，用于立项语义分诊、抉择触发与段落级语义病灶闸门。 |
+| System One 决策独立抽象 | `@earendil-works/pi-ai` 不提供非自回归类型化决策原语，由项目内 `src/decision/` 的 `TypedDecisionProvider`（标准 `/v1/systemone` 协议，兼容 `jev-1.14` / `gemini-decision-1` / 自托管 `laya`）独立承载，用于立项语义分诊、抉择触发、段落级语义病灶闸门与混合渲染常识/跨段矛盾审错。 |
+| 混合文风渲染层（可选） | `src/rendering/` 的 `HybridStyleRenderer` 对接本地 OpenAI 兼容小模型 LoRA 采样端点（如 4×T10 vLLM `style-zhanghui` / `style-intimate`）与受限整合器，经纯代码 L0 / `JEV-1.14` / 只读原子事实三闸门验真后输出章节正文，默认 `mode: "off"`，详见 `docs/19-hybrid-style-renderer-pipeline.md`。 |

@@ -15,6 +15,7 @@
 | **Director（三轨分镜导演）** | 隔离 `Agent` | `constitution` + `ActiveIndex`（含三轨体验轨与过期时钟）+ 核心人物三层内核 + 角色预演结果 + 预演章卡 + 冷却雷达 | `ChapterBrief`（单场唯一 `primaryExperienceGoal`、前台/后台分离、三轨冲突覆盖权、分镜与信息差红线） |
 | **ContextCompiler（上下文编译器）** | **确定性宿主代码** | `ChapterBrief` + SQLite L0–L4 + 经典样本指针 | 按人物阶位分级裁剪、去 JSON 化的《作家分镜叙事备忘录》 |
 | **Writer（写手）** | 隔离 `Agent` | 编译后的干净分镜备忘 + 极简只读工具（含 `explore_classic_samples`） | 对着分镜“看图拍戏”写出正文草稿 + 章末 ExitAnchor |
+| **HybridStyleRenderer（混合文风渲染，可选）** | `src/rendering/`（14B 本地 LoRA + 受限整合器 + L0/JEV/Fact 闸门） | `DRAFTING` 产出的白描初稿 + `ChapterBrief`（含 `targetWordRange` 与防剧透红线） | 按目标字数拆分为带 `dialogueAnchors` / `mustAvoid` 的滑窗事件段，融合多路 14B 种子并经三级硬闸门验真输出渲染正文与 `StyleRenderReport`（默认 `mode="off"`，详见 `docs/19`） |
 | **StyleScanner + System One 语义闸门** | **确定性代码 + 非自回归决策模型** | 草稿原文 + `worldMediumAnchor` + 冷却意象 | `ProseQualityReport`（纯代码机械度量 + `jev-1.14` 段落级 `jargon_overload`/`exposition_dump`/`medium_drift` 病灶与灰区提示） |
 | **StyleEditor（安全文风手术刀）** | 隔离 `Agent` + `applySafeStyleReplacements` | 草稿原文 + 定位出的 `offendingSpans` | 仅针对病灶句的局部单次精确替换（严禁 `replaceAll`、严禁删改人名或截断标点） |
 | **Auditor（客观校准审校）** | 隔离 `Agent` | `constitution` + `ActiveIndex` + 上章末尾 + `styleQualityReport`（含 System One 灰区提示）+ 出场快照 + `ChapterBrief` + 草稿 | `AuditReport`（基准 7.0 证据扣分制、性别/媒介/防重播/铁律硬伤核查） |
@@ -67,15 +68,16 @@
 
 ```text
 [CREATED] → [PLANNING_BEAT] → [VALIDATING_BRIEF] ───────────────→ [COMPILING_CONTEXT] → [DRAFTING]
-                                   │
-                                   └─ 高风险双候选 → [SELECTING_BRIEF] ─→ 胜出 brief 才允许编译/写作
-                                                    │
-                                                    ▼
-                    ┌─────────────────────── [STYLE_SCANNING]
+                                   │                                                        │
+                                   └─ 高风险双候选 → [SELECTING_BRIEF] ─→ 胜出 brief 才进写作 │
+                                                                                            ▼
+                                                                     [RENDERING_STYLE]（可选，styleRenderer.mode !== "off"）
+                                                                                            │
+                    ┌─────────────────────── [STYLE_SCANNING] ◄─────────────────────────────┘
                     │                                │
-                    └─ [STYLE_EDITING]（每轮正文最多2次安全局部修文）
+                    └─ [STYLE_EDITING]（每轮正文最多2次安全局部修文；已过 RENDERING_STYLE 仅 blocker 或 aiTone>32 才介入）
                                                      ▼
-[AUDITING]（客观 7.0 扣分审校 + repairScope 修复分级）
+[AUDITING]（客观 7.0 扣分审校 + 双向 Rule 6 + repairScope 修复分级）
    ├── PASS → [EXTRACTING_DELTA] → [VERIFYING_DELTA] → [COMMITTING] → [COMMITTED]
    │                                  ├── 抽取/记账级报错（<=2次）→ [EXTRACTING_DELTA]
    │                                  └── 正文硬冲突 → [REVISING] 或结构重排
@@ -105,7 +107,8 @@
 - **累计预算不可重置**：`revisionCount / replanCount` 是同一 `chapter_run` 的累计值，重规划、人工闸门与人工稿处理均不得清零。`retry_replan` 只能消费剩余预算；预算耗尽必须失败，不得通过重置计数重新调用 Director/Writer。
 - **最佳候选不可丢失**：每次审校由 `chapter-recovery.ts` 保存 `candidateHistory`（分镜、正文、风格报告与审校结果）；同一正文后续被 Verifier 判失败时必须替换旧 PASS 记录。进入 `NEEDS_HUMAN` 时恢复问题最少版本，禁止让后续退化学稿覆盖近通过稿。
 - **Director 反馈可恢复**：`directorFeedback` 随 `chapter_run` 持久化，重排成功生成新 brief 后才清除；暂停/恢复不得丢失上一轮具体驳回原因。
-- **审校驳回零逃逸**：`runAuditor` 必须归一化 `severity`（如 `high -> blocker`, `medium -> major`），状态机仅在 `verdict === "PASS" && !hasActionableHardViolations` 时放行；凡 `verdict !== "PASS"` 一律按修复范围进入 `REVISING`、结构重规划或人工闸门。
+- **混合文风渲染与 `STYLE_EDITING` 防洗味保护**：当 `styleRenderer.mode !== "off"` 时，`DRAFTING` 后自动进入 `RENDERING_STYLE` 并将原白描稿留存在 `rawDraftBeforeStyleRender`、渲染遥测留存在 `styleRenderReport`。经三闸门验真的 14B 渲染成品在下游 `STYLE_SCANNING` 中受保护，仅存在 `blocker` 或 `aiToneScore > 32` 时才触发 `STYLE_EDITING`，严禁因普通机械指标误砍 14B 语感与篇幅（详见 `docs/19-hybrid-style-renderer-pipeline.md`）。
+- **审校驳回零逃逸与双向 Rule 6 归一**：`runAuditor` 必须归一化 `severity`（如 `high -> blocker`, `medium -> major`），并执行双向 Rule 6 裁决（存在任意 `blocker/major` 或 `auditScore < 6.5` 强制不得为 `PASS`；`0 blocker + 0 major + auditScore >= 6.5` 归一为 `PASS`，防止纯 minor 误卡关）。状态机仅在 `verdict === "PASS" && !hasActionableHardViolations` 时放行；凡 `verdict !== "PASS"` 一律按修复范围进入 `REVISING`、结构重规划或人工闸门。
 - **入库前元话术硬闸门**：`COMMITTING` 阶段写入 `chapters` 正式表前，必须再次执行纯代码 `detectMetaLeaks` 硬校验，检出任何“本卷终/任务完成/请继续指引”等非小说元话术立即退回 `REVISING`（修订耗尽时执行确定性清除）。
 - 若因 `VERIFYING_DELTA`（如写出已死之人出场、物品凭空多出一份）被拦截，必须回流修改正文或重规划，**严禁将存在硬冲突的状态强行写入主库**。若在 `Auditor` 已判 `PASS` 的前提下仅出现抽取/记账级异常（如 `FACET_STEP_OVERFLOW`、`MISSING_EVIDENCE_QUOTE`、`UNKNOWN_ENTITY` 等），状态机优先回流 `EXTRACTING_DELTA`（最多 2 次附带当前库内有效状态反馈的重抽修正），避免无谓推翻已通过审校的正文；此外对 `faction`/`concept` 等集体/认知类有序维度，允许在已有同书实体确立更高水位时向已成立层级对齐。
 

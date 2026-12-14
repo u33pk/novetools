@@ -779,7 +779,7 @@ export interface ConstitutionPatch {
 
 所有 genesis / inter_volume_genesis / arc_planning 候选统一经过 `src/pipeline/outline-candidate-gate.ts`，Lookahead 也复用同一验收，且**确定性结构预算与独立语义预算分离**：
 
-`候选归一（空池跳过 System One、按 dimension 分池并携带 toState/summary、同幕顺序去重、new_topic 仅在 <0.55 告警） → 宿主状态机回填与纯函数投影（含跨幕 historicalCards 解锁受限舞台与种子事实回填） → 7 大确定性硬校验（专享 ≤3 轮同会话字段级 Patch 清零 blocker 与不可驳回 warning；滚动单章链路 ≤2 轮） → 独立幕末四靶点语义复核（注入宿主编译的世界与知情快照 + 反派档案，严守大纲粒度边界） → 独立干净 Patcher 字段级修复（Blueprint 专享 ≤4 轮复核 / 3 轮 Patch，可见违规章及邻接章完整 JSON 并同步修改 summary/toState/costOrTrigger/stageId，禁止盲修、整章重写或浅合并复活旧字段） / NEEDS_HUMAN`
+`候选归一（空池跳过 System One、按 dimension 分池并携带 toState/summary、同幕顺序去重、new_topic 仅在 <0.55 告警） → 宿主状态机回填与纯函数投影（含跨幕 historicalCards 解锁受限舞台与种子事实回填） → 7 大确定性硬校验（专享 ≤3 轮同会话字段级 Patch 清零 blocker 与不可驳回 warning；滚动单章链路 ≤2 轮） → 独立幕末五靶点语义复核（注入宿主编译的世界与知情快照、反派档案与 diegeticGrammar 行动契约，含 world_medium_drift，严守大纲粒度边界） → 独立干净 Patcher 字段级修复（Blueprint 专享 ≤4 轮复核 / 3 轮 Patch，可见违规章及邻接章完整 JSON 并同步修改 summary/toState/costOrTrigger/stageId，禁止盲修、整章重写或浅合并复活旧字段） / NEEDS_HUMAN`
 
 候选 cards hash 变化必须重审，storage 提交层最后校验。人工 override 只针对当前 warning fingerprint 留痕，blocker 不可豁免；T-07 严格模式不允许 override，审计不可用也不放行。
 
@@ -791,7 +791,7 @@ export interface ConstitutionPatch {
 
 ## 13. 大纲低成本去单调、世界内生语法防串味与适度释放（v8.5）
 
-> **状态声明**：本节中 **13.2（Step 1：9 引擎 / 3 宏观族冲突轮换 + `diegeticGrammar` 世界内生语法 + Stage 2 `world_medium_drift` 反串味与非调查幕松绑审计）已代码落地**（单测 31/31 通过）；**13.3（适度释放 A/B）、13.4（外部种子注入 Step 2/3）与 13.5（P2 按需重反转）仍为规划待实现项**。
+> **状态声明**：本节中 **13.2（Step 1：9 引擎 / 3 宏观族冲突轮换 + `diegeticGrammar` 世界内生语法 + Stage 2 `world_medium_drift` 反串味与非调查幕松绑审计）已代码落地**（大纲状态机离线单测 **32/32** 通过）；**13.3（适度释放 A/B）、13.4（外部种子注入 Step 2/3）与 13.5（P2 按需重反转）仍为规划待实现项**。
 
 ### 13.1 问题定位：单调同构 + 现代金融/赛博先验串味
 
@@ -800,7 +800,7 @@ export interface ConstitutionPatch {
 1. **换词不换骨的“冲突引擎单调”**：v8.1 已落地的 `pattern-blacklist.ts` 负责拦截相邻卷高频表层机制词重叠，但模型仅靠替换表层名词（例如卷 1“票根 / 旧账” → 卷 2“三驿 / 回执” → 卷 3“留样柜 / 批号” → 卷 4“转签簿 / 活印槽”）即可绕过词面去重，连续 16+ 幕停留在同一套查账取证流程。
 2. **大模型先验串味与规划层质感断线**：推理大模型在开放规划下自带强烈的现代金融/供应链合规/软件工程先验（如在传统修真世界自动冒出“三方联保赔付、寒髓配额合同、批号留样、远程登簿、转签节点套利”）；而此前 `ReaderContract.worldMediumAnchor` 仅传给了正文层（`Director` / 正文 `Auditor`），规划层缺失世界观质地约束。
 3. **阶段优先级取舍**：
-   - **P0（主战场）**：推进 14B 专用文风渲染闭环（见 `docs/16` / `docs/18`）。
+   - **P0（主战场 · 已接入主干）**：14B 专用文风混合渲染闭环（见 `docs/16`、`docs/18` 与已落地的 `docs/19-hybrid-style-renderer-pipeline.md`）。
    - **P1 Step 1（已落地，零额外 LLM 调用）**：用纯代码确定性冲突引擎与宏观族轮换冷却 + 每书开书锚定的世界内生语法 `diegeticGrammar` + 复用 Stage 2 独立语义复核的反串味/松绑审计，从底座根治单调与串味。
    - **P1 Step 2/3（待实验）**：在 Step 1 地基之上，先用经典真人“去专名化冲突核种子库”做免训练上下文抽卡 A/B，确有必要时再验证 14B 情节种子 LoRA（只吐原生局势种子、绝不参与结构规划）。
    - **P2（按需选配，不做默认全书必跑）**：重型惊喜反转套件（`TwistPlan` + 盲测读者预测器 + 对手独立回合）。
@@ -897,7 +897,7 @@ export interface ConstitutionPatch {
 2. **投机基线快照与边界锚点（`assumedBoundaryState`）**：
    - 后台规划器复用 `compilePlanningCanonSnapshot` 与纯函数 `hydrateAndProjectPlanningState`，在内存中以 `Real Canon (1..k)` 接续 `Projected Tail (k+1..M)` 推演出幕末/卷末状态，**绝不写入正式 `chapters / chapter_runs / temporal_facts`**；
    - 候选产出连同确定性边界指纹 `assumedBoundaryState`（预期终态 `storyTime.day`、本幕/本卷 `requiredDeltas` 与 `milestoneDeltas` 终态、全实体 `lifecycle` 尤其是亡者集合、受限舞台解锁集合）一并写入隔离暂存区 `outline_lookahead_candidates`；
-   - 投机候选**必须完整通过 `outline-candidate-gate`**（Stage 1 确定性门禁 + Stage 2 独立幕末四靶点语义复核），严禁跳过审校。
+   - 投机候选**必须完整通过 `outline-candidate-gate`**（Stage 1 确定性门禁 + Stage 2 独立幕末五靶点语义复核），严禁跳过审校。
 3. **幕末/卷末确定性 Rebase Gate（以真实正文为唯一权威）**：
    当写手真实提交 `Ch.M` 并完成幕末/卷末对账（及卷末 Dreaming）后，进入 `Ch.M+1` 前执行纯代码比对 `diffBoundaryState(actual, assumed)`：
    - **Path A — 零硬漂移（Exact / Compatible Match）**：核心 Delta 与里程碑按预期兑现、无计划外实体死亡/退场、无时间 `hard_drift`、无受限舞台失步、且候选 `cardsHash` 与 `semanticAudit.passed === true` 均有效 → **直接零等待转正**，在单个 ACID 事务中写入 `arc_plans / volume_plans / outline_chapter_cards / outline_registry`（跨卷路径补跑一次轻量增量 `REAUDITING_CANON`）并清理 staging；

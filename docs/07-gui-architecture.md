@@ -87,7 +87,7 @@
   - 纵向展示单章状态机 6 个阶段：
     1. `01 导演排戏 (PLANNING)`：场景节拍拆解与反套路冷却；
     2. `02 写手撰稿 (DRAFTING)`：实时字数跳动、流式预览与只读工具调用记录；
-    3. `03 文风扫描与手术刀 (STYLE_SCANNING & EDITING)`：展示 `aiToneScore`（如 `78 → 0`）、句长标准差、单句成段率、对话占比，以及每一处局部手术刀替换明细；
+    3. `03 文风渲染、扫描与手术刀 (RENDERING_STYLE / STYLE_SCANNING & EDITING)`：启用混合文风渲染时联动 `RENDERING_STYLE` 阶段指示，展示 `aiToneScore`（如 `78 → 0`）、句长标准差、单句成段率、对话占比，以及每一处局部手术刀替换明细；
     4. `04 连续性审校 (AUDITING)`：硬冲突校验与逻辑审校报告；
     5. `05 记忆抽取 (EXTRACTING)`：结构化事实与伏笔提取；
     6. `06 原子落库 (COMMITTED)`：ACID 事务提交与 `.md` 导出确认。

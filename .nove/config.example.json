@@ -76,6 +76,15 @@
       "modelId": "claude-sonnet-4-6",
       "thinkingLevel": "medium",
       "temperature": 0.2,
+      "allowFallbackDowngrade": false,
+      "cacheRetention": "none"
+    },
+    "outlinePlanner": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-4-6",
+      "thinkingLevel": "high",
+      "temperature": 0.2,
+      "allowFallbackDowngrade": false,
       "cacheRetention": "none"
     },
     "canonReAuditor": {
@@ -168,5 +177,39 @@
     "maxReplansPerChapter": 2,
     "dreamingIntervalChapters": 20,
     "dormantForeshadowingGapChapters": 80
+  },
+  "directorChallenge": {
+    "enabled": false
+  },
+  "styleRenderer": {
+    "mode": "off",
+    "cluster": "style_zhanghui",
+    "localSeed": {
+      "baseUrl": "http://127.0.0.1:8000/v1",
+      "apiKey": "YOUR_STYLE_RENDERER_API_KEY_OR_EMPTY_FOR_LOCAL",
+      "apiKeyEnv": "STYLE_RENDERER_API_KEY",
+      "modelId": "style-zhanghui",
+      "apiMode": "chat",
+      "seedCount": 3,
+      "baseSeed": 42,
+      "temperature": 0.82,
+      "topP": 0.95,
+      "minP": 0.06,
+      "repetitionPenalty": 1.06,
+      "maxTokens": 480,
+      "maxModelLen": 2048,
+      "timeoutMs": 90000
+    },
+    "targetCharsRange": [150, 320],
+    "maxRepairAttempts": 2,
+    "enableSystemOneGuard": true
+  },
+  "genesis": {
+    "defaultInteractionMode": "proposal_first",
+    "creativeLiberty": "expansive",
+    "defaultTemplateId": "romance_v1",
+    "maxChaptersPerArc": 12,
+    "maxConsecutiveSameStage": 2,
+    "sampleProseWordRange": [800, 1200]
   }
 }

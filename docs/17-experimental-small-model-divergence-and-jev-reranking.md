@@ -1,7 +1,7 @@
 # 17. [实验性 · 未采纳] 小模型高熵发散与 System One (`jev`) 组合探索备忘
 
 > **状态**：`EXPERIMENTAL / DEFERRED（实验性 · 暂未采纳）`  
-> **关联文档**：[16-style-renderer-finetuning-spec.md](file:///home/orz/project/novetools/docs/16-style-renderer-finetuning-spec.md) · [11-v7-scale-parallelism-and-systemone-roadmap.md](file:///home/orz/project/novetools/docs/11-v7-scale-parallelism-and-systemone-roadmap.md)  
+> **关联文档**：[16-style-renderer-finetuning-spec.md](file:///home/orz/project/novetools/docs/16-style-renderer-finetuning-spec.md) · [19-hybrid-style-renderer-pipeline.md](file:///home/orz/project/novetools/docs/19-hybrid-style-renderer-pipeline.md) · [11-v7-scale-parallelism-and-systemone-roadmap.md](file:///home/orz/project/novetools/docs/11-v7-scale-parallelism-and-systemone-roadmap.md)
 > **记录目的**：留档关于“小模型高方差多候选输出 × `jev` 系统一判别器”及“大纲/微观发散”的技术推演、前人踩坑实证与尚未验证的 2026 代际假设，避免后续重复踩坑，同时为未来 14B 文风模型训成后的低成本 A/B 验证保留清晰试验边界。
 
 ---

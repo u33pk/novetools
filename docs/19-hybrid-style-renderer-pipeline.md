@@ -1,6 +1,6 @@
 # 19. 混合文风渲染生产流水线设计（14B 多路种子 + 受限整合器 + L0/JEV 硬闸门）
 
-> **状态**：`IMPLEMENTED & VERIFIED（已接入主干 · 40/40 单测 + 12 段真滑窗实跑全线过红线）`
+> **状态**：`IMPLEMENTED & VERIFIED（已接入主干 · 42/42 离线单测 + 12 段单章滑窗 & 双 LoRA 多章全链路实测验收）`
 > **关联文档**：[16-style-renderer-finetuning-spec.md](file:///home/orz/project/novetools/docs/16-style-renderer-finetuning-spec.md) · [18-style-renderer-v2-5-delivery.md](file:///home/orz/project/novetools/docs/18-style-renderer-v2-5-delivery.md) · [06-prose-quality.md](file:///home/orz/project/novetools/docs/06-prose-quality.md)
 > **定位说明**：本文档不覆盖 `docs/16` 的长期理想目标，而是基于 2026-12-10 **三稿整章真滑窗盲测**（12 段 ~2,300–2,500 字）的实证结论，确立现阶段在 14B 单次事实保真尚未达到 95% 红线前的**务实可上线工程架构**，同时保留未来无缝切回纯本地渲染的配置开关。
 
@@ -104,6 +104,7 @@
 | `CROSS_SEGMENT_VERBATIM_REPEAT` | 与紧邻上一段过检正文存在 **`>= 10` 个连续汉字完全一致**（先去除标点与空白后做子串滑窗比对） | 直接打回，明示重合片段禁止照抄前文 |
 | `FORMAT_OR_QUOTE_BROKEN` | 存在提示词标签泄漏（`[事件]`、`[正文]`、`<\|style:`）、未闭合中文/英文引号或无结尾标点截断 | 直接打回重整 |
 | `WHITELIST_ENTITY_CORRUPTED` | 关键人物/道具在 `beats` 中明确作为行动主客体却完全缺失或出现明显错别字/训练库原著专名（排除白名单子串与通用称谓） | 打回补正主体名 |
+| `SYSTEM_TIMESTAMP_LEAK` | 正文泄漏系统内部故事时间坐标（如 `第1天傍晚`、`第2日午后` 等非自然文学时间标签） | 直接打回，改写为戏内自然时间感描写 |
 
 ### 3.3 `JEV-1.14` 毫秒级常识与跨段矛盾闸门（补齐事件召回盲区）
 
@@ -138,12 +139,12 @@ export type StyleRendererMode =
 
 **建议新增模块边界（遵守 `docs/04-module-boundaries.md`）**：
 - `src/domain/config.ts`：新增 `styleRenderer` 配置段（`mode`、`cluster`、`localSeedEndpoint`、`seedCount`、`integratorRoleOverride`、`targetCharsRange`、`maxRepairAttempts`、`enableSystemOneGuard`）；
-- `src/rendering/l0-segment-gate.ts`：纯函数 L0 确定性门禁（字数、套语、跨段 `>=10` 字复读、引号与标签泄漏）；
-- `src/rendering/segmenter.ts`：将白描初稿按完整动作/对白回合切分为带 `segment_pos` 的事件段；
-- `src/rendering/local-seed-client.ts`：对接本地 4×T10 并发多路采样服务（返回多份带 `seed` 的原始候选）；
+- `src/rendering/l0-segment-gate.ts`：纯函数 L0 确定性门禁（字数、套语、跨段 `>=10` 字复读、引号与标签泄漏、系统时间戳泄漏 `SYSTEM_TIMESTAMP_LEAK`）；
+- `src/rendering/segmenter.ts`：将白描初稿按 `brief.chapterTarget.targetWordRange[0]` 锚定合理段数切分为带 `segment_pos` 的事件段，同步保留 Writer 现场鲜活对白锚点（`dialogueAnchors`）、防剧透红线（`mustAvoid`，映射 `mustRemainUnsaid`）并清洗系统时间坐标（`sanitizeDiegeticTimeLabel`）；
+- `src/rendering/local-seed-client.ts`：对接本地 4×T10 并发多路采样服务（返回多份带 `seed` 的原始候选，收敛 `stop <= 4` 条兼容 OpenAI Chat Completions）；
 - `src/rendering/hybrid-renderer.ts`：编排 Stage A → B → C → D，输出机械拼接整章正文与逐段遥测（耗时、重试次数、各闸门拦截统计）；
 - `src/decision/provider.ts`：新增 `auditRenderedSegmentWithSystemOne`；
-- `src/pipeline/chapter-machine.ts`：在 `DRAFTING` 之后、当 `styleRenderer.mode !== "off"` 时执行 `RENDERING_STYLE` 阶段，随后无缝衔接 `STYLE_SCANNING → AUDITING → EXTRACTING → VERIFYING → COMMITTING`（下游 `Extractor + Verifier` 保持不变，继续作为单一事实源把关）。
+- `src/pipeline/chapter-machine.ts`：在 `DRAFTING` 之后、当 `styleRenderer.mode !== "off"` 时执行 `RENDERING_STYLE` 阶段（原白描留存 `rawDraftBeforeStyleRender`，渲染遥测留存 `styleRenderReport`），并保护已通过渲染三闸门的成品稿在 `STYLE_SCANNING` 后仅在存在 `blocker` 或 `aiToneScore > 32` 时触发 `STYLE_EDITING`，随后无缝衔接 `AUDITING → EXTRACTING → VERIFYING → COMMITTING`（下游 `Extractor + Verifier` 保持不变，继续作为单一事实源把关）。
 
 ---
 
@@ -184,3 +185,22 @@ export type StyleRendererMode =
 | `ProseStyleScanner` AI 味指数 | **15 / 100**（口癖 1 处，句长标准差 15.1） | — |
 
 实跑同步暴露并已顺手修复两处生产细节：① OpenAI Chat Completions 限制 `stop` 数组 `<= 4` 条（`local-seed-client.ts` 已收束至 4 条）；② `mimo-v2.6-pro` 在 `maxTokens=1024` 时偶发被内部思考吃满返回空文本（默认 `maxTokens` 已提至 `4096`，且 L0 拦截空文本/格式崩溃后直接短路跳过冗余 JEV/FactJudge 调用）。
+
+### 5.4 双 LoRA 完整状态机多章连写实测与集成加固（commit `9e74c15`）
+
+通过 `scripts/bench-style-renderer-10ch.mjs` 将 `HybridStyleRenderer` 接入完整 `Genesis → Director → BriefGate → Writer → RENDERING_STYLE → STYLE_SCANNING → Auditor → Extractor → Verifier → ACID Commit` 生产闭环，实测两套本地 14B LoRA（`style-intimate` 与 `style-zhanghui`）：
+
+| 实测项 | 题材与模型 | 实测落库结果 | 关键门禁与风格指标 |
+| :--- | :--- | :--- | :--- |
+| **`intimate-v1`（《深秋旧书街》）** | `style-intimate` 现代都市细腻日常 | **连续 5 章 `COMMITTED`**（总计 **11,741 字**，章均 **2,348 字**） | **58/58 段（100%）定长合格**、0 套语泄漏、0 跨段复读、**58/58（100%）原子事实通过**、0 JEV 终态告警、**5/5 Auditor PASS（均分 6.90）**、**章均 AI 味 14.0/100（Ch.2 低至 2/100）** |
+| **`zhanghui-v1`（《白鹤渡暗镖》）** | `style-zhanghui` 古代漕运暗镖 | **第 1 章 `COMMITTED`**（**1,970 字**） | **11/11 段（100%）定长合格**、0 套语泄漏、0 跨段复读、**11/11（100%）原子事实通过**、0 JEV 终态告警、Auditor PASS（6.9）、AI 味 25/100 |
+
+多章全链路联调同时暴露并一次性根治了 **6 处真实集成摩擦**（全部提交于 `9e74c15`，并补齐离线单测至 **42/42**）：
+1. **分段器篇幅与信息保真强化（`src/rendering/segmenter.ts` + `l0-segment-gate.ts`）**：按 `brief.chapterTarget.targetWordRange[0]` 锚定最低分段数防止过度压缩；新增 `dialogueAnchors` 保留 Writer 现场精彩对白、`mustAvoid` 承接 `mustRemainUnsaid` 防剧透泄漏、`sanitizeDiegeticTimeLabel` 清洗 `第1天傍晚` 等系统坐标并新增 L0 `SYSTEM_TIMESTAMP_LEAK` 硬拦截；
+2. **`STYLE_EDITING` 保护阀（`src/pipeline/chapter-machine.ts`）**：修复下游 `STYLE_EDITING` 在 `aiToneScore = 18` 时将 2,387 字 14B 成品误砍至 1,852 字的问题，现仅在 `blocker` 或 `aiToneScore > 32` 时介入；
+3. **`Auditor` 双向 Rule 6 归一（`src/agents/roles/chapter-roles.ts`）**：`0 blocker + 0 major + auditScore >= 6.5` 自动归一为 `PASS`，放宽潜行/动作章低对白误判；
+4. **`factJudge` 与 Stage D 思考预算防空返**：统一上调默认 `maxTokens` 至 `4096`，避免 `deepseek-v4.1-flash` 偶发思考耗尽返回空串；
+5. **`director-brief-gate.ts` 两处物品位置误报根治**：允许在场持有人直接检查/使用随身物品，修正省略 `fromLocationId` 时的位置比对变量；
+6. **`dry-run-checker.ts` `KEY_EVENT_DELTA_TARGET_MISMATCH` 误报根治**：兼容仅用 `trackKey` 或带 `custom_facet:` 前缀的目标声明。
+
+> **遗留观察（待后续按需收口）**：`intimate-v1` 在第 6 章 Writer 前停于 `director-brief-gate.ts` 的 `SECRET_UNKNOWN`（将普通非机密事项误按秘密台账强制校验），属上游分镜门禁细化项，与 `HybridStyleRenderer` 本身无关。

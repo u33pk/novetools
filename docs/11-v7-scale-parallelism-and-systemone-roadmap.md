@@ -212,5 +212,12 @@ System One 在规划链中只承担两类工作：把换词的新旧主题映射
 
 1. **轻量章卡 + 宿主状态机（`src/outline/planning-state.ts`）**：大纲章卡退出微观 `planningEvents` / `actorDecisions` / `keyEventRealization`（留给单章 `Director` / `CharacterChoiceSimulation`），仅保留目标增量、`requiresCharacterSim`、`shockType`、`keyEventKey` 与 `keyEventBeatNote`；前态 `fromState / fromStateKey` 由纯函数 `hydrateAndProjectPlanningState` 基于 `currentFacts + historicalCards` 自动接续（保留轨道首建的描述性 `fromState`），`knowledge` Delta 成为人物认知唯一权威源并自动派生 `revealTopics[].characterStages`，`revealUpdates` 只管读者轨。
 2. **单阶段有界多轮会话（`ScopedAgentSession`）**：在 `src/agents/agent-invoker.ts` 引入带检查点回滚的单阶段多轮会话（开书 `LayerExpander` 2 轮拆解、单幕 4 章/批 `OutlineDryRunner` + Stage 1 修复）吃满 Prompt Cache，同时保留跨章/跨阶段真隔离，并挂载 `onSchemaFailure` 诊断落盘。
-3. **双阶段预算分离 + 白名单字段级 Patch（`src/outline/card-patch.ts`）**：Stage 1 确定性结构门禁先用同会话字段级 Patch（最多 3 轮）清零全部 blocker 与不可驳回 warning（含 `ACTION_COOLDOWN_VIOLATED`），清零后才进入 Stage 2 独立幕末四靶点语义复核 + 干净隔离 `OutlineCardPatcher`（最多 4 轮复核 / 3 轮 Patch，可见违规章与邻接章完整 JSON，严禁整章重写与浅合并复活旧字段）。
+3. **双阶段预算分离 + 白名单字段级 Patch（`src/outline/card-patch.ts`）**：Stage 1 确定性结构门禁先用同会话字段级 Patch（最多 3 轮）清零全部 blocker 与不可驳回 warning（含 `ACTION_COOLDOWN_VIOLATED`），清零后才进入 Stage 2 独立幕末五靶点语义复核（v8.5 起含 `world_medium_drift`）+ 干净隔离 `OutlineCardPatcher`（最多 4 轮复核 / 3 轮 Patch，可见违规章与邻接章完整 JSON，严禁整章重写与浅合并复活旧字段）。
 4. **O(1) 规划快照校准**：`PlanningCanonSnapshot` 将 `keyEventPolicies` 裁剪至当前卷/章窗，默认常数硬预算从 `4500` 校准至 `7500 tokens`，确保反派与核心舞台不被过度压缩截断。
+
+---
+
+## 十四、v8.5 冲突引擎轮换与混合文风渲染生产流水线（已实施 · 指针）
+
+1. **大纲层去单调与防串味（v8.5 Step 1，已落地）**：`src/outline/conflict-engine.ts` 实现 9 类 × 3 宏观族冲突引擎冷却轮换与结局极性均衡，`ReaderContract.diegeticGrammar` 全程透传至 `PlanningCanonSnapshot`，Stage 2 新增 `world_medium_drift` 靶点防跨界串味与非调查幕误伤；后续 Step 2 外部冲突核种子库与幕/卷级投机流水线（Rebase Gate）规划详见 `docs/08-outline-and-genesis-v2.md` 第 13–14 节。
+2. **正文层混合文风渲染生产流水线（`RENDERING_STYLE` / `src/rendering/`，已落地）**：采用“本地 14B LoRA 多路语感种子 + 受限整合器（四不准契约）+ 纯代码 L0 / `JEV-1.14` / 只读原子事实三闸门”架构（默认 `mode="off"`，支持 `seed_integrated / select_first_with_fallback / local_only`），已在 `style_zhanghui` 与 `style_intimate` 双 LoRA 多章连写中完成端到端集成验证，详见 `docs/19-hybrid-style-renderer-pipeline.md`。

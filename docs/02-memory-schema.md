@@ -34,9 +34,9 @@
 
 ### Layer 1.5：写手偏好与“远粗近细”宏观蓝图（`author_profile` & `roadmap`）
 承载立项引导（`genesis`）与中期变更（`amendment`）结晶出的创作方向：
-- `author_profile`：核心醋点（`core_hooks`）、反套路雷区（`taboos`）、视角人称、目标单章字数、节奏型、情感线偏好、参考基调、`ReaderContract`（含防全员同质化的 **`worldMediumAnchor`** 世界观媒介与生态分化锚定）、`CharacterDeepCard`（含 **`gender`**、三层心理内核 `hardBoundary / habitualDefense / evolvingMisbelief`）、`stageCatalog`（含可选通用空间隔离域 **`zoneGroup?: string`**）、按需题材工艺 Skill 列表 **`activeSkillIds?: string[]`**，以及**全书时间总跨度契约 `timeHorizon`**（题材无关：`value` + `unit: "hours"|"days"|"months"|"years"|"centuries"|"millennia"` + `startCalendarLabel`，支持小时级封闭限时副本与跨年长周期题材）。
+- `author_profile`：核心醋点（`core_hooks`）、反套路雷区（`taboos`）、视角人称、目标单章字数、节奏型、情感线偏好、参考基调、`ReaderContract`（含防全员同质化的 **`worldMediumAnchor`** 世界观媒介与生态分化锚定，以及 v8.5 防跨界串味的 **`diegeticGrammar`** 世界内生冲突载体/串味黑名单/突破路径）、`CharacterDeepCard`（含 **`gender`**、三层心理内核 `hardBoundary / habitualDefense / evolvingMisbelief`）、`stageCatalog`（含可选通用空间隔离域 **`zoneGroup?: string`**）、按需题材工艺 Skill 列表 **`activeSkillIds?: string[]`**，以及**全书时间总跨度契约 `timeHorizon`**（题材无关：`value` + `unit: "hours"|"days"|"months"|"years"|"centuries"|"millennia"` + `startCalendarLabel`，支持小时级封闭限时副本与跨年长周期题材）。
 - `book_roadmap`（远粗）：全书母题、终局意向、大阶段路线骨架（每个 `RoadmapPhase` 绑定 `estimatedTimeSpanDays`、`milestoneDeltas`、`exitPredicates`，并在跨卷立项时作为硬锚点与实测卷进度对齐），以及复杂立项编剧室产出的只读《机制与真相圣经（`truthBible?: TruthBibleRecord`）》（严格禁止整份注入写手窗口）。
-- `volume_plans` / `arc_plans`（近细）：当前卷与近期幕的目标、核心冲突、**`timeSpanBudget`（入/出幕故事日历坐标与天数预算，卷末实测回写 `actualEndDay` 并保留原始 `plannedExpectedEndDay` 以便平滑重分配剩余卷天数）**、开放式反同构蓝图 **`archetypePlan`**（`coreResolutionPattern`、`climaxMechanism`、`differentiationNote`）、`requiredDeltas`、`entryPredicates / exitPredicates`、`carryoverDeltaIds`、卷级临时 Skill **`volumeSkillIds?: string[]`**、计划引入/回收的伏笔指针（带 `effective_from_chapter`、`arcOrder` 与 `revision_version`）。
+- `volume_plans` / `arc_plans`（近细）：当前卷与近期幕的目标、核心冲突、**`timeSpanBudget`（入/出幕故事日历坐标与天数预算，卷末实测回写 `actualEndDay` 并保留原始 `plannedExpectedEndDay` 以便平滑重分配剩余卷天数）**、开放式反同构蓝图 **`archetypePlan`**（`coreResolutionPattern`、`climaxMechanism`、`differentiationNote`）、v8.5 冲突引擎轮换字段（`primaryConflictEngine`、`conflictEngine`、`protagonistOutcome`）、`requiredDeltas`、`entryPredicates / exitPredicates`、`carryoverDeltaIds`、卷级临时 Skill **`volumeSkillIds?: string[]`**、计划引入/回收的伏笔指针（带 `effective_from_chapter`、`arcOrder` 与 `revision_version`）。
 - `keyEventPolicies` / `keyEventKey`（书级关键事件）：以稳定事件键、允许章窗、最大次数和可选 `requiredMilestoneId / requiredDeltaId / requiredDeltaTarget` 约束婚礼、审判、决斗、论道等任意低频事件；核心不识别具体事件题材。`stageCatalog.discoveryPredicates / connections` 以通用状态谓词、可达边和 `minTravelMinutes` 检查先解锁后使用及旅程时间，地图名称与解锁方式全部来自书级蓝图。
 - `outline_registry`、`arc_reconciliations` 与 `volume_reconciliations`（宿主受控账本）：`outline_registry` 统一签发并去重全书 `deltaId`、`arcOrder`、`revealTopics`、`setpieces`、`keyEvents`；幕/卷 Delta 通过 `fulfillsMilestoneIds` 绑定 Roadmap/Volume 父里程碑，章卡继承同一血缘。幕末与卷末报告只接受主体、维度、Facet、目标对象和 `toState` 完整匹配的已验证 `observedDeltas`，并校验退出谓词与硬时间漂移。所有未兑现必需 Delta 持续进入 `carryoverDeltas` 持久 backlog，禁止一幕 TTL 或三条上限静默销债；规划快照可只展示高优先级子集并附 `carryoverTotalCount`。
 - `outline_lookahead_candidates`（隔离候选区）：保存倒数第二章预排的下一幕章卡、源提交章和内容 hash。源章节变化后候选失效，禁止直接覆盖正式章卡；候选复用与义务调度必须经同一套空间、事件和地图门禁。
@@ -114,7 +114,7 @@
 ## 3. 防脏数据事务模型（SQLite WAL + Staging + Outbox）
 
 1. **Staging 隔离表 (`blueprint_runs` / `chapter_runs` / `dreaming_runs`)**：
-   - 立项对话、灵感结晶、前文冲突重审报告，以及单章运行期间产生的 `ChapterBrief`、正文草稿、`AuditReport`、抽取的 `ChapterMemoryProposal` 全部保存在 `staging` 字段/表中，**对正式层完全不可见**。
+   - 立项对话、灵感结晶、前文冲突重审报告，以及单章运行期间产生的 `ChapterBrief`、正文草稿（含可选 `RENDERING_STYLE` 产出的 `rawDraftBeforeStyleRender` 与 `styleRenderReport`）、`AuditReport`、抽取的 `ChapterMemoryProposal` 全部保存在 `staging` 字段/表中，**对正式层完全不可见**。
    - 一旦 `blueprint_runs` 提交变更，同一 ACID 事务内自动将尚未提交的旧 `chapter_runs` 标记为 `SUPERSEDED_BY_AMENDMENT`。
 2. **单个 ACID 事务落库与受控回滚归档 (`canon_snapshots`)**：
    - 仅当 `VERIFYING_DELTA`（或蓝图 `PREFLIGHT_REVIEW`）通过后，在同一个 SQLite 事务内原子写入对应正式表 + `export_outbox` + 更新 run 状态为 `committed`。
@@ -153,7 +153,7 @@
 - **人物认知单源化 + 读者轨独立防重播**：`knowledge` 轨道按 `unknown < aware < suspected < believed < confirmed`（`refuted` 独立分支）单调推进，且作为**人物认知唯一权威源**，由宿主按 `aware→noticed / suspected|believed→interpreted / confirmed→confirmed` 自动派生 `OutlineRegistry.revealTopics[].characterStages`；`revealUpdates` 只管理**读者六阶**（`seeded < noticed < interpreted < confirmed < acted_upon < metabolized`）。读者已确认不可退回公审，其他人物后续知情只推进人物轨。
 - **字段级补丁与世界快照（`src/outline/card-patch.ts`）**：修复阶段严禁整章重生成或浅合并复活已删字段，统一使用白名单字段级 Patch（`setFields / clearFields / upsertDeltas / removeDeltaIds / upsertRevealUpdates / removeRevealTopicKeys`），未点名章节逐字节保持原样；同时由 `renderPlanningWorldSnapshot` 编译当前幕逐章世界与知情快照供独立语义复核与 Patcher 消费。
 
-`src/pipeline/outline-candidate-gate.ts` 统一开书/跨卷/滚幕/Lookahead 的候选归一（空池跳过 System One、按 `dimension` 分池去重、`new_topic` 仅在 `< 0.55` 时告警）、宿主状态机投影、确定性门禁与独立四靶点语义审计。候选 cards hash 变化后旧审计立即失效。
+`src/pipeline/outline-candidate-gate.ts` 统一开书/跨卷/滚幕/Lookahead 的候选归一（空池跳过 System One、按 `dimension` 分池去重、`new_topic` 仅在 `< 0.55` 时告警）、宿主状态机投影、确定性门禁与独立五靶点语义审计（含 `world_medium_drift`）。候选 cards hash 变化后旧审计立即失效。
 
 ### 5.2 `OutlineProjectionState`
 

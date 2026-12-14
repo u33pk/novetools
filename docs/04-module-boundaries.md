@@ -9,7 +9,7 @@
 ```text
 src/
 ├── domain/        # 纯类型契约：五层记忆结构、StateDelta、三轨契约、AuthorProfile/Roadmap、FacetRegistry、GenreSkill 契约、ChapterBrief、配置与 IPC 契约（零外部依赖）
-├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包（romance_v1 / solo_progression_v1 / general_ensemble_v1 / dialectic_arena_v1）、System One 工作流结果融合、GenesisSlotGate、ArcSizer、TimeBudget/Drift、pi-schema 运行时硬校验（outline-schemas）、宿主状态机与世界快照（planning-state）、白名单字段级 Patch（card-patch）、宿主注册表与 Lookahead 空间门禁共享上下文（registry/gate-context）、幕/卷/全书对账（reconciler/book-plan-audit）、DryRunChecker（含成长间隔/关键事件/地图跨幕发现与旅程/隔离域/外键硬检）
+├── outline/       # 纯确定性大纲与立项门禁引擎：题材节拍包（romance_v1 / solo_progression_v1 / general_ensemble_v1 / dialectic_arena_v1）、冲突引擎轮换（conflict-engine）、System One 工作流结果融合、GenesisSlotGate、ArcSizer、TimeBudget/Drift、pi-schema 运行时硬校验（outline-schemas）、宿主状态机与世界快照（planning-state）、白名单字段级 Patch（card-patch）、宿主注册表与 Lookahead 空间门禁共享上下文（registry/gate-context）、幕/卷/全书对账（reconciler/book-plan-audit）、DryRunChecker（含成长间隔/关键事件/地图跨幕发现与旅程/隔离域/外键硬检）
 ├── skills/        # 按需题材工艺 Skill 加载器（GenreSkillRegistry）：零外部依赖解析 `skills/genres/<id>/SKILL.md` 及 `.nove/skills/genres/` 覆盖，按 genesis/planning/writing/audit 四阶段切片编译并强制 Token 与组合上限
 ├── storage/       # SQLite WAL 持久化（sqlite-store，含 entities.gender/scope_volume 迁移）、纯函数规范化（entity-normalizer）、跨表 ACID 提交协调器（commit-coordinator，含同名去重与 chapter_run.memoryProposal 持久化）、Outbox 文件投影
 ├── embedding/     # EmbeddingProvider 抽象（本地/云端）、Tier A/B 向量检索与异步增量重建器
@@ -18,8 +18,9 @@ src/
 ├── quality/       # 2015 前经典样文库（exemplar-bank）、词表（lexicon）、纯代码扫描器（style-metrics）、安全局部修文阀（safe-style-patch）与三层客观评测引擎（book-evaluator）
 ├── context/       # ContextCompiler（数据组装）+ memo-renderer（零 DB 依赖纯渲染层）+ RepetitionGuard（含招牌口癖自动冷却）
 ├── tools/         # 受控只读工具集（lookup_entity / search_memory / read_chapter_excerpt / explore_classic_samples）及截断护栏
-├── agents/        # AgentRuntimeInvoker 隔离内核（含 ScopedAgentSession 单阶段有界多轮与失败回滚、onSchemaFailure 诊断钩子）+ roles/ 按职责拆分的 6 大角色家族模块（11 大角色，含 outlinePlanner 的 ArcPlanner/OutlineDryRunner/OutlineCardPatcher 与 evaluation-roles 异构盲审/规划四靶点语义复核）+ IsolatedRoleAgentRunner 薄门面
-├── pipeline/      # Blueprint 状态机（含分形跨卷立项）、单章状态机（chapter-machine + chapter-helpers 辅助职责 + chapter-recovery 候选恢复/修复分级 + director-brief-gate 分镜动作链验收 + director-challenge 高风险双候选协调/独立复核/整份择优）、Dreaming 调度器、EvaluationStateMachine（内置异构全书测评流水线）、AbortSignal 断点续跑
+├── agents/        # AgentRuntimeInvoker 隔离内核（含 ScopedAgentSession 单阶段有界多轮与失败回滚、onSchemaFailure 诊断钩子）+ roles/ 按职责拆分的 6 大角色家族模块（11 大角色，含 outlinePlanner 的 ArcPlanner/OutlineDryRunner/OutlineCardPatcher 与 evaluation-roles 异构盲审/规划五靶点语义复核）+ IsolatedRoleAgentRunner 薄门面
+├── rendering/     # 混合文风渲染流水线（HybridStyleRenderer）：白描分段器（segmenter）、本地 OpenAI 兼容 14B 多路采样客户端（local-seed-client）、纯代码 L0 确定性门禁（l0-segment-gate）与 L0/JEV/只读原子事实三级闭环
+├── pipeline/      # Blueprint 状态机（含分形跨卷立项）、单章状态机（chapter-machine 含可选 RENDERING_STYLE + chapter-helpers 辅助职责 + chapter-recovery 候选恢复/修复分级 + director-brief-gate 分镜动作链验收 + director-challenge 高风险双候选协调/独立复核/整份择优）、Dreaming 调度器、EvaluationStateMachine（内置异构全书测评流水线）、AbortSignal 断点续跑
 ├── app/           # 核心宿主门面（NovelEngineHost）、多书工作空间管理器（BookWorkspaceManager）、配置加载
 └── gui/           # Electron 主进程、Preload 安全桥、本地 Web 调试服务、统一 JSON-RPC 路由与“哑光暗色”前端工作台
 ```
@@ -36,7 +37,8 @@ src/
 - `context/`：依赖 `domain/`、`outline/`、`skills/`、`memory/`、`quality/`（仅样本指针推荐）、`storage/`（工具函数）；只读装配（含 O(1) 定长 `PlanningCanonSnapshot` 默认上限 `<= 7500 tokens` 且 `keyEventPolicies` 按卷/章窗裁剪，以及四阶段 Skill 切片编译），不负责写库。
 - `tools/`：依赖 `domain/`、`memory/`、`quality/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-schema`；**严禁向 `tools/` 注入写正式库能力**。
 - `agents/`：依赖 `domain/`、`memory/`（时间推断工具）、`tools/`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-ai`；各角色只负责运行独立 `Agent` 并返回结构化输出，**不直接操作 SQLite**。
-- `pipeline/`：编排 `outline/`、`context/`、`agents/`、`memory/`、`quality/`、`decision/`、`storage/`，掌控状态机流转、`staging` 检查点、`AbortSignal` 与单点 ACID Commit。`outline-candidate-gate.ts` 统一开书/跨卷/滚幕/Lookahead 的语义归一、宿主状态机投影与独立四靶点语义审计，`blueprint-machine.ts` 负责分离的 Stage 1 确定性字段级修复（同会话最多 3 轮，清零 blocker 与不可驳回 warning 后才进 Stage 2）与 Stage 2 独立语义复核 + 干净隔离字段级 Patcher（最多 4 轮复核 / 3 轮 Patch）及人工裁决，`commit-coordinator.ts` 最终校验候选 hash；不得绕过共享门禁直接落库。`chapter-recovery.ts` 仅依赖 `domain/`，专门负责候选稿排序/恢复与结构修复判定，不直接调用模型或数据库。`director-brief-gate.ts` 负责分镜动作链/Delta/伏笔/余波验收，确定性部分仅依赖 `domain/`，可选语义复核仅经 `decision/`，不得直接写数据库或调用 Writer。`director-challenge.ts` 负责高风险风险画像、双候选独立生成/修复、独立 reviewer 的字段验真和确定性整份 brief 择优；候选记录由单章状态机统一持久化，协调器不得直接写 Canon，Writer 只能读取最终胜出 brief。`ContextCompiler` 是唯一宿主冷却雷达装配点，向单章状态机与 Director 提供同一份人物名豁免后的 `RepetitionGuard`；门禁只消费权威结构化禁入事实，不从模型禁词反推人物禁入。
+- `rendering/`：依赖 `domain/`、`quality/`（`detectMetaLeaks`、`applySafeStyleReplacements`）、`embedding/`（仅复用 Key 解析）、`decision/`（`RenderedSegmentSemanticAuditResult` / `TypedDecisionProvider` 类型）与 `agents/`（`IsolatedRoleAgentRunner` 类型），**零数据库、零文件系统副作用**；内部 `l0-segment-gate.ts` 保持纯函数，整章产物由 `pipeline/` 统一落 staging 与提交。
+- `pipeline/`：编排 `outline/`、`context/`、`agents/`、`rendering/`、`memory/`、`quality/`、`decision/`、`storage/`，掌控状态机流转、`staging` 检查点、`AbortSignal` 与单点 ACID Commit。`outline-candidate-gate.ts` 统一开书/跨卷/滚幕/Lookahead 的语义归一、宿主状态机投影与独立五靶点语义审计（含 `world_medium_drift`），`blueprint-machine.ts` 负责分离的 Stage 1 确定性字段级修复（同会话最多 3 轮，清零 blocker 与不可驳回 warning 后才进 Stage 2）与 Stage 2 独立语义复核 + 干净隔离字段级 Patcher（最多 4 轮复核 / 3 轮 Patch）及人工裁决，`commit-coordinator.ts` 最终校验候选 hash；不得绕过共享门禁直接落库。`chapter-recovery.ts` 仅依赖 `domain/`，专门负责候选稿排序/恢复与结构修复判定，不直接调用模型或数据库。`director-brief-gate.ts` 负责分镜动作链/Delta/伏笔/余波验收，确定性部分仅依赖 `domain/`，可选语义复核仅经 `decision/`，不得直接写数据库或调用 Writer。`director-challenge.ts` 负责高风险风险画像、双候选独立生成/修复、独立 reviewer 的字段验真和确定性整份 brief 择优；候选记录由单章状态机统一持久化，协调器不得直接写 Canon，Writer 只能读取最终胜出 brief。`ContextCompiler` 是唯一宿主冷却雷达装配点，向单章状态机与 Director 提供同一份人物名豁免后的 `RepetitionGuard`；门禁只消费权威结构化禁入事实，不从模型禁词反推人物禁入。
 - `app/`：作为核心引擎对外唯一门面（`NovelEngineHost` 与 `BookWorkspaceManager`），不包含创作业务规则。
 - `gui/`：仅依赖 `domain/`、`app/` 与 `quality/`（只读扫描辅助），通过纯 JSON-RPC / Electron IPC 通信，严禁绕过 `app/` 直接操纵数据库或 `agents/`。
 

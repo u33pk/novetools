@@ -58,7 +58,7 @@
 [INIT] (mode: "genesis" | "amendment" | "inter_volume_genesis" | "arc_planning", triggerSource: "author" | "editor" | "escalated_human" | "time_budget_drift" | "arc_reconciliation_drift", interactionMode: "proposal_first" | "autopilot_test" | "guided", baseChapter: 0 | N)
    │
    ├── arc_planning (卷内滚幕) ──► [PLANNING_ARC] ──► [SLOT_GATING] ──► [DRY_RUNNING_OUTLINE] ──► [AUDITING_OUTLINE_SEMANTICS] ──► [COMMITTING_BLUEPRINT] ──► [COMMITTED]
-   │                                      └─ Stage 1 确定性门禁（同会话字段级 Patch <=3 轮，清零 blocker 与不可驳回 warning 后才进 Stage 2）+ Stage 2 独立四靶点语义复核与隔离 Patcher（<=4 轮复核 / 3 轮 Patch），未解决则 [NEEDS_HUMAN]，禁止带病落库
+   │                                      └─ Stage 1 确定性门禁（同会话字段级 Patch <=3 轮，清零 blocker 与不可驳回 warning 后才进 Stage 2）+ Stage 2 独立五靶点语义复核（含 `world_medium_drift`）与隔离 Patcher（<=4 轮复核 / 3 轮 Patch），未解决则 [NEEDS_HUMAN]，禁止带病落库
    │
    ├── guided / amendment ───────► [IDEATING] (多轮深度追问 -> AuthorIntentDelta)
    │                                  │
@@ -79,7 +79,7 @@
                                       [DRY_RUNNING_OUTLINE] ★ 单幕 ScopedAgentSession（4 章/批）生成轻量章卡 + 宿主状态机自动回填前态与单源派生人物揭示 + Stage 1 确定性门禁（<=3 轮同会话字段级 Patch 清零 blocker 与不可驳回 warning）
                                           │
                                           ▼
-                                      [AUDITING_OUTLINE_SEMANTICS] ★ 独立幕末四靶点语义复核（注入宿主编译的世界与知情快照）+ 干净隔离字段级 Patcher（<=4 轮复核 / 3 轮 Patch）；未解决 blocker/warning 进 NEEDS_HUMAN，override 仅留痕处理当前 warning fingerprint（严禁 T-07 严格模式 override）
+                                      [AUDITING_OUTLINE_SEMANTICS] ★ 独立幕末五靶点语义复核（注入宿主编译的世界与知情快照及 `diegeticGrammar` 行动契约）+ 干净隔离字段级 Patcher（<=4 轮复核 / 3 轮 Patch）；未解决 blocker/warning 进 NEEDS_HUMAN，override 仅留痕处理当前 warning fingerprint（严禁 T-07 严格模式 override）
                                           │
                                           ▼
                                       [CRYSTALLIZING] (编译正式结构化草案)

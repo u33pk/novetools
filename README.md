@@ -22,10 +22,11 @@
 - **三轨叙事与角色抉择预演（P0~P2）**：将 `TruthBible`、`StateDelta`、伏笔台账与技能/物品面板降格为**后台不得违背的事实约束**，将人物三层内核（底线 / 惯性防御 / 可演化误区）与读者体验轨（全书 `confirmedReveals` 防重播、Scene–Sequel `AftershockDebt` 余波债务、`ReaderLoadBudget` 认知负荷预算）升格为前台目标；关键抉择章先执行盲区隔离的单轮 `CharacterChoiceSimulation` 角色推演再由 `Director` 分镜。
 - **自然语言作家备忘录 + 2015 前经典样文按需探索**：`ContextCompiler` 将场记单转译为人类作家的《场景叙事备忘录》；内置 2015 年前经典文学切片库（张爱玲、亦舒、顾漫、桐华、匪我思存、猫腻、金庸、古龙，落地于 `.nove/samples/`），仅注入路径指针由写手按需通过 `explore_classic_samples` 工具查阅；连续章上章原文严格截断至末尾 600~800 字（大跳步章完全隔离）。
 - **双轨文风与语义闸门 + 安全局部手术刀（`StyleEditor`）**：纯代码 `ProseStyleScanner` 扫描元话术泄露、AI 套话、多重定语堆砌、装饰性工程数字、对白占比与字数溢出；同时叠加可插拔 **System One 非自回归决策层（`src/decision/`，默认支持 OpenCode Go `jev-1.14`，兼容 `gemini-decision-1` / `gpt-6-luna-decision` / 自托管 `laya`）** 并发筛查段落级冰冷拆帧/面板播报腔（`jargon_overload`）、科普解说腔（`exposition_dump`）与世界媒介失真（`medium_drift`）。局部修改通过 `applySafeStyleReplacements` 严禁 `replaceAll`，严格保护角色姓名与标点边界。
+- **混合文风渲染生产流水线（`RENDERING_STYLE` / `src/rendering/`，可选）**：在 `DRAFTING` 与 `STYLE_SCANNING` 之间接入可切换渲染引擎（支持 `off` / `seed_integrated` / `select_first_with_fallback` / `local_only` 四模式），将白描初稿按目标字数拆分为带 `dialogueAnchors` 与 `mustAvoid` 的滑窗事件段，由本地微调 14B LoRA（如 `style_zhanghui` / `style_intimate`）并发采样多路语感种子，经遵循“四不准”契约的受限整合器与 **纯代码 L0 门禁 + `JEV-1.14` 常识/跨段矛盾闸门 + 只读原子事实裁判** 三级验真后机械拼接，并受下游 `STYLE_EDITING` 防砍字保护，打破前沿大模型的工整闭环节拍（详见 [`docs/19-hybrid-style-renderer-pipeline.md`](docs/19-hybrid-style-renderer-pipeline.md)）。
 - **三层客观评测体系（`src/quality/book-evaluator.ts`）**：确定性硬指标底座（40%）+ 基准 7.0 证据锚定扣分制 Rubric（60%）+ 木桶硬封顶律，根治 LLM 主观光环极化。
 
 ### 4. 全提案制立项、对抗编剧室与中途变轨冲突排雷（Genesis v2 & Writers' Room）
-- **立项孵化、分形大纲与复杂度自适应（Genesis & v8.4 Outline）**：支持 `proposal_first`（全提案制 + 一键确认）、`autopilot_test`（隔离 `SimulatedAuthorAgent` 真实协商模拟）与 `guided` 模式，经 `GenesisSlotGate`、`SAMPLING_PROSE` 样章试笔与 `outline-candidate-gate` 统一验收。复杂立项按工作流分诊进入最多 2 轮封闭对抗编剧室（`WRITERS_ROOM`）产出严格隔离的《机制与真相圣经（`TruthBibleRecord`）》；大纲章卡采用**宿主状态机 + 轻量章卡 + 分离门禁 + 字段级 Patch**（宿主自动回填 `fromState/fromStateKey` 并从 `knowledge` Delta 单源派生人物揭示进度，确定性结构修复与独立幕末四靶点语义复核分预算隔离）。
+- **立项孵化、分形大纲与复杂度自适应（Genesis & v8.4~v8.5 Outline）**：支持 `proposal_first`（全提案制 + 一键确认）、`autopilot_test`（隔离 `SimulatedAuthorAgent` 真实协商模拟）与 `guided` 模式，经 `GenesisSlotGate`、`SAMPLING_PROSE` 样章试笔与 `outline-candidate-gate` 统一验收。复杂立项按工作流分诊进入最多 2 轮封闭对抗编剧室（`WRITERS_ROOM`）产出严格隔离的《机制与真相圣经（`TruthBibleRecord`）》；大纲章卡采用**宿主状态机 + 轻量章卡 + 分离门禁 + 字段级 Patch**（宿主自动回填 `fromState/fromStateKey` 并从 `knowledge` Delta 单源派生人物揭示进度，确定性结构修复与独立幕末五靶点语义复核分预算隔离），并配套 **9 类 × 3 宏观族冲突引擎轮换冷却（`src/outline/conflict-engine.ts`）** 与世界内生语法 **`DiegeticGrammar`**，在 Stage 2 新增 `world_medium_drift` 靶点防跨界串味与引擎贴标空心化。
 - **按需题材工艺 Skill（`src/skills/`）**：特定题材结构与反套路知识外置为 `skills/genres/<id>/SKILL.md`，按 `genesis / planning / writing / audit` 四阶段切片按需加载，守住核心引擎题材无关红线。
 - **中途变轨（Amendment）与时间偏离互锁**：创作中途可随时暂停并插入新脑洞、编辑修改要求，或由时间预算漂移自动锁定触发 `Amendment`，强制经 `CanonReAuditor` 对照 `1..N` 章扫描硬冲突并三选一裁决（**修改提案** / **剧情圆场桥段 Diegetic Bridge** / **带快照归档的受控回滚**）。
 
@@ -57,6 +58,7 @@ pnpm run build
 - 支持配置自定义请求头（例如 `opencode-go` 的 `"x-opencode-session": "{{sessionId}}"` 动态会话占位符）；
 - **11 大隔离 Agent 角色**（`ideation` / `simulatedAuthor` / `crystallizer` / `outlinePlanner` / `canonReAuditor` / `director` / `writer` / `styleEditor` / `auditor` / `extractor` / `dreamer`）可独立分配模型、思考等级（`thinkingLevel`）与采样参数；
 - **System One 决策层（`decision`）**：支持标准 `/v1/systemone` 协议（如 OpenCode Go 托管的 `jev-1.14` / `gemini-decision-1` / `gpt-6-luna-decision` 或自托管开源 `laya`），断网或未启用时优雅降级；
+- **混合文风渲染层（`styleRenderer`，可选）**：默认 `mode: "off"`，开启后可对接本地 OpenAI 兼容 vLLM / LoRA 服务（如 `style-zhanghui`、`style-intimate`），支持 `seed_integrated` / `select_first_with_fallback` / `local_only` 模式切换；
 - **Embedding 衍生索引层**：支持任意 OpenAI 兼容向量端点（如 `qwen3-embedding-8b`、`bge-m3` 等），且异步执行绝不阻塞主事务落库。
 
 ### 4. 启动 GUI 工作台
@@ -70,9 +72,16 @@ pnpm run gui:web
 
 ### 5. 类型检查与端到端验证脚本
 ```bash
-# TypeScript 严格类型检查、编译与规划状态机单测
+# TypeScript 严格类型检查、编译与全量离线单元测试（32 项规划状态机 + 10 项混合渲染 = 42 项）
 pnpm run typecheck && pnpm run build
-node --test scripts/test-outline-state-machine.mjs
+node --test scripts/test-outline-state-machine.mjs scripts/test-hybrid-style-renderer.mjs
+
+# 混合文风渲染 12 段真滑窗验收与多章连写实测（需配置本地 LoRA 端点）
+node scripts/bench-hybrid-style-renderer.mjs
+node scripts/bench-style-renderer-10ch.mjs --style=intimate --chapters=5 --reset
+
+# T-07 单世界长程规划压测（30 / 60 / 300 章纯投影模式）
+node scripts/bench-t07-300ch-outline.mjs --execute-chapters=30 --run-name=smoke30 --reset
 
 # 多题材（scifi / romance / thriller / xianxia）去 AI 味端到端创作实测
 node scripts/e2e-multigenre-prose.mjs scifi
@@ -88,7 +97,7 @@ node scripts/e2e-multigenre-prose.mjs romance
 ```text
 src/
 ├── domain/        # 纯类型契约：五层记忆结构、StateDelta、三轨契约、状态机枚举、配置与 IPC 契约（零外部依赖）
-├── outline/       # 纯确定性大纲引擎：题材节拍包（romance_v1 / solo_progression_v1 / general_ensemble_v1 / dialectic_arena_v1）、宿主状态机（planning-state）、字段级 Patch（card-patch）、pi-schema 硬契约（outline-schemas）、受控注册表（registry）、SlotGate、ArcSizer、TimeBudget、幕卷对账（reconciler）与 DryRunChecker
+├── outline/       # 纯确定性大纲引擎：题材节拍包（romance_v1 / solo_progression_v1 / general_ensemble_v1 / dialectic_arena_v1）、冲突引擎轮换（conflict-engine）、宿主状态机（planning-state）、字段级 Patch（card-patch）、pi-schema 硬契约（outline-schemas）、受控注册表（registry）、SlotGate、ArcSizer、TimeBudget、幕卷对账（reconciler）与 DryRunChecker
 ├── skills/        # 按需题材工艺 Skill 加载器（GenreSkillRegistry）：四阶段切片加载 skills/genres/<id>/SKILL.md 与项目覆盖
 ├── storage/       # SQLite WAL 持久化、Staging 检查点、单写者 ACID 提交、Outbox Markdown 投影
 ├── embedding/     # 独立 EmbeddingProvider、Tier A/B 分层向量与 FTS5 混合检索
@@ -98,7 +107,8 @@ src/
 ├── context/       # ContextCompiler：跨章干净上下文编译、O(1) PlanningCanonSnapshot、三轨导演输入、角色分级披露与自然语言作家备忘录
 ├── tools/         # 写手受控只读语义工具集（lookup_entity / search_memory / read_chapter_excerpt / explore_classic_samples）
 ├── agents/        # 基于 pi-agent-core 与 pi-ai 封装的 11 大隔离角色运行器（含 ScopedAgentSession 单阶段有界多轮、对抗编剧室与角色抉择预演）
-├── pipeline/      # 书级互锁状态机：Blueprint（立项/编剧室/滚幕/跨卷/变轨）、outline-candidate-gate（统一候选验收）、Chapter（单章完整流水线）、Dreaming（跨卷休眠）、Evaluation（异构盲审）
+├── rendering/     # 混合文风渲染流水线（HybridStyleRenderer）：白描分段（segmenter）、本地 14B 多路采样（local-seed-client）、纯代码 L0 门禁（l0-segment-gate）与三闸门闭环
+├── pipeline/      # 书级互锁状态机：Blueprint（立项/编剧室/滚幕/跨卷/变轨）、outline-candidate-gate（统一候选验收）、Chapter（单章完整流水线，含可选 RENDERING_STYLE）、Dreaming（跨卷休眠）、Evaluation（异构盲审）
 ├── app/           # 核心宿主门面（NovelEngineHost）、多书工作空间管理器（BookWorkspaceManager）、配置加载
 └── gui/           # Electron 主进程、Preload 安全桥、统一 JSON-RPC 路由与哑光暗色极简前端工作台
 ```
@@ -115,12 +125,15 @@ src/
 - [`docs/05-genesis-and-amendment.md`](docs/05-genesis-and-amendment.md) — 开书立项孵化（Genesis）与中途改纲冲突重审（Amendment）
 - [`docs/06-prose-quality.md`](docs/06-prose-quality.md) — 文风治理、2015 前真人小说样文对齐与局部手术刀去 AI 味工程方案
 - [`docs/07-gui-architecture.md`](docs/07-gui-architecture.md) — Electron GUI 空间层级（`L0 ~ L3`）与“哑光暗色 · 安静驾驶舱”视觉规范
-- [`docs/08-outline-and-genesis-v2.md`](docs/08-outline-and-genesis-v2.md) — 状态变化驱动大纲引擎（v2~v8.4）、时间跨度排片、对抗编剧室、500+ 章分形骨架与宿主状态机/字段级 Patch 规范
+- [`docs/08-outline-and-genesis-v2.md`](docs/08-outline-and-genesis-v2.md) — 状态变化驱动大纲引擎（v2~v8.5）、时间跨度排片、对抗编剧室、500+ 章分形骨架、宿主状态机/字段级 Patch、冲突引擎轮换与幕/卷级投机流水线规范
 - [`docs/09-objective-evaluation-system.md`](docs/09-objective-evaluation-system.md) — 三层客观评测体系与多 Agent 证据校准审计规范
 - [`docs/10-three-track-narrative-engine.md`](docs/10-three-track-narrative-engine.md) — 三轨叙事引擎（P0~P2）、System One 语义决策层与 v6.5 补丁规范
-- [`docs/11-v7-scale-parallelism-and-systemone-roadmap.md`](docs/11-v7-scale-parallelism-and-systemone-roadmap.md) — v7 演进规划：流水线并行提速（`P-1~P-4`）、System One 进阶扩展（`S-1~S-5`）与 1000 章分形规模底座（**已实施**）
+- [`docs/11-v7-scale-parallelism-and-systemone-roadmap.md`](docs/11-v7-scale-parallelism-and-systemone-roadmap.md) — v7~v8.5 演进规划总览：流水线并行提速（`P-1~P-4`）、System One 进阶扩展（`S-1~S-5`）、1000 章分形底座与宿主状态机/混合渲染演进指针
 - [`docs/12-benchmark-test-prompts.md`](docs/12-benchmark-test-prompts.md) — 全系十题多线复杂压测考题库（涵盖 `T-01 ~ T-10`，含科幻 28 星系峰会、APT 赛博朋克、搜打撤快穿、规则怪谈、论道修仙、洪荒封神同人、双时钟世代飞船与空气系轻小说）
 - [`docs/13-director-brief-gate-validation.md`](docs/13-director-brief-gate-validation.md) — DirectorBriefGate 实测复核、误报修复、三模型两章对照与 Director 保留/换型依据
 - [`docs/14-director-challenge.md`](docs/14-director-challenge.md) — 高风险章“主 Director + 挑战者”机制、字段验真、有限预算，以及六章 A/B 实测成本与默认关闭结论
 - [`docs/15-showrunner-selection.md`](docs/15-showrunner-selection.md) — Showrunner / TruthBible 单变量选型协议、T-03 三模型实测与后续 ArcPlan 选型边界
+- [`docs/16-style-renderer-finetuning-spec.md`](docs/16-style-renderer-finetuning-spec.md) — 专用文风渲染小模型（8B~14B）微调与多风格体系训练规范
 - [`docs/17-experimental-small-model-divergence-and-jev-reranking.md`](docs/17-experimental-small-model-divergence-and-jev-reranking.md) — [实验性 · 暂未采纳] 小模型高熵发散与 System One (`jev`) 组合探索备忘
+- [`docs/19-hybrid-style-renderer-pipeline.md`](docs/19-hybrid-style-renderer-pipeline.md) — 混合文风渲染生产流水线（14B 多路种子 + 受限整合器 + L0/JEV/原子事实三闸门，已接入主干并完成双 LoRA 多章实测）
+- [`docs/HANDOFF.md`](docs/HANDOFF.md) — 最新工程交接基线、v8.4~v8.5 与混合渲染验收记录及复现命令

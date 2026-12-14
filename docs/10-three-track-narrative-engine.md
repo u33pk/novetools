@@ -102,7 +102,7 @@ seeded（已埋下）
    - 放行 **操作型决策数字（`operative_number`）**：会直接改变人物生死与选择的计数（如“还剩五把飞刀”、“保护期剩一刻钟”、“再挨一箭盾必裂”）；
    - 拦截 **装饰型工程参数（`decorative_number`）**：单纯显得作者算得很细却不改变人物选择的量化参数（如“下倾三十度”、“四十五度斜角”、“零点一五秒前摇”、“零点八秒窗口”、“三寸七分”）；
    - 新增 **`exposition_dump`** 扫描：捕获单段密集堆砌因果解说连接词或金融/物理复盘术语的段落。
-2. **`src/agents/role-runner.ts`（`runStyleEditor`）**：
+2. **`src/agents/roles/chapter-roles.ts`（`runStyleEditor`）**：
    - 针对 `decorative_number`：改为符合题材语境的肉眼/体感白描；
    - 针对 `exposition_dump`：执行 **`exposition_to_subtext`（解说转潜台词）** 局部手术——删掉人物替作者复盘案情或原理的长句，改写为停顿、顾左右而言他、具体动作与半句留白。
 3. **`src/quality/exemplar-bank.ts`**：

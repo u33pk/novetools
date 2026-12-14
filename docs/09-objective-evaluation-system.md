@@ -1,6 +1,6 @@
 # 09. 三层客观评测体系与多 Agent 审计校准规范（Objective Evaluation System）
 
-> 对应核心代码：`src/quality/book-evaluator.ts`、`src/quality/style-metrics.ts`、`src/quality/lexicon.ts`、`src/agents/role-runner.ts`（`runAuditor`）、`src/pipeline/chapter-machine.ts`。
+> 对应核心代码：`src/quality/book-evaluator.ts`、`src/quality/style-metrics.ts`、`src/quality/lexicon.ts`、`src/agents/roles/chapter-roles.ts`（`runAuditor`）、`src/pipeline/chapter-machine.ts`。
 
 ## 1. 设计背景：根治 LLM 评审的“光环效应”与两极分化
 
@@ -76,8 +76,8 @@ finalScore      = min(blendedUncapped, hardCeilingCap)
 
 ## 5. 流水线内 `Auditor` 零逃逸防线与回测校准基线
 
-1. **流水线内闭环（`src/agents/role-runner.ts` + `src/pipeline/chapter-machine.ts`）**：
-   - `runAuditor` 强制归一化 `severity`（`critical/high/severe/error -> blocker`、`medium/moderate/warn -> major`、`low/info -> minor`），若 `verdict !== "PASS"` 但 `violations` 为空则自动补齐默认违规项；同时在 `participatingEntitiesSummary` 中显式注入每位出场角色的 **`[物种/形态 · 所属阵营拓扑 · briefCard · 当前核心状态]` 铁表**，杜绝跨物种/跨阵营写串。
+1. **流水线内闭环（`src/agents/roles/chapter-roles.ts` + `src/pipeline/chapter-machine.ts`）**：
+   - `runAuditor` 强制归一化 `severity`（`critical/high/severe/error -> blocker`、`medium/moderate/warn -> major`、`low/info -> minor`），并执行**双向 Rule 6 裁决**（存在任意 `blocker/major` 或 `auditScore < 6.5` 严禁为 `PASS`，若 `verdict !== "PASS"` 但 `violations` 为空则自动补齐默认违规项；反之 `0 blocker + 0 major + auditScore >= 6.5` 归一为 `PASS`，避免纯 minor 误卡关）；同时在 `participatingEntitiesSummary` 中显式注入每位出场角色的 **`[物种/形态 · 所属阵营拓扑 · briefCard · 当前核心状态]` 铁表**，杜绝跨物种/跨阵营写串。
    - `ChapterStateMachine` 仅在 `verdict === "PASS" && !hasActionableHardViolations` 时放行至 `EXTRACTING_DELTA`；任何非 `PASS` 按 `repairScope` 进入局部 `REVISING`、结构重规划或 `NEEDS_HUMAN`，不得把 minor-only 升级为整章重排。
    - `COMMITTING` 入库前执行终极 `detectMetaLeaks` 纯代码检查，杜绝任何元话术写入 `chapters` 正式表。
 2. **历史人工基线回测校准**：

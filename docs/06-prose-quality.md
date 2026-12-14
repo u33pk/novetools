@@ -102,19 +102,22 @@ export interface OffendingSpan {
 
 ---
 
-## 5. 局部修文状态机（`STYLE_SCANNING` & `STYLE_EDITING`）
+## 5. 混合文风渲染与局部修文状态机（`RENDERING_STYLE`、`STYLE_SCANNING` & `STYLE_EDITING`）
 
-在单章有限状态机中无缝接入，保持单写者与 ACID 事务铁律：
+在单章有限状态机中无缝接入，保持单写者与 ACID 事务铁律（关于本地 14B LoRA 多路种子 + 受限整合器 + L0/JEV/原子事实三闸门的完整设计见 [`docs/19-hybrid-style-renderer-pipeline.md`](19-hybrid-style-renderer-pipeline.md)）：
 
 ```text
 [DRAFTING] (写手对着分镜备忘“看图拍戏”生成初稿)
    │
-   ▼
+   ├── (若 styleRenderer.mode !== "off") ──► [RENDERING_STYLE]
+   │        (白描分段 → 14B 多路语感种子 → 受限整合器 → L0 / JEV / 原子事实三闸门 → 机械拼接)
+   │                                              │
+   ▼◄─────────────────────────────────────────────┘
 [STYLE_SCANNING] (纯代码 ProseStyleScanner + System One `jev-1.14` 段落语义闸门)
-   ├── 无 blocker/major 病灶 && aiToneScore <= 15 ────────────────────────┐
-   │                                                                      │ (合格)
-   ├── (offendingSpans.length > 0 && (aiToneScore > 15 || hasMajor))      │
-   │        && rounds < 2                                                 │
+   ├── 普通稿无 blocker/major && aiToneScore <= 15 ───────────────────────┐
+   ├── 已过 RENDERING_STYLE 成品：无 blocker && aiToneScore <= 32（防误砍字）┤ (合格)
+   │                                                                      │
+   ├── 命中修文阈值 && offendingSpans.length > 0 && rounds < 2            │
    │        │                                                             │
    │        ▼                                                             │
    │  [STYLE_EDITING] (styleEditor 输出完整子句局部替换补丁 JSON)            │
