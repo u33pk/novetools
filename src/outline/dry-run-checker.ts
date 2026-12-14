@@ -1289,15 +1289,61 @@ export function checkOutlineDryRun(
         });
       }
       if (policy.requiredDeltaTarget) {
-        const target = policy.requiredDeltaTarget;
-        const matched = (card.plannedDeltas ?? []).some(
-          (delta) =>
-            delta.dimension === target.dimension &&
-            delta.subjectId === target.subjectId &&
-            delta.facetKey === target.facetKey &&
-            delta.objectId === target.objectId &&
-            delta.toState === target.toState,
+        const target = policy.requiredDeltaTarget as NonNullable<
+          typeof policy.requiredDeltaTarget
+        > & { trackKey?: string };
+        const customFacetValMatch = /^custom_facet:([^=]+)=(.+)$/.exec(
+          String(target.toState ?? ""),
         );
+        const customFacetDimMatch = /^custom_facet:(.+)$/.exec(
+          String(target.dimension ?? ""),
+        );
+        const expectedTargetState = String(target.toState ?? "");
+        const matched = (card.plannedDeltas ?? []).some((delta) => {
+          const deltaFacetOrTrack = delta.facetKey ?? delta.trackKey;
+          const dimensionMatches = customFacetDimMatch
+            ? delta.dimension === "facet" ||
+              deltaFacetOrTrack === customFacetDimMatch[1] ||
+              (customFacetDimMatch[1] === "knowledge_state" &&
+                delta.dimension === "knowledge") ||
+              (customFacetDimMatch[1] === "trust" &&
+                delta.dimension === "relationship")
+            : delta.dimension === target.dimension ||
+              (Boolean(customFacetValMatch) && delta.dimension === "facet");
+          if (!dimensionMatches) return false;
+          if (delta.subjectId !== target.subjectId) return false;
+          const expectedKey =
+            target.facetKey ?? customFacetDimMatch?.[1] ?? target.trackKey;
+          if (expectedKey) {
+            const deltaKey = delta.facetKey ?? delta.trackKey;
+            if (deltaKey && deltaKey !== expectedKey) return false;
+            if (!deltaKey && (target.facetKey || customFacetDimMatch)) {
+              return false;
+            }
+          }
+          if (target.objectId && delta.objectId !== target.objectId) {
+            return false;
+          }
+          const deltaToState = String(delta.toState ?? "");
+          const deltaToStateKey =
+            delta.toStateKey !== undefined ? String(delta.toStateKey) : undefined;
+          if (
+            deltaToState === expectedTargetState ||
+            deltaToStateKey === expectedTargetState
+          ) {
+            return true;
+          }
+          if (customFacetValMatch) {
+            const [, expectedFacetKey, expectedVal] = customFacetValMatch;
+            if (
+              deltaFacetOrTrack === expectedFacetKey &&
+              (deltaToState === expectedVal || deltaToStateKey === expectedVal)
+            ) {
+              return true;
+            }
+          }
+          return false;
+        });
         if (!matched) {
           violations.push({
             ruleId: "KEY_EVENT_DELTA_TARGET_MISMATCH",

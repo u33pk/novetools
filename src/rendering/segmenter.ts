@@ -35,6 +35,8 @@ interface RawSegmentResponse {
     tone?: string;
     entities?: string[];
     beats?: string[];
+    dialogueAnchors?: string[];
+    mustAvoid?: string[];
     storyState?: {
       time?: string;
       location?: string;
@@ -42,6 +44,15 @@ interface RawSegmentResponse {
       establishedFacts?: string[];
     };
   }>;
+}
+
+function sanitizeDiegeticTimeLabel(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw
+    .replace(/第\s*\d+\s*[天日]\s*[·・,，\-]?\s*/g, "")
+    .replace(/\bDay\s*\d+\b\s*[·・,，\-]?\s*/gi, "")
+    .trim();
+  return cleaned || undefined;
 }
 
 function assignSegmentPositions(
@@ -155,11 +166,21 @@ export async function segmentChapterDraft(input: {
   const totalChars = countEffectiveChars(input.draft.content);
   const [minChars, maxChars] = input.targetCharsRange ?? [150, 320];
   const midpoint = Math.round((minChars + maxChars) / 2);
+  const targetMinChapterWords =
+    input.brief?.chapterTarget?.targetWordRange?.[0] ?? 0;
+  // Anchor segment count to both the Writer draft and the chapter's minimum target words
+  // so downstream 150-320 char segments never under-shoot requiresStructuralRepair (0.8 * minWords).
+  const expectedAvgCharsPerSeg = Math.max(175, Math.min(215, midpoint));
+  const desiredByDraft = Math.round(totalChars / expectedAvgCharsPerSeg);
+  const desiredByBrief =
+    targetMinChapterWords > 0
+      ? Math.ceil((targetMinChapterWords * 1.05) / expectedAvgCharsPerSeg)
+      : 0;
   const desiredSegments = Math.max(
-    3,
-    Math.min(16, Math.round(totalChars / Math.max(180, midpoint))),
+    4,
+    Math.min(16, Math.max(desiredByDraft, desiredByBrief)),
   );
-  const minSegments = Math.max(2, desiredSegments - 2);
+  const minSegments = Math.max(3, desiredSegments - 1);
   const maxSegments = Math.min(18, desiredSegments + 2);
 
   const knownEntities = Array.from(
@@ -170,11 +191,20 @@ export async function segmentChapterDraft(input: {
     ? {
         chapterNumber: input.brief.chapterTarget.chapterNumber,
         pov: input.brief.povConfig?.povEntityId,
-        targetStoryTime: input.brief.continuityAnchor?.targetStoryTime?.label,
+        targetStoryTime: sanitizeDiegeticTimeLabel(
+          input.brief.continuityAnchor?.targetStoryTime?.label,
+        ),
+        targetExitHook: input.brief.continuityAnchor?.targetExitHook,
+        epistemicBoundaries: (input.brief.epistemicBoundaries ?? [])
+          .slice(0, 6)
+          .map((e) => e.leakForbiddenNote || e.secretSummary)
+          .filter(Boolean),
         scenes: input.brief.beats.scenes.map((s) => ({
           sceneIndex: s.sceneIndex,
           location: s.locationId,
           goal: s.primaryExperienceGoal ?? s.sceneGoal,
+          mustRemainUnsaid: s.descriptionPlan?.mustRemainUnsaid,
+          stopWhen: s.descriptionPlan?.stopWhen,
         })),
       }
     : undefined;
@@ -184,10 +214,11 @@ export async function segmentChapterDraft(input: {
     "【铁律】",
     `1. 将整章正文按完整动作、情绪转折或对白回合，切分为 ${minSegments}～${maxSegments} 段（每段对应下游约 ${minChars}～${maxChars} 字渲染体量）。`,
     "2. 100% 保真原文所有事实：人物姓名、动作主客体、否定词（没有/未曾/不肯）、精确数字、物品归属变化、关键对话意图、伏笔线索、不可逆后果，一条都不能漏、不能改！",
-    "3. 每段提炼 2～4 条简洁、客观、原子化的 `beats`（事件句），用白描直述，不要照搬修辞，也不要塞入原文没有的新设定。",
-    "4. `entities` 只列出本段真正出场或提及的人名、地名与关键器物名（优先使用已知实体清单中的规范名）。",
+    "3. 每段提炼 2～4 条简洁、客观、原子化的 `beats`（事件句）；凡原文包含人物交谈/试探/反问，必须在 `beats` 中明确标出谁开口说了什么，同时把原文最有味道的 1～3 句关键对白原意摘入 `dialogueAnchors`（防止下游渲染把对白吞成干瘪旁白！）。",
+    "4. `entities` 只列出本段真正出场或提及的人名、地名与关键器物名（优先使用已知实体清单中的规范名，严禁编造名单外人名）。",
     "5. `tone` 用 4～8 字准确概括本段现场基调（如“冷峻潜行”“市井机锋”“急转直下”“暗流试探”“劫后余温”）。",
-    "6. `storyState` 简洁标注本段发生的时间、地点、视角及 1～2 条本段开场前已确立的关键状态。",
+    "6. `storyState` 简洁标注本段发生的时间、地点、视角及 1～2 条本段开场前已确立的关键状态；**`storyState.time` 必须写故事内自然时辰/天色（如“雨夜黄昏”“深秋傍晚”“三更”），严禁出现“第1天”“Day 1”等制作层日历编号！**",
+    "7. `mustAvoid` 承接 `chapterBriefContext` 中与本段相关的 0～2 条留白/视角/独处禁区或收尾钩子顺序（如“不写心理独白说破疑心”“独处时不自言自语”“末句落点停在对街驼背影子上”），保证渲染稿下游审校一次通过。",
     "只输出严格合法 JSON，不要附带任何解释：",
     JSON.stringify(
       {
@@ -204,9 +235,11 @@ export async function segmentChapterDraft(input: {
             },
             beats: [
               "第一条原子事实事件。",
-              "第二条原子事实事件。",
+              "第二条原子事实事件（含关键对话回合）。",
               "第三条原子事实事件。",
             ],
+            dialogueAnchors: ["周掌柜试探：‘这物件从哪儿来的？’", "陈渡只答：‘不便相告。’"],
+            mustAvoid: ["不写陈渡内心推理独白"],
           },
         ],
       },
@@ -283,10 +316,34 @@ export async function segmentChapterDraft(input: {
         beats: (Array.isArray(seg.beats) ? seg.beats : [])
           .map((b) => String(b ?? "").trim())
           .filter(Boolean),
+        ...(Array.isArray(seg.dialogueAnchors) && seg.dialogueAnchors.length > 0
+          ? {
+              dialogueAnchors: seg.dialogueAnchors
+                .map((d) => String(d ?? "").trim())
+                .filter(Boolean)
+                .slice(0, 4),
+            }
+          : {}),
+        ...(Array.isArray(seg.mustAvoid) && seg.mustAvoid.length > 0
+          ? {
+              mustAvoid: seg.mustAvoid
+                .map((m) => String(m ?? "").trim())
+                .filter(Boolean)
+                .slice(0, 3),
+            }
+          : {}),
         ...(seg.storyState && typeof seg.storyState === "object"
           ? {
               storyState: {
-                ...(seg.storyState.time ? { time: String(seg.storyState.time).trim() } : {}),
+                ...(sanitizeDiegeticTimeLabel(
+                  seg.storyState.time ? String(seg.storyState.time) : undefined,
+                )
+                  ? {
+                      time: sanitizeDiegeticTimeLabel(
+                        String(seg.storyState.time),
+                      )!,
+                    }
+                  : {}),
                 ...(seg.storyState.location
                   ? { location: String(seg.storyState.location).trim() }
                   : {}),

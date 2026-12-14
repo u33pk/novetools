@@ -146,12 +146,20 @@ function describeClusterVoice(cluster: string): string {
   return "经典章回体白话（口语自然、句长参差、行动利落、不端架子、无现代翻译腔与公文腔）";
 }
 
-function buildPositionRuleText(segmentPos: StyleRenderSegmentSpec["segmentPos"]): string {
+function buildPositionRuleText(
+  segmentPos: StyleRenderSegmentSpec["segmentPos"],
+  cluster: string,
+): string {
+  const isModernCluster = cluster !== "style_zhanghui";
   if (segmentPos === "chapter_open") {
-    return "本段是【章首段 (chapter_open)】：允许自然起兴（最多 1 处），但严禁使用任何章尾套语（如“且看下文 / 下回分解 / 正是：”）。";
+    return isModernCluster
+      ? "本段是【章首段 (chapter_open)】：自然切入当前场景与人物动作，严禁出现“话说 / 却说 / 且看下文 / 下回分解 / 正是：”等古风章回套语。"
+      : "本段是【章首段 (chapter_open)】：允许自然起兴（最多 1 处），但严禁使用任何章尾套语（如“且看下文 / 下回分解 / 正是：”）。";
   }
   if (segmentPos === "chapter_close") {
-    return "本段是【章尾段 (chapter_close)】：允许自然收束或留白悬念，但严禁在开头使用“却说 / 话说 / 再说 / 且说”。";
+    return isModernCluster
+      ? "本段是【章尾段 (chapter_close)】：以具体动作、细节或留白自然收束，严禁出现“却说 / 话说 / 且看下文 / 下回分解 / 正是：”等古风章回套语，也不要空泛抒情升华。"
+      : "本段是【章尾段 (chapter_close)】：允许自然收束或留白悬念，但严禁在开头使用“却说 / 话说 / 再说 / 且说”。";
   }
   return "本段是【章中正文段 (body)】：① 严禁出现任何章回起承或收尾套语（绝对禁止“却说 / 话说 / 再说 / 且说 / 话分两头 / 闲话休提 / 正是： / 但见： / 且看下文 / 且听下回 / 下回分解 / 毕竟……如何”）；② 严禁在段尾强行做工整总结、情绪升华、表态收束或“计议已定 / 心中稍安”类闭合句——事件动作或对白落定即可自然截出！";
 }
@@ -178,9 +186,9 @@ function createDefaultIntegratorAdapter(
         "你不是自由改写作家！你必须严格遵守【四不准契约】：",
         "1. 【选底稿 + 局部外科修正，严禁整段重造】必须从提供的本地 14B 候选中挑选语感最自然、句长最参差的一份作为语感底稿，保留其地道用词与呼吸感，只针对事实偏差、漏写事件、物理常识荒谬、不合情理的废话对白以及前后接缝做局部修正。",
         `2. 【严禁概括压缩与现代说明文】正文有效字数（不含空白）必须严格落在 ${minChars}～${maxChars} 字之间（理想 ${idealMin}～${idealMax} 字），绝不可把候选中鲜活的动作、器物细节与短对白压缩成干瘪梗概。`,
-        `3. 【分位置禁套语与禁机器节拍】${buildPositionRuleText(input.segment.segmentPos)}`,
+        `3. 【分位置禁套语与禁机器节拍】${buildPositionRuleText(input.segment.segmentPos, input.cluster)}`,
         "4. 【严禁回吸照抄前文】[前文] 仅用于顺接主语、空间、天气、光源与动作惯性；绝对禁止把 [前文] 中的任何完整分句、人物台词或连续 10 字以上原话重新抄进本段，直接顺着下一拍起笔！",
-        "5. 【事实零篡改 + 切除种子荒谬】必须 100% 兑现 [事件] 中全部主体、客体、否定、数字与动作结果；若本地候选中混入物理荒谬（如船放慢脚步、木箱竹编、听见灯笼声、靠岸反写上船、潜行时高声解释），必须彻底切除并改写为合乎情理的具体动作。",
+        "5. 【事实零篡改 + 切除种子荒谬 + 禁编造名单外人名与串视角】必须 100% 兑现 [事件] 中全部主体、客体、否定、数字与动作结果；若本地候选中混入物理荒谬（如船放慢脚步、木箱竹编、听见灯笼声、靠岸反写上船、潜行时高声解释）、凭空编造的名单外具名人名（非 [实体]/[事件] 中的人名一律改为无名泛称如“老摊主/路人/伙计”或删去称呼），或擅自钻入非 [状态] 视角人物的内部心理/触觉描写，必须彻底切除并改写为合乎情理、符合当前视角的具体可见动作。",
         "直接输出最终局部正文纯文本，不要输出标题、解释、编号、JSON 或 Markdown 代码块。",
       ].join("\n");
 
@@ -194,6 +202,12 @@ function createDefaultIntegratorAdapter(
 
       const userParts = [
         `【原始局部任务 Prompt（唯一事实准绳）】\n${input.rawLocalPrompt.trim()}`,
+        input.segment.dialogueAnchors?.length
+          ? `【必须以直接引语保留的对白回合（切勿压扁成第三人称旁白）】\n${input.segment.dialogueAnchors.map((d, i) => `${i + 1}. ${d}`).join("\n")}`
+          : "",
+        input.segment.mustAvoid?.length
+          ? `【本段硬留白与视角/钩子禁区（严格遵守，不得写破）】\n${input.segment.mustAvoid.map((m, i) => `${i + 1}. ${m}`).join("\n")}`
+          : "",
         input.prevSegmentText?.trim()
           ? `【上一段已过检完整正文（只作状态承接参照，严禁照抄其中任何 >=10 字原句）】\n${input.prevSegmentText.trim()}`
           : "",
@@ -241,7 +255,7 @@ function createDefaultFactJudgeAdapter(
   const overrides: RoleExecutionOverrides = {
     thinkingLevel: "low",
     temperature: 0.05,
-    maxTokens: 1024,
+    maxTokens: 4096,
     ...(toExecutionOverrides(config.factJudge) ?? {}),
   };
 
@@ -338,7 +352,7 @@ function createDefaultStageDSurgicalAdapter(
   const overrides: RoleExecutionOverrides = {
     thinkingLevel: "low",
     temperature: 0.25,
-    maxTokens: 1024,
+    maxTokens: 4096,
     ...(toExecutionOverrides(config.integrator) ?? {}),
   };
 

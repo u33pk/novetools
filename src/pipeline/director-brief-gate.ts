@@ -340,6 +340,7 @@ export function validateDirectorBrief(
         action,
         actionPath,
         sceneLocationId: scene.locationId,
+        sceneParticipantIds: scene.participantIds ?? [],
         chapterNumber,
         brief,
         input,
@@ -580,6 +581,7 @@ function validateAction(args: {
   action: SceneAction;
   actionPath: string;
   sceneLocationId: string;
+  sceneParticipantIds: string[];
   chapterNumber: number;
   brief: ChapterBrief;
   input: DirectorBriefGateInput;
@@ -599,6 +601,7 @@ function validateAction(args: {
     action,
     actionPath,
     sceneLocationId,
+    sceneParticipantIds,
     chapterNumber,
     brief,
     input,
@@ -634,6 +637,11 @@ function validateAction(args: {
 
   const actionLocation = action.fromLocationId ?? sceneLocationId;
   const previousLocation = objectLocations.get(action.targetId);
+  const holderPresentInScene = Boolean(
+    previousLocation &&
+      (sceneParticipantIds.includes(previousLocation) ||
+        action.actorId === previousLocation),
+  );
   if (destroyedTargets.has(action.targetId) && action.type !== "inspect") {
     add(
       "DESTROYED_OBJECT_REUSED",
@@ -644,7 +652,14 @@ function validateAction(args: {
       "删除复活动作，或在前面补出真实替代物与来源",
     );
   }
-  if (["destroy", "inspect", "injure"].includes(action.type) && previousLocation && previousLocation !== actionLocation) {
+  const inspectOrUseMatchesLocation =
+    !previousLocation ||
+    previousLocation === actionLocation ||
+    (holderPresentInScene &&
+      (!action.fromLocationId ||
+        action.fromLocationId === sceneLocationId ||
+        action.fromLocationId === previousLocation));
+  if (["destroy", "inspect", "injure"].includes(action.type) && !inspectOrUseMatchesLocation) {
     add(
       "OBJECT_LOCATION_CONFLICT",
       "blocker",
@@ -654,10 +669,14 @@ function validateAction(args: {
       "补出取回/移动动作，或改为销毁仍留在现场的另一载体",
     );
   }
+  const transferSourceMatches =
+    !previousLocation ||
+    actionLocation === previousLocation ||
+    (holderPresentInScene &&
+      (!action.fromLocationId || action.fromLocationId === sceneLocationId));
   if (
     (action.type === "conceal" || action.type === "transfer") &&
-    previousLocation &&
-    action.fromLocationId !== previousLocation
+    !transferSourceMatches
   ) {
     add(
       "OBJECT_LOCATION_CONFLICT",

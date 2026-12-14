@@ -1141,8 +1141,8 @@ export class ChapterProductionRoles {
         "4. 反套路、防重播与物种/阵营/道具/媒介一致性（Major/Blocker，-0.8~-1.5）：逐一对照 `participatingEntitiesSummary` 铁表与 ActiveIndex 核查：",
         "   - **物种/形态/阵营铁表与书级物理钉子表硬核对（Blocker）**：若正文把某角色的物种形态（如气态外星代表写成人类机械臂副官）、铁定所属阵营、门派职业、性别代词（`[男]/[女]`），或违反 `canonicalDetailLocks`（如机械臂/伤位左右写反、建筑楼层写串、倒计时/协议时限硬数字互斥、哑巴开口说话），或把前文已明确损毁/踩碎/烧毁的道具凭空复活，必须判 `category='continuity', severity='blocker'` 并打回修改！",
         "   - 若本章把 `confirmedReveals` 中已确认真相换批人重新公审复盘，或严重偏离 `<pinned_constitution>` 中的 `worldMediumAnchor`，判 MINOR_REVISION 并给出具体修改段落！",
-        "5. 文风用力过猛与字数/对白失衡（Major，-0.3~-0.5）：对照 styleQualityReport，若仍残留严重多重定语堆砌/语义打架、全章对白干瘪（<18%）且大段说教、字数注水超出上限 35% 以上、或违背 openingMode/endingMode，判 MINOR_REVISION 并指出具体需返工段落。",
-        "6. 判决门槛：从 7.0 起按证据扣分（亮点有原文证据最多 +0.2），**只有 auditScore >= 6.5 且不存在任何 blocker/major 违规时，才能判 PASS**！",
+        "5. 文风用力过猛与字数/对白失衡（Major，-0.3~-0.5）：对照 styleQualityReport，仅当同时存在严重多重定语堆砌/语义打架、或大段枯燥说教导致对白干瘪、或字数严重注水（超出上限 35% 以上）/严重缺字（低于下限 20% 以上）时判 Major 并指出具体需返工段落；若本章为潜行、雨夜、独处、追逃或氛围动作戏且动作白描紧凑无说教，严禁仅因 dialogueRatio 偏低（或角色“话少”人设）判 Major，至多记 minor 观察；且禁止在同一份报告中自相矛盾（例如一边要求增加某角色对白、一边要求删减该角色对白）。",
+        "6. 判决门槛：从 7.0 起按证据扣分（亮点有原文证据最多 +0.2）。① 若存在任意 blocker/major 违规或 auditScore < 6.5，严禁判 PASS（必须判 MINOR_REVISION 或 REJECT_STRUCTURAL）；② 若 auditScore >= 6.5 且不存在任何 blocker/major 违规（仅有 minor 级观察/微调建议），**必须判 PASS**，严禁把纯 minor 建议误判为 MINOR_REVISION！",
         "7. 严格枚举约束：verdict 仅限 'PASS' | 'MINOR_REVISION' | 'REJECT_STRUCTURAL'；每个 violation.severity 必须严格为 'blocker' | 'major' | 'minor'（严禁写 high/medium/low！）；violation.category 仅限 'continuity' | 'ooc' | 'epistemic_leak' | 'hard_law' | 'foreshadowing' | 'pacing_or_cliche' | 'scale_inflation'。",
         "8. 修复范围必须与问题结构一致：每个 violation 额外输出 repairScope='objective_patch' | 'single_scene' | 'structural_replan'。措辞/禁词/标点用 objective_patch；单一连续场景内且不改变场景因果的修改用 single_scene；核心 plannedDelta 未实际发生、标题事件动作链缺环、跨场景空间或因果断裂、多场景协同改写、或必须新增大量内容才能补齐篇幅时用 structural_replan，并将 verdict 判为 REJECT_STRUCTURAL。严禁把核心交易未交付、核心伤害成因缺失等结构问题以‘局部可修’为由标成 MINOR_REVISION。仅有少量 minor 文风问题时不得要求整章重排。",
         "必须只输出如下结构的 AuditReport JSON：",
@@ -1267,12 +1267,33 @@ export class ChapterProductionRoles {
       : [];
 
     const rawVerdict = String(parsed.verdict ?? "PASS").trim().toUpperCase();
-    const verdict: AuditReport["verdict"] =
+    const hasBlockerOrMajor = normalizedViolations.some(
+      (v) => v.severity === "blocker" || v.severity === "major",
+    );
+    const parsedScore =
+      typeof parsed.auditScore === "number" && Number.isFinite(parsed.auditScore)
+        ? parsed.auditScore
+        : undefined;
+
+    let verdict: AuditReport["verdict"] =
       rawVerdict === "REJECT_STRUCTURAL"
         ? "REJECT_STRUCTURAL"
         : rawVerdict === "MINOR_REVISION"
           ? "MINOR_REVISION"
           : "PASS";
+    if (hasBlockerOrMajor || (parsedScore !== undefined && parsedScore < 6.5)) {
+      if (verdict === "PASS") {
+        verdict = "MINOR_REVISION";
+      }
+    } else if (
+      verdict === "MINOR_REVISION" &&
+      normalizedViolations.length > 0 &&
+      parsedScore !== undefined &&
+      parsedScore >= 6.5
+    ) {
+      // Bidirectional Rule 6 enforcement: 0 blockers + 0 majors + score >= 6.5 is PASS (minor notes only)
+      verdict = "PASS";
+    }
 
     // Defensive synthesis: if verdict is non-PASS but model omitted violations array, ensure revision has concrete feedback
     if (verdict !== "PASS" && normalizedViolations.length === 0) {

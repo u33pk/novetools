@@ -459,3 +459,19 @@ test("9. buildDeterministicFallbackSegments preserves open/body/close positions"
   assert.equal(segs[segs.length - 1].segmentPos, "chapter_close");
   assert.ok(segs.slice(1, -1).every((s) => s.segmentPos === "body"));
 });
+
+test("10. L0 gate blocks leaked story-calendar timestamps like 第1天傍晚 / Day 1", () => {
+  const leaked =
+    "第1天傍晚，雨从午后就没歇过。陈渡肩搭包袱站在客栈门口，鞋底带着湿泥，斗笠沿上水珠一滴滴落在青石门槛上。掌柜何九擦着算盘抬头招呼他进来喝碗热酒，阿禾抢先一步跨进堂屋把包袱放在条凳干处，悄悄打量着檐下那个不肯收伞的汉子。";
+  const res = evaluateSegmentL0Gate(leaked, {
+    segmentPos: "chapter_open",
+    entities: ["陈渡", "何九", "阿禾"],
+    beats: ["陈渡与阿禾雨夜进客栈", "何九招呼喝热酒"],
+    targetCharsRange: [80, 320],
+  });
+  assert.equal(res.passed, false);
+  assert.ok(
+    res.violations.some((v) => v.code === "FORMAT_OR_QUOTE_BROKEN"),
+    JSON.stringify(res.violations),
+  );
+});

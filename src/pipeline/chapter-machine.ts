@@ -1018,17 +1018,28 @@ export class ChapterStateMachine {
               run.initialAiToneScore = qualityReport.aiToneScore;
             }
 
-            const maxStyleRounds = 2;
+            const renderedByHybridStyle = Boolean(run.styleRenderReport);
+            const maxStyleRounds = renderedByHybridStyle ? 1 : 2;
             const currentRound = run.styleEditRound ?? 0;
+            const hasBlockerSpan = qualityReport.offendingSpans.some(
+              (s) => s.severity === "blocker",
+            );
             const hasMajorOrBlockerSpan = qualityReport.offendingSpans.some(
               (s) => s.severity === "blocker" || s.severity === "major",
             );
 
-            if (
-              qualityReport.offendingSpans.length > 0 &&
-              (qualityReport.aiToneScore > 15 || hasMajorOrBlockerSpan) &&
-              currentRound < maxStyleRounds
-            ) {
+            // docs/19 §2 Stage D: never let generic LLM StyleEditor wash out or shrink
+            // HybridStyleRenderer 14B-seeded prose unless a true blocker (e.g. meta_leak)
+            // or severe AI-slop breakthrough (>32) is detected.
+            const shouldRunStyleEditing = renderedByHybridStyle
+              ? qualityReport.offendingSpans.length > 0 &&
+                (hasBlockerSpan || qualityReport.aiToneScore > 32) &&
+                currentRound < maxStyleRounds
+              : qualityReport.offendingSpans.length > 0 &&
+                (qualityReport.aiToneScore > 15 || hasMajorOrBlockerSpan) &&
+                currentRound < maxStyleRounds;
+
+            if (shouldRunStyleEditing) {
               this.transitionStage(run, "STYLE_EDITING");
               break;
             }

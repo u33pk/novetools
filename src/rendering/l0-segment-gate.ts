@@ -14,6 +14,10 @@ export interface StyleRenderSegmentSpec {
   tone: string;
   entities: string[];
   beats: string[];
+  /** Key spoken exchanges from the Writer draft that should remain live dialogue instead of flattened narration */
+  dialogueAnchors?: string[];
+  /** Scene-level subtext/POV/hook guardrails preserved from ChapterBrief so rendered prose passes Auditor cleanly */
+  mustAvoid?: string[];
   storyState?: StyleRenderStoryState;
   /** Optional explicit prev tail override (in sliding window mode, filled dynamically from prev passed segment) */
   prevTail?: string;
@@ -64,7 +68,7 @@ export const DEFAULT_FORBIDDEN_CLASSIC_NAMES: readonly string[] = [
 ];
 
 const INSTRUCTION_LEAK_RE =
-  /(\[位置\]|\[基调\]|\[状态\]|\[已确认\]|\[实体\]|\[前文\]|\[事件\]|\[长度\]|\[任务\]|\[约束\]|\[上一稿\]|\[纠错\]|\[修复要求\]|\[正文\]|<\|style:|<\|endoftext\|>|<\|im_end\|>|上轮漏写|请重写本段|请严格按实体表|按审校意见|以下是重写|以下是修正|修正后的正文)/;
+  /(\[位置\]|\[基调\]|\[状态\]|\[已确认\]|\[实体\]|\[前文\]|\[事件\]|\[长度\]|\[任务\]|\[约束\]|\[上一稿\]|\[纠错\]|\[修复要求\]|\[正文\]|<\|style:|<\|endoftext\|>|<\|im_end\|>|上轮漏写|请重写本段|请严格按实体表|按审校意见|以下是重写|以下是修正|修正后的正文|(?:^|[，。！？\n\s“"「])(?:第\d+天(?:清晨|上午|中午|午后|傍晚|夜晚|深夜)?|Day\s*\d+))/i;
 
 const BODY_OPEN_CLICHE_RE =
   /(?:^|[。！？\n\s“"「])(?:却说|话说|且说|再说|话分两头|闲话休提|单表)/g;

@@ -2013,3 +2013,246 @@ test("31. DiegeticGrammar contract renders world texture & anachronism blacklist
   assert.ok(gate.missingSlotIds.includes("diegetic_grammar"));
   assert.ok(gate.missingSlotIds.includes("conflict_engine_rotation"));
 });
+
+test("32. KeyEvent requiredDeltaTarget matches deltas when policy omits facetKey (uses trackKey) or prefixes custom_facet:<key>=<val>", () => {
+  const arc = {
+    arcId: "arc_v1_01",
+    volumeNumber: 1,
+    title: "第一幕",
+    chapterRange: [1, 3],
+    coreProblem: "破围",
+    expectedPayoffForeshadowingIds: [],
+    expectedPlantForeshadowingTitles: [],
+    exitGoal: "脱险",
+    effectiveFromChapter: 1,
+    revisionVersion: 1,
+  };
+  const cards = [
+    {
+      chapterNumber: 1,
+      arcId: "arc_v1_01",
+      workingTitle: "雨夜破围",
+      stageId: "stage_inn",
+      conflictType: "survival_escape",
+      summary: "陈渡护匣突围肩头受刀伤",
+      participantIds: ["char_chendu"],
+      povEntityId: "char_chendu",
+      timeFlowMode: "continuous_cluster",
+      targetStoryTime: { day: 1, period: "night", label: "第1天夜" },
+      keyEventKey: "rainy_night_inn_breakout",
+      keyEventBeatNote: "证明实体代价",
+      plannedDeltas: [
+        {
+          id: "d_ch1_1",
+          dimension: "facet",
+          facetKey: "physical_condition",
+          trackKey: "physical_condition",
+          subjectId: "char_chendu",
+          fromState: "hale",
+          toState: "custom_facet:physical_condition=wounded",
+          toStateKey: "custom_facet:physical_condition=wounded",
+          irreversibility: "irreversible",
+          costOrTrigger: "护匣滚落石阶时肩头挨刀",
+        },
+      ],
+    },
+    {
+      chapterNumber: 2,
+      arcId: "arc_v1_01",
+      workingTitle: "茶棚听风",
+      stageId: "stage_tea",
+      conflictType: "investigation",
+      summary: "陈渡起疑追兵另有主使",
+      participantIds: ["char_chendu"],
+      povEntityId: "char_chendu",
+      timeFlowMode: "continuous_cluster",
+      targetStoryTime: { day: 2, period: "morning", label: "第2天晨" },
+      keyEventKey: "tea_shed_rumor_trade",
+      keyEventBeatNote: "情报交换",
+      plannedDeltas: [
+        {
+          id: "d_ch2_1",
+          dimension: "knowledge",
+          facetKey: "truth_knowledge",
+          trackKey: "truth_knowledge",
+          subjectId: "char_chendu",
+          fromState: "aware",
+          toState: "suspected",
+          toStateKey: "suspected",
+          irreversibility: "info_shift",
+          costOrTrigger: "换出腰牌不归本县的消息",
+        },
+      ],
+    },
+    {
+      chapterNumber: 3,
+      arcId: "arc_v1_01",
+      workingTitle: "沉旗诱敌",
+      stageId: "stage_dock",
+      conflictType: "survival_escape",
+      summary: "陈渡沉毁镖旗诱走追兵",
+      participantIds: ["char_chendu"],
+      povEntityId: "char_chendu",
+      timeFlowMode: "continuous_cluster",
+      targetStoryTime: { day: 3, period: "night", label: "第3天夜" },
+      keyEventKey: "manure_boat_concealment",
+      keyEventBeatNote: "有代价脱险",
+      plannedDeltas: [
+        {
+          id: "d_ch3_1",
+          dimension: "facet",
+          facetKey: "escort_flag",
+          trackKey: "escort_flag",
+          subjectId: "char_chendu",
+          fromState: "held",
+          toState: "custom_facet:escort_flag=lost",
+          toStateKey: "custom_facet:escort_flag=lost",
+          irreversibility: "irreversible",
+          costOrTrigger: "镖旗沉水磨烂再无法用",
+        },
+      ],
+    },
+  ];
+  const report = checkOutlineDryRun(
+    cards,
+    [arc],
+    getGenreBeatTemplate("solo_progression_v1"),
+    {
+      keyEventPolicies: [
+      {
+        eventKey: "rainy_night_inn_breakout",
+        allowedChapterRanges: [[1, 3]],
+        maxOccurrences: 1,
+        requiredConflictTypes: ["survival_escape"],
+        requiredDeltaTarget: {
+          subjectId: "char_chendu",
+          dimension: "facet",
+          toState: "custom_facet:physical_condition=wounded",
+          trackKey: "physical_condition",
+        },
+      },
+      {
+        eventKey: "tea_shed_rumor_trade",
+        allowedChapterRanges: [[1, 3]],
+        maxOccurrences: 1,
+        requiredConflictTypes: ["investigation"],
+        requiredDeltaTarget: {
+          subjectId: "char_chendu",
+          dimension: "knowledge",
+          toState: "suspected",
+          trackKey: "truth_knowledge",
+        },
+      },
+      {
+        eventKey: "manure_boat_concealment",
+        allowedChapterRanges: [[1, 3]],
+        maxOccurrences: 1,
+        requiredConflictTypes: ["survival_escape"],
+        requiredDeltaTarget: {
+          subjectId: "char_chendu",
+          dimension: "standing",
+          toState: "custom_facet:escort_flag=lost",
+          trackKey: "escort_flag",
+        },
+      },
+    ],
+  });
+  const keyEventTargetMismatch = report.violations.filter(
+    (v) => v.ruleId === "KEY_EVENT_DELTA_TARGET_MISMATCH",
+  );
+  assert.equal(keyEventTargetMismatch.length, 0, JSON.stringify(keyEventTargetMismatch));
+
+  // Also test dimension="custom_facet:<key>" alias (e.g. romantic_tension / knowledge_state)
+  const reportDimAlias = checkOutlineDryRun(
+    [
+      {
+        chapterNumber: 1,
+        arcId: "arc_v1_01",
+        workingTitle: "雨檐重逢",
+        stageId: "stage_shop",
+        conflictType: "relational_dilemma",
+        summary: "雨檐下共撑旧伞",
+        participantIds: ["char_lin_yu"],
+        povEntityId: "char_lin_yu",
+        timeFlowMode: "continuous_cluster",
+        targetStoryTime: { day: 1, period: "evening", label: "第1天傍晚" },
+        keyEventKey: "ev_reunion_rain_eave",
+        keyEventBeatNote: "雨檐重逢",
+        plannedDeltas: [
+          {
+            id: "d_ch1_r",
+            dimension: "facet",
+            facetKey: "romantic_tension",
+            trackKey: "romantic_tension",
+            subjectId: "char_lin_yu",
+            fromState: "1",
+            toState: "3",
+            toStateKey: "3",
+            irreversibility: "irreversible",
+            costOrTrigger: "共撑旧伞谁都没先松手",
+          },
+        ],
+      },
+      {
+        chapterNumber: 2,
+        arcId: "arc_v1_01",
+        workingTitle: "旧书夹层",
+        stageId: "stage_shop",
+        conflictType: "investigation",
+        summary: "发现旧测绘图残页",
+        participantIds: ["char_shen_nian"],
+        povEntityId: "char_shen_nian",
+        timeFlowMode: "continuous_cluster",
+        targetStoryTime: { day: 2, period: "morning", label: "第2天晨" },
+        keyEventKey: "ev_old_map_foreshadow",
+        keyEventBeatNote: "留下测绘图伏笔",
+        plannedDeltas: [
+          {
+            id: "d_ch2_k",
+            dimension: "knowledge",
+            facetKey: "knowledge_state",
+            trackKey: "knowledge_state",
+            subjectId: "char_shen_nian",
+            fromState: "未知",
+            toState: "怀疑夹层是测绘图残页",
+            toStateKey: "suspected",
+            irreversibility: "info_shift",
+            costOrTrigger: "摸出折痕不同的旧纸",
+          },
+        ],
+      },
+    ],
+    [{ ...arc, chapterRange: [1, 2] }],
+    getGenreBeatTemplate("romance_v1"),
+    {
+      keyEventPolicies: [
+        {
+          eventKey: "ev_reunion_rain_eave",
+          allowedChapterRanges: [[1, 2]],
+          maxOccurrences: 1,
+          requiredConflictTypes: ["relational_dilemma"],
+          requiredDeltaTarget: {
+            subjectId: "char_lin_yu",
+            dimension: "custom_facet:romantic_tension",
+            toState: "3",
+          },
+        },
+        {
+          eventKey: "ev_old_map_foreshadow",
+          allowedChapterRanges: [[1, 3]],
+          maxOccurrences: 1,
+          requiredConflictTypes: ["investigation"],
+          requiredDeltaTarget: {
+            subjectId: "char_shen_nian",
+            dimension: "custom_facet:knowledge_state",
+            toState: "suspected",
+          },
+        },
+      ],
+    },
+  );
+  const dimMismatch = reportDimAlias.violations.filter(
+    (v) => v.ruleId === "KEY_EVENT_DELTA_TARGET_MISMATCH",
+  );
+  assert.equal(dimMismatch.length, 0, JSON.stringify(dimMismatch));
+});

@@ -96,7 +96,7 @@ const styleRendererConfig = {
     modelId: FACT_MODEL,
     thinkingLevel: "low",
     temperature: 0.05,
-    maxTokens: 1024,
+    maxTokens: 4096,
   },
   targetCharsRange: [MIN_CHARS, MAX_CHARS],
   maxRepairAttempts: MAX_REPAIRS,
